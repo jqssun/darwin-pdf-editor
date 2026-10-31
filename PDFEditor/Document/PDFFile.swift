@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import os
 
-final class PDFFile: TileRendering, @unchecked Sendable {
+final class PDFFile: PageRendering, @unchecked Sendable {
     let url: URL
     let pageCount: Int
     let pageSizes: [CGSize]
@@ -10,8 +10,8 @@ final class PDFFile: TileRendering, @unchecked Sendable {
 
     private let document: CGPDFDocument
     private let queue = DispatchQueue(label: "pdfeditor.pdf")
-    private let sharpBufferPool = BitmapBufferPool()
-    private let previewBufferPool = BitmapBufferPool()
+    private let thumbnailPool = BitmapBufferPool()
+    private let detailPool = BitmapBufferPool()
 
     init?(url: URL) {
         let signpost = OSSignposter.reader.beginInterval("DocumentOpen", id: OSSignposter.reader.makeSignpostID())
@@ -38,12 +38,12 @@ final class PDFFile: TileRendering, @unchecked Sendable {
         pageSizes = sizes
     }
 
-    func render(_ request: TileRequest, isCancelled: @Sendable () -> Bool) -> CGImage? {
+    func render(_ request: RenderRequest, isCancelled: @Sendable () -> Bool) -> CGImage? {
         dispatchPrecondition(condition: .notOnQueue(queue))
         guard !isCancelled() else { return nil }
         return queue.sync {
             guard !isCancelled(), let page = document.page(at: request.key.page + 1) else { return nil }
-            let pool = request.key.quality == .sharp ? sharpBufferPool : previewBufferPool
+            let pool = if case .thumbnail = request.key { thumbnailPool } else { detailPool }
             let image = Self.rasterize(page: page, request: request, pool: pool)
             guard !isCancelled() else { return nil }
             return image
@@ -57,8 +57,7 @@ final class PDFFile: TileRendering, @unchecked Sendable {
         return swapped ? CGSize(width: box.height, height: box.width) : box.size
     }
 
-    /// bitmap covers only tile
-    private static func rasterize(page: CGPDFPage, request: TileRequest, pool: BitmapBufferPool) -> CGImage? {
+    private static func rasterize(page: CGPDFPage, request: RenderRequest, pool: BitmapBufferPool) -> CGImage? {
         let scale = request.pixelsPerPoint
         let width = max(1, Int((request.rect.width * scale).rounded()))
         let height = max(1, Int((request.rect.height * scale).rounded()))
@@ -67,17 +66,20 @@ final class PDFFile: TileRendering, @unchecked Sendable {
 
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.interpolationQuality = request.key.quality == .sharp ? .high : .low
+        context.interpolationQuality = .high
         context.setAllowsAntialiasing(true)
 
-        let tile = request.rect
-        let pageRect = request.pageRect
+        let box = displaySize(of: page)
         context.saveGState()
         context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: pageRect.minX - tile.minX, y: tile.maxY - pageRect.maxY)
-
-        let box = CGRect(origin: .zero, size: pageRect.size)
-        context.concatenate(page.getDrawingTransform(.cropBox, rect: box, rotate: 0, preserveAspectRatio: true))
+        context.translateBy(x: -request.rect.minX, y: request.rect.maxY - request.pageSize.height)
+        context.scaleBy(x: request.pageSize.width / box.width, y: request.pageSize.height / box.height)
+        context.concatenate(page.getDrawingTransform(
+            .cropBox,
+            rect: CGRect(origin: .zero, size: box),
+            rotate: 0,
+            preserveAspectRatio: true
+        ))
         context.clip(to: page.getBoxRect(.cropBox))
         context.drawPDFPage(page)
         context.restoreGState()

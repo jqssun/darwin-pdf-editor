@@ -23,7 +23,8 @@ final class ReaderModel: ObservableObject {
 
     private(set) var file: PDFFile?
     private(set) var documentGeneration = 0
-    private(set) var cache = TileCache()
+    private(set) var cache = RenderCache()
+    private var pageSizes: [CGSize] = []
     private(set) var scheduler: ViewportScheduler?
     private var zoomPersistenceScheduled = false
     private var openTask: Task<Void, Never>?
@@ -56,7 +57,7 @@ final class ReaderModel: ObservableObject {
         self.documentLoader = documentLoader
         self.textLoader = textLoader
         let stored = UserDefaults.standard.double(forKey: AppSettings.zoomKey)
-        zoom = stored == 0 ? 1 : TileGrid.clamp(CGFloat(stored))
+        zoom = stored == 0 ? 1 : PageLayout.clamp(CGFloat(stored))
     }
 
     var statusLine: String {
@@ -89,9 +90,10 @@ final class ReaderModel: ObservableObject {
     }
 
     func setZoom(_ proposed: CGFloat) {
-        let next = TileGrid.clamp(proposed)
+        let next = PageLayout.clamp(proposed)
         guard next != zoom else { return }
         zoom = next
+        relayout()
         scheduleZoomPersistence()
     }
 
@@ -103,9 +105,15 @@ final class ReaderModel: ObservableObject {
         setZoom(zoom / 1.25)
     }
 
+    var fitWidthZoom: CGFloat? {
+        guard let widest = pageSizes.map(\.width).max(), widest > 0, viewportWidth > 0 else { return nil }
+        return (viewportWidth - PageLayout.margin * 2) / widest
+    }
+
     func fitWidth() {
-        guard viewportWidth > 0, contentSize.width > 0 else { return }
-        setZoom(viewportWidth / contentSize.width)
+        if let fit = fitWidthZoom {
+            setZoom(fit)
+        }
     }
 
     func noteVisiblePage(_ page: Int) {
@@ -229,13 +237,12 @@ final class ReaderModel: ObservableObject {
         indexReady = false
         isIndexing = false
         lastError = nil
-        let fresh = TileCache()
+        let fresh = RenderCache()
         cache = fresh
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: opened, cache: fresh)
-        let layout = TileGrid.layout(pageSizes: opened.pageSizes)
-        frames = layout.frames
-        contentSize = layout.content
+        pageSizes = opened.pageSizes
+        relayout()
         await search.prepare(forDocumentGeneration: generation)
     }
 
@@ -249,6 +256,12 @@ final class ReaderModel: ObservableObject {
                 UserDefaults.standard.set(Double(self.zoom), forKey: AppSettings.zoomKey)
             }
         }
+    }
+
+    private func relayout() {
+        let layout = PageLayout.layout(pageSizes: pageSizes, zoom: zoom)
+        frames = layout.frames
+        contentSize = layout.content
     }
 
     private func stopScope(_ url: URL, _ scoped: Bool) {

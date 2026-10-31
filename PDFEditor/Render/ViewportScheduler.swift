@@ -2,40 +2,19 @@ import CoreGraphics
 import Foundation
 import os
 
-enum RenderPlan {
-    static func prefetch(from around: [TileRequest], excluding visible: [TileRequest]) -> [TileRequest] {
-        let visibleKeys = Set(visible.map(\.key))
-        return around.filter { !visibleKeys.contains($0.key) }
-    }
-
-    static func jobs(
-        visible: [TileRequest],
-        prefetch: [TileRequest],
-        hasFallback: (TileKey) -> Bool
-    ) -> [TileRequest] {
-        var jobs: [TileRequest] = []
-        jobs.reserveCapacity(visible.count * 2 + prefetch.count)
-        for request in visible {
-            if !hasFallback(request.key) {
-                jobs.append(request.with(quality: .preview))
-            }
-            jobs.append(request.with(quality: .sharp))
-        }
-        for request in prefetch {
-            jobs.append(request.with(quality: .preview))
-        }
-        return jobs
-    }
+struct RenderJob {
+    let request: RenderRequest
+    let isVisible: Bool
 }
 
 /// serial
 final class ViewportScheduler: @unchecked Sendable {
-    private let renderer: any TileRendering
-    private let cache: TileCache
+    private let renderer: any PageRendering
+    private let cache: RenderCache
     private let queue: OperationQueue
     private let state = SchedulerState()
 
-    init(renderer: any TileRendering, cache: TileCache) {
+    init(renderer: any PageRendering, cache: RenderCache) {
         self.renderer = renderer
         self.cache = cache
         queue = OperationQueue()
@@ -43,27 +22,8 @@ final class ViewportScheduler: @unchecked Sendable {
         queue.maxConcurrentOperationCount = 1
     }
 
-    func note(
-        visible: [TileRequest],
-        prefetch: [TileRequest],
-        additionalFallbacks: Set<TileKey> = [],
-        redraw: @escaping @Sendable (CGRect) -> Void
-    ) {
-        let extra = RenderPlan.prefetch(from: prefetch, excluding: visible)
-        var fallbackKeys = additionalFallbacks
-        for request in visible where cache.image(forExact: request.key) == nil {
-            if cache.image(for: request.key) != nil {
-                fallbackKeys.insert(request.key)
-            }
-        }
-        let requests = RenderPlan.jobs(visible: visible, prefetch: extra) { fallbackKeys.contains($0) }
-        let visibleJobCount = visible.reduce(0) { count, request in
-            count + (fallbackKeys.contains(request.key) ? 1 : 2)
-        }
-        let jobs = requests.enumerated().map { index, request in
-            RenderJob(request: request, isVisible: index < visibleJobCount)
-        }
-        guard state.replace(jobs: jobs, redraw: redraw) else { return }
+    func note(_ jobs: [RenderJob], deliver: @escaping @Sendable (RenderKey) -> Void) {
+        guard state.replace(jobs: jobs, deliver: deliver) else { return }
         DispatchQueue.main.async {
             self.submitLatest()
         }
@@ -75,7 +35,7 @@ final class ViewportScheduler: @unchecked Sendable {
     }
 
     #if DEBUG
-        var beforeDelivery: (@Sendable (TileRequest) -> Void)? {
+        var beforeDelivery: (@Sendable (RenderRequest) -> Void)? {
             get { state.beforeDelivery }
             set { state.beforeDelivery = newValue }
         }
@@ -91,11 +51,11 @@ final class ViewportScheduler: @unchecked Sendable {
         guard let snapshot = state.beginSubmission() else { return }
         cancel(state.prepare(snapshot))
 
-        var submitted: Set<TileKey> = []
+        var submitted: Set<RenderKey> = []
         for job in snapshot.jobs {
             let request = job.request
             guard submitted.insert(request.key).inserted,
-                  cache.image(forExact: request.key) == nil,
+                  cache.image(for: request.key) == nil,
                   !state.contains(request.key) else { continue }
 
             let operation = BlockOperation()
@@ -107,7 +67,7 @@ final class ViewportScheduler: @unchecked Sendable {
                     operation?.isCancelled ?? true
                 }
                 guard !isCancelled() else { return }
-                let image = OSSignposter.reader.withIntervalSignpost("TileRender") {
+                let image = OSSignposter.reader.withIntervalSignpost("PageRender") {
                     renderer.render(request, isCancelled: isCancelled)
                 }
                 guard !isCancelled(), let image else { return }
@@ -132,26 +92,21 @@ final class ViewportScheduler: @unchecked Sendable {
     }
 }
 
-private struct RenderJob {
-    let request: TileRequest
-    let isVisible: Bool
-}
-
 private struct ViewportSnapshot {
     let generation: Int
     let jobs: [RenderJob]
-    let redraw: @Sendable (CGRect) -> Void
+    let deliver: @Sendable (RenderKey) -> Void
 }
 
 private final class PendingRender {
     let operation: BlockOperation
     var generation: Int
-    var redraw: @Sendable (CGRect) -> Void
+    var deliver: @Sendable (RenderKey) -> Void
 
     init(operation: BlockOperation, snapshot: ViewportSnapshot) {
         self.operation = operation
         generation = snapshot.generation
-        redraw = snapshot.redraw
+        deliver = snapshot.deliver
     }
 }
 
@@ -161,18 +116,18 @@ private final class SchedulerState: @unchecked Sendable {
     private var latest: ViewportSnapshot?
     private var submissionScheduled = false
     private var isSubmitting = false
-    private var pending: [TileKey: PendingRender] = [:]
+    private var pending: [RenderKey: PendingRender] = [:]
     private var unfinishedOperations = 0
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     #if DEBUG
-        var beforeDelivery: (@Sendable (TileRequest) -> Void)?
+        var beforeDelivery: (@Sendable (RenderRequest) -> Void)?
     #endif
 
-    func replace(jobs: [RenderJob], redraw: @escaping @Sendable (CGRect) -> Void) -> Bool {
+    func replace(jobs: [RenderJob], deliver: @escaping @Sendable (RenderKey) -> Void) -> Bool {
         lock.lock()
         generation += 1
-        latest = ViewportSnapshot(generation: generation, jobs: jobs, redraw: redraw)
+        latest = ViewportSnapshot(generation: generation, jobs: jobs, deliver: deliver)
         if submissionScheduled {
             lock.unlock()
             return false
@@ -199,8 +154,8 @@ private final class SchedulerState: @unchecked Sendable {
 
     /// returns stale operations to cancel
     func prepare(_ snapshot: ViewportSnapshot) -> [BlockOperation] {
-        let desiredKeys = Set(snapshot.jobs.map { $0.request.key })
-        var priorities: [TileKey: Bool] = [:]
+        let desiredKeys = Set(snapshot.jobs.map(\.request.key))
+        var priorities: [RenderKey: Bool] = [:]
         for job in snapshot.jobs {
             priorities[job.request.key] = job.isVisible
         }
@@ -217,20 +172,20 @@ private final class SchedulerState: @unchecked Sendable {
                 continue
             }
             entry.generation = snapshot.generation
-            entry.redraw = snapshot.redraw
+            entry.deliver = snapshot.deliver
             entry.operation.queuePriority = priorities[key] == true ? .high : .normal
         }
         lock.unlock()
         return stale
     }
 
-    func contains(_ key: TileKey) -> Bool {
+    func contains(_ key: RenderKey) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return pending[key] != nil
     }
 
-    func register(_ key: TileKey, operation: BlockOperation, snapshot: ViewportSnapshot) -> Bool {
+    func register(_ key: RenderKey, operation: BlockOperation, snapshot: ViewportSnapshot) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard generation == snapshot.generation, pending[key] == nil else { return false }
@@ -240,14 +195,14 @@ private final class SchedulerState: @unchecked Sendable {
     }
 
     /// atomic with viewport replacement
-    func deliver(_ request: TileRequest, image: CGImage, operation: BlockOperation, cache: TileCache) {
+    func deliver(_ request: RenderRequest, image: CGImage, operation: BlockOperation, cache: RenderCache) {
         lock.lock()
         defer { lock.unlock() }
         guard let entry = pending[request.key], entry.operation === operation else { return }
         pending.removeValue(forKey: request.key)
         guard entry.generation == generation, !operation.isCancelled else { return }
         cache.insert(image, for: request.key)
-        entry.redraw(request.rect)
+        entry.deliver(request.key)
     }
 
     func endSubmission() {
@@ -258,7 +213,7 @@ private final class SchedulerState: @unchecked Sendable {
         resume(waiters)
     }
 
-    func complete(_ key: TileKey, operation: BlockOperation) {
+    func complete(_ key: RenderKey, operation: BlockOperation) {
         lock.lock()
         if pending[key]?.operation === operation {
             pending.removeValue(forKey: key)

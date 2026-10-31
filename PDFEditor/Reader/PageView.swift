@@ -1,0 +1,108 @@
+import AppKit
+
+final class PageView: NSView {
+    var thumbnail: CGImage? {
+        didSet {
+            if thumbnail !== oldValue { needsDisplay = true }
+        }
+    }
+
+    private(set) var detailKey: RenderKey?
+    private let detail = BitmapView()
+    private var detailRect: CGRect = .zero
+    private var zoom: CGFloat = 1
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        addSubview(detail)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var wantsUpdateLayer: Bool {
+        true
+    }
+
+    override var isOpaque: Bool {
+        true
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        layer.backgroundColor = NSColor.white.cgColor
+        layer.contents = thumbnail
+        layer.contentsGravity = .resize
+        layer.borderWidth = 1
+        layer.borderColor = NSColor.separatorColor.cgColor
+    }
+
+    func place(_ rect: CGRect, zoom: CGFloat) {
+        frame = rect
+        self.zoom = zoom
+        _layoutDetail()
+    }
+
+    func setDetail(_ image: CGImage, key: RenderKey, rect: CGRect) {
+        detail.image = image
+        detailKey = key
+        detailRect = CGRect(x: rect.minX / zoom, y: rect.minY / zoom, width: rect.width / zoom, height: rect.height / zoom)
+        _layoutDetail()
+    }
+
+    func detailCovers(_ rect: CGRect, zoomMillis: Int, scaleTag: Int) -> Bool {
+        guard case let .detail(_, keyZoom, keyScale, _) = detailKey, keyZoom == zoomMillis, keyScale == scaleTag else { return false }
+        let shown = CGRect(
+            x: detailRect.minX * zoom,
+            y: detailRect.minY * zoom,
+            width: detailRect.width * zoom,
+            height: detailRect.height * zoom
+        )
+        return shown.insetBy(dx: -0.5, dy: -0.5).contains(rect)
+    }
+
+    func reset() {
+        thumbnail = nil
+        detail.image = nil
+        detailKey = nil
+        detailRect = .zero
+    }
+
+    private func _layoutDetail() {
+        let width = detailRect.width * zoom
+        let height = detailRect.height * zoom
+        detail.frame = CGRect(x: detailRect.minX * zoom, y: bounds.height - detailRect.minY * zoom - height, width: width, height: height)
+    }
+}
+
+private final class BitmapView: NSView {
+    var image: CGImage? {
+        didSet {
+            needsDisplay = true
+            isHidden = image == nil
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var wantsUpdateLayer: Bool {
+        true
+    }
+
+    override func updateLayer() {
+        layer?.contents = image
+        layer?.contentsGravity = .resize
+    }
+}

@@ -163,9 +163,8 @@ final class BitmapBufferPoolTests: XCTestCase {
 
             for index in 0 ..< 60 {
                 let (width, height) = sizes[index % sizes.count]
-                let quality: TileQuality = index.isMultiple(of: 3) ? .preview : .sharp
                 let image = try XCTUnwrap(
-                    file.render(request(width: width, height: height, quality: quality), isCancelled: { false })
+                    file.render(request(width: width, height: height, thumbnail: index.isMultiple(of: 3)), isCancelled: { false })
                 )
                 XCTAssertEqual(
                     try pixel(in: image, byteOffset: (height / 2) * image.bytesPerRow + (width / 2) * 4),
@@ -254,12 +253,12 @@ final class BitmapBufferPoolTests: XCTestCase {
         return Pixel(blue: bytes[0], green: bytes[1], red: bytes[2], alpha: bytes[3])
     }
 
-    private func request(width: Int, height: Int, quality: TileQuality = .sharp) -> TileRequest {
-        let rect = CGRect(x: 1, y: 1, width: width, height: height)
-        return TileRequest(
-            key: TileKey(page: 0, zoomMillis: 1000, scaleTag: 100, column: 0, row: 0, quality: quality),
-            rect: rect,
-            pageRect: CGRect(x: 0, y: 0, width: 16, height: 16),
+    private func request(width: Int, height: Int, thumbnail: Bool = false) -> RenderRequest {
+        let pixels = PixelRect(x: 1, y: 1, width: width, height: height)
+        return RenderRequest(
+            key: thumbnail ? .thumbnail(page: 0) : .detail(page: 0, zoomMillis: 1000, scaleTag: 100, pixels: pixels),
+            rect: CGRect(x: 1, y: 1, width: width, height: height),
+            pageSize: CGSize(width: 16, height: 16),
             pixelsPerPoint: 1
         )
     }

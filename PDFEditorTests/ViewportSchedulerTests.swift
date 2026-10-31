@@ -3,188 +3,153 @@ import CoreGraphics
 import XCTest
 
 final class ViewportSchedulerTests: XCTestCase {
-    func testVisibleWorkPrecedesPrefetch() async {
-        let renderer = ControlledTileRenderer()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
-        let visible = request(column: 0)
-        let prefetch = request(column: 1)
+    func testJobsRunInListedOrder() async {
+        let renderer = ControlledRenderer()
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
 
-        scheduler.note(visible: [visible], prefetch: [prefetch]) { _ in }
+        scheduler.note([job(0), job(1), job(2, visible: false)]) { _ in }
         await scheduler.waitForIdle()
 
-        XCTAssertEqual(
-            renderer.startedKeys,
-            [visible.with(quality: .preview).key, visible.key, prefetch.with(quality: .preview).key]
-        )
+        XCTAssertEqual(renderer.startedKeys, [key(0), key(1), key(2)])
     }
 
     func testDuplicateKeysAreSubmittedOnce() async {
-        let renderer = ControlledTileRenderer()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
-        let visible = request(column: 0)
+        let renderer = ControlledRenderer()
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
 
-        scheduler.note(visible: [visible, visible], prefetch: [visible, visible]) { _ in }
+        scheduler.note([job(0), job(0), job(0, visible: false)]) { _ in }
         await scheduler.waitForIdle()
 
-        XCTAssertEqual(renderer.startedKeys, [visible.with(quality: .preview).key, visible.key])
+        XCTAssertEqual(renderer.startedKeys, [key(0)])
     }
 
     func testReplacingViewportCancelsStalePendingOperations() async {
-        let oldVisible = request(column: 0)
-        let staleVisible = request(column: 1)
-        let newVisible = request(column: 2)
-        let oldPreview = oldVisible.with(quality: .preview).key
-        let started = expectation(description: "old preview started")
+        let started = expectation(description: "old job started")
         let gate = RenderGate()
-        let renderer = ControlledTileRenderer { request in
-            if request.key == oldPreview {
+        let renderer = ControlledRenderer { request in
+            if request.key == .thumbnail(page: 0) {
                 started.fulfill()
                 gate.wait()
             }
             return makeTestImage()
         }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
-        let redraws = RedrawRecorder()
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
+        let deliveries = DeliveryRecorder()
 
-        scheduler.note(visible: [oldVisible, staleVisible], prefetch: [], redraw: redraws.record)
+        scheduler.note([job(0), job(1)], deliver: deliveries.record)
         await fulfillment(of: [started], timeout: 1)
-        scheduler.note(visible: [newVisible], prefetch: [], redraw: redraws.record)
+        scheduler.note([job(2)], deliver: deliveries.record)
         await drainMainQueue()
         gate.open()
         await scheduler.waitForIdle()
 
-        XCTAssertEqual(
-            renderer.startedKeys,
-            [oldPreview, newVisible.with(quality: .preview).key, newVisible.key]
-        )
-        XCTAssertEqual(renderer.event(for: oldPreview)?.cancelledAfter, true)
-        XCTAssertEqual(redraws.rects, [newVisible.rect, newVisible.rect])
+        XCTAssertEqual(renderer.startedKeys, [key(0), key(2)])
+        XCTAssertEqual(renderer.event(for: key(0))?.cancelledAfter, true)
+        XCTAssertEqual(deliveries.keys, [key(2)])
     }
 
-    func testFailedTileIsRetriedWithUnchangedViewport() async {
-        let renderer = ControlledTileRenderer { _ in nil }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
-        let visible = request(column: 0)
-        let preview = visible.with(quality: .preview).key
+    func testFailedRenderIsRetriedWithUnchangedViewport() async {
+        let renderer = ControlledRenderer { _ in nil }
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
 
-        scheduler.note(visible: [visible], prefetch: []) { _ in }
+        scheduler.note([job(0)]) { _ in }
         await scheduler.waitForIdle()
-        scheduler.note(visible: [visible], prefetch: []) { _ in }
+        scheduler.note([job(0)]) { _ in }
         await scheduler.waitForIdle()
 
-        XCTAssertEqual(renderer.startedKeys, [preview, visible.key, preview, visible.key])
+        XCTAssertEqual(renderer.startedKeys, [key(0), key(0)])
     }
 
-    func testEvictedTileIsRetriedWithUnchangedViewport() async {
-        let renderer = ControlledTileRenderer()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache(budgetBytes: 1))
-        let visible = request(column: 0)
-        let preview = visible.with(quality: .preview).key
+    func testEvictedRenderIsRetriedWithUnchangedViewport() async {
+        let renderer = ControlledRenderer()
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache(budgetBytes: 1))
 
-        scheduler.note(visible: [visible], prefetch: []) { _ in }
+        scheduler.note([job(0), job(1)]) { _ in }
         await scheduler.waitForIdle()
-        scheduler.note(visible: [visible], prefetch: []) { _ in }
+        scheduler.note([job(0), job(1)]) { _ in }
         await scheduler.waitForIdle()
 
-        XCTAssertEqual(renderer.startedKeys, [preview, visible.key, preview])
+        XCTAssertEqual(renderer.startedKeys, [key(0), key(1), key(0)])
     }
 
     func testCancelAllSuppressesLaterCallbacks() async {
-        let visible = request(column: 0)
-        let preview = visible.with(quality: .preview).key
-        let started = expectation(description: "preview started")
+        let started = expectation(description: "job started")
         let gate = RenderGate()
-        let renderer = ControlledTileRenderer { request in
-            if request.key == preview {
-                started.fulfill()
-                gate.wait()
-            }
+        let renderer = ControlledRenderer { _ in
+            started.fulfill()
+            gate.wait()
             return makeTestImage()
         }
-        let cache = TileCache()
+        let cache = RenderCache()
         let scheduler = ViewportScheduler(renderer: renderer, cache: cache)
-        let redraws = RedrawRecorder()
+        let deliveries = DeliveryRecorder()
 
-        scheduler.note(visible: [visible], prefetch: [], redraw: redraws.record)
+        scheduler.note([job(0)], deliver: deliveries.record)
         await fulfillment(of: [started], timeout: 1)
         scheduler.cancelAll()
         gate.open()
         await scheduler.waitForIdle()
 
-        XCTAssertTrue(redraws.rects.isEmpty)
-        XCTAssertNil(cache.image(forExact: preview))
-        XCTAssertNil(cache.image(forExact: visible.key))
+        XCTAssertTrue(deliveries.keys.isEmpty)
+        XCTAssertNil(cache.image(for: key(0)))
     }
 
     func testReplacementAtDeliveryBoundarySuppressesStaleDelivery() async {
-        let oldVisible = request(column: 0)
-        let newVisible = request(column: 1)
-        let oldPreview = oldVisible.with(quality: .preview).key
-        let reachedDelivery = expectation(description: "old preview reached delivery")
+        let reachedDelivery = expectation(description: "old job reached delivery")
         let gate = RenderGate()
-        let renderer = ControlledTileRenderer()
-        let cache = TileCache()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: cache)
-        let redraws = RedrawRecorder()
+        let cache = RenderCache()
+        let scheduler = ViewportScheduler(renderer: ControlledRenderer(), cache: cache)
+        let deliveries = DeliveryRecorder()
         scheduler.beforeDelivery = { request in
-            if request.key == oldPreview {
+            if request.key == .thumbnail(page: 0) {
                 reachedDelivery.fulfill()
                 gate.wait()
             }
         }
 
-        scheduler.note(visible: [oldVisible], prefetch: [], redraw: redraws.record)
+        scheduler.note([job(0)], deliver: deliveries.record)
         await fulfillment(of: [reachedDelivery], timeout: 1)
-        scheduler.note(visible: [newVisible], prefetch: [], redraw: redraws.record)
+        scheduler.note([job(1)], deliver: deliveries.record)
         gate.open()
         await scheduler.waitForIdle()
 
-        XCTAssertFalse(redraws.rects.contains(oldVisible.rect))
-        XCTAssertNil(cache.image(forExact: oldPreview))
-        XCTAssertEqual(redraws.rects, [newVisible.rect, newVisible.rect])
+        XCTAssertNil(cache.image(for: key(0)))
+        XCTAssertEqual(deliveries.keys, [key(1)])
     }
 
     func testCancelAllAtDeliveryBoundarySuppressesStaleDelivery() async {
-        let visible = request(column: 0)
-        let preview = visible.with(quality: .preview).key
-        let reachedDelivery = expectation(description: "preview reached delivery")
+        let reachedDelivery = expectation(description: "job reached delivery")
         let gate = RenderGate()
-        let renderer = ControlledTileRenderer()
-        let cache = TileCache()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: cache)
-        let redraws = RedrawRecorder()
-        scheduler.beforeDelivery = { request in
-            if request.key == preview {
-                reachedDelivery.fulfill()
-                gate.wait()
-            }
+        let cache = RenderCache()
+        let scheduler = ViewportScheduler(renderer: ControlledRenderer(), cache: cache)
+        let deliveries = DeliveryRecorder()
+        scheduler.beforeDelivery = { _ in
+            reachedDelivery.fulfill()
+            gate.wait()
         }
 
-        scheduler.note(visible: [visible], prefetch: [], redraw: redraws.record)
+        scheduler.note([job(0)], deliver: deliveries.record)
         await fulfillment(of: [reachedDelivery], timeout: 1)
         scheduler.cancelAll()
         gate.open()
         await scheduler.waitForIdle()
 
-        XCTAssertTrue(redraws.rects.isEmpty)
-        XCTAssertNil(cache.image(forExact: preview))
+        XCTAssertTrue(deliveries.keys.isEmpty)
+        XCTAssertNil(cache.image(for: key(0)))
     }
 
     @MainActor
     func testRapidViewportNotesCoalesceToLatestBeforeSubmission() async {
-        let first = request(column: 0)
-        let second = request(column: 1)
-        let latest = request(column: 2)
         let gate = RenderGate()
-        let renderer = ControlledTileRenderer { _ in
+        let renderer = ControlledRenderer { _ in
             gate.wait()
             return makeTestImage()
         }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
 
-        scheduler.note(visible: [first], prefetch: []) { _ in }
-        scheduler.note(visible: [second], prefetch: []) { _ in }
-        scheduler.note(visible: [latest], prefetch: []) { _ in }
+        scheduler.note([job(0)]) { _ in }
+        scheduler.note([job(1)]) { _ in }
+        scheduler.note([job(2)]) { _ in }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async {
                 continuation.resume()
@@ -193,80 +158,42 @@ final class ViewportSchedulerTests: XCTestCase {
         gate.open()
         await scheduler.waitForIdle()
 
-        XCTAssertEqual(renderer.startedKeys, [latest.with(quality: .preview).key, latest.key])
+        XCTAssertEqual(renderer.startedKeys, [key(2)])
     }
 
     func testAdoptedPrefetchAndNewVisibleWorkOvertakeLowerPriorityPrefetch() async throws {
-        let blocker = request(column: 0)
-        let adopted = request(column: 1)
-        let lowerPriority = request(column: 2)
-        let blockerPreview = blocker.with(quality: .preview).key
-        let adoptedPreview = adopted.with(quality: .preview).key
-        let lowerPriorityPreview = lowerPriority.with(quality: .preview).key
         let started = expectation(description: "blocker started")
         let gate = RenderGate()
-        let renderer = ControlledTileRenderer { request in
-            if request.key == blockerPreview {
+        let renderer = ControlledRenderer { request in
+            if request.key == .thumbnail(page: 0) {
                 started.fulfill()
                 gate.wait()
             }
             return makeTestImage()
         }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
 
-        scheduler.note(visible: [blocker], prefetch: [lowerPriority, adopted]) { _ in }
+        scheduler.note([job(0), job(2, visible: false), job(1, visible: false)]) { _ in }
         await fulfillment(of: [started], timeout: 1)
-        scheduler.note(visible: [adopted], prefetch: [lowerPriority]) { _ in }
+        scheduler.note([job(1), job(3), job(2, visible: false)]) { _ in }
         await drainMainQueue()
         gate.open()
         await scheduler.waitForIdle()
 
         let keys = renderer.startedKeys
-        XCTAssertEqual(
-            Set(keys),
-            Set([blockerPreview, adoptedPreview, adopted.key, lowerPriorityPreview])
-        )
+        XCTAssertEqual(Set(keys), Set([key(0), key(1), key(2), key(3)]))
         XCTAssertEqual(keys.count, 4)
-        let lowerPriorityIndex = try XCTUnwrap(keys.firstIndex(of: lowerPriorityPreview))
-        XCTAssertLessThan(try XCTUnwrap(keys.firstIndex(of: adoptedPreview)), lowerPriorityIndex)
-        XCTAssertLessThan(try XCTUnwrap(keys.firstIndex(of: adopted.key)), lowerPriorityIndex)
+        let lowerPriority = try XCTUnwrap(keys.firstIndex(of: key(2)))
+        XCTAssertLessThan(try XCTUnwrap(keys.firstIndex(of: key(1))), lowerPriority)
+        XCTAssertLessThan(try XCTUnwrap(keys.firstIndex(of: key(3))), lowerPriority)
     }
 
-    func testAdditionalFallbackSuppressesOnlyCoveredPreviewWork() async {
-        let renderer = ControlledTileRenderer()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
-        let covered = request(column: 0)
-        let cold = request(column: 1)
-
-        scheduler.note(visible: [covered, cold], prefetch: [], additionalFallbacks: [covered.key]) { _ in }
-        await scheduler.waitForIdle()
-
-        XCTAssertEqual(
-            renderer.startedKeys,
-            [covered.key, cold.with(quality: .preview).key, cold.key]
-        )
+    private func key(_ page: Int) -> RenderKey {
+        .thumbnail(page: page)
     }
 
-    func testAdditionalFallbackDoesNotWeakenFailedSharpRetry() async {
-        let renderer = ControlledTileRenderer { _ in nil }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: TileCache())
-        let visible = request(column: 0)
-
-        scheduler.note(visible: [visible], prefetch: [], additionalFallbacks: [visible.key]) { _ in }
-        await scheduler.waitForIdle()
-        scheduler.note(visible: [visible], prefetch: [], additionalFallbacks: [visible.key]) { _ in }
-        await scheduler.waitForIdle()
-
-        XCTAssertEqual(renderer.startedKeys, [visible.key, visible.key])
-    }
-
-    private func request(column: Int) -> TileRequest {
-        TileRequest(
-            key: TileKey(page: 0, zoomMillis: 1_000, scaleTag: 100, column: column, row: 0, quality: .sharp),
-            rect: CGRect(x: CGFloat(column * 256), y: 0, width: 256, height: 256),
-            pageRect: CGRect(x: 0, y: 0, width: 1_024, height: 256),
-            pixelsPerPoint: 1
-        )
+    private func job(_ page: Int, visible: Bool = true) -> RenderJob {
+        RenderJob(request: .thumbnail(page: page, size: CGSize(width: 64, height: 64)), isVisible: visible)
     }
 
     private func drainMainQueue() async {
@@ -282,29 +209,29 @@ private struct RenderEvent {
     let cancelledAfter: Bool
 }
 
-private final class ControlledTileRenderer: TileRendering, @unchecked Sendable {
+private final class ControlledRenderer: PageRendering, @unchecked Sendable {
     private let lock = NSLock()
-    private let handler: (TileRequest) -> CGImage?
-    private var started: [TileKey] = []
-    private var events: [TileKey: RenderEvent] = [:]
+    private let handler: (RenderRequest) -> CGImage?
+    private var started: [RenderKey] = []
+    private var events: [RenderKey: RenderEvent] = [:]
 
-    init(handler: @escaping (TileRequest) -> CGImage? = { _ in makeTestImage() }) {
+    init(handler: @escaping (RenderRequest) -> CGImage? = { _ in makeTestImage() }) {
         self.handler = handler
     }
 
-    var startedKeys: [TileKey] {
+    var startedKeys: [RenderKey] {
         lock.lock()
         defer { lock.unlock() }
         return started
     }
 
-    func event(for key: TileKey) -> RenderEvent? {
+    func event(for key: RenderKey) -> RenderEvent? {
         lock.lock()
         defer { lock.unlock() }
         return events[key]
     }
 
-    func render(_ request: TileRequest, isCancelled: @Sendable () -> Bool) -> CGImage? {
+    func render(_ request: RenderRequest, isCancelled: @Sendable () -> Bool) -> CGImage? {
         lock.lock()
         started.append(request.key)
         lock.unlock()
@@ -339,19 +266,19 @@ private final class RenderGate: @unchecked Sendable {
     }
 }
 
-private final class RedrawRecorder: @unchecked Sendable {
+private final class DeliveryRecorder: @unchecked Sendable {
     private let lock = NSLock()
-    private var recorded: [CGRect] = []
+    private var recorded: [RenderKey] = []
 
-    var rects: [CGRect] {
+    var keys: [RenderKey] {
         lock.lock()
         defer { lock.unlock() }
         return recorded
     }
 
-    func record(_ rect: CGRect) {
+    func record(_ key: RenderKey) {
         lock.lock()
-        recorded.append(rect)
+        recorded.append(key)
         lock.unlock()
     }
 }

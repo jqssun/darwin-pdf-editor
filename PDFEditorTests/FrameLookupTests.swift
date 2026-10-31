@@ -11,7 +11,7 @@ final class FrameLookupTests: XCTestCase {
 
         for region in regions {
             let expected = frames.filter { $0.rect.intersects(region) }.map(\.index)
-            let actual = TileGrid.intersectingFrames(frames, region: region).map(\.index)
+            let actual = PageLayout.intersectingFrames(frames, region: region).map(\.index)
             XCTAssertEqual(actual, expected, "region: \(region)")
         }
     }
@@ -27,9 +27,9 @@ final class FrameLookupTests: XCTestCase {
 
         for y in probes {
             let expected = frames.firstIndex { $0.rect.maxY >= y }
-            XCTAssertEqual(TileGrid.frameIndex(containingY: y, frames: frames), expected, "y: \(y)")
+            XCTAssertEqual(PageLayout.frameIndex(containingY: y, frames: frames), expected, "y: \(y)")
         }
-        XCTAssertNil(TileGrid.frameIndex(containingY: 10, frames: []))
+        XCTAssertNil(PageLayout.frameIndex(containingY: 10, frames: []))
     }
 
     private func boundaryRegions(frames: [PageFrame], lastY: CGFloat) -> [CGRect] {

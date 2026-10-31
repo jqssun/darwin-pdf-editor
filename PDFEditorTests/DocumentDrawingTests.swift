@@ -5,45 +5,56 @@ import XCTest
 
 @MainActor
 final class DocumentDrawingTests: XCTestCase {
-    func testPageStaysUprightAcrossTileRows() async throws {
+    func testPageShowsUpright() async throws {
         let view = try await hosted()
         defer { view.close() }
-        let page = try XCTUnwrap(view.model.frames.first)
-        let image = try snapshot(view.document, page.rect)
+        let page = try XCTUnwrap(view.pages.first)
+        XCTAssertNotNil(page.thumbnail)
+        XCTAssertNotNil(page.detailKey)
+        let image = try render(page)
 
         for y: CGFloat in [40, 300] {
-            let color = try color(of: image, atYFraction: y / page.rect.height)
+            let color = try color(of: image, atYFraction: y / page.bounds.height)
             XCTAssertGreaterThan(color.red, color.blue + 40, "y=\(y) was \(color), expected red")
         }
         for y: CGFloat in [500, 800] {
-            let color = try color(of: image, atYFraction: y / page.rect.height)
+            let color = try color(of: image, atYFraction: y / page.bounds.height)
             XCTAssertGreaterThan(color.blue, color.red + 40, "y=\(y) was \(color), expected blue")
         }
     }
 
-    func testZoomRendersTilesAtMagnifiedResolution() async throws {
+    func testZoomLaysPagesOutAtNewScaleAndRendersDetailForIt() async throws {
         let view = try await hosted()
         defer { view.close() }
         view.model.setZoom(2)
         await view.settle()
 
-        XCTAssertEqual(view.scroll.magnification, 2, accuracy: 0.001)
-        let tiles = visibleTiles(view)
-        XCTAssertFalse(tiles.isEmpty)
-        for tile in tiles {
-            let image = try XCTUnwrap(view.model.cache.image(forExact: tile.key))
-            XCTAssertEqual(CGFloat(image.width), (tile.rect.width * tile.pixelsPerPoint).rounded())
-        }
+        let page = try XCTUnwrap(view.pages.first)
+        XCTAssertEqual(page.frame.size, CGSize(width: 1190, height: 1684))
+        XCTAssertEqual(view.scroll.magnification, 1)
+        guard case let .detail(_, zoomMillis, scaleTag, _) = page.detailKey else { return XCTFail("no detail") }
+        XCTAssertEqual(zoomMillis, 2000)
+        XCTAssertEqual(scaleTag, Int((view.window.backingScaleFactor * 100).rounded()))
     }
 
-    func testPinchMagnificationIsReportedToModel() async throws {
+    func testPinchEndBakesMagnificationAndKeepsCenterStill() async throws {
         let view = try await hosted()
         defer { view.close() }
-        view.scroll.magnification = 1.7
+        view.model.setZoom(2)
+        await view.settle()
+        let before = try pdfPointAtCenter(view)
+
+        let clip = view.scroll.contentView.bounds
+        view.scroll.setMagnification(1.5, centeredAt: CGPoint(x: clip.midX, y: clip.midY))
+        view.document.magnifyEnded()
         await view.settle()
 
-        XCTAssertEqual(view.model.zoom, 1.7, accuracy: 0.0001)
-        XCTAssertEqual(view.scroll.magnification, 1.7, accuracy: 0.0001)
+        XCTAssertEqual(view.model.zoom, 3, accuracy: 0.0001)
+        XCTAssertEqual(view.scroll.magnification, 1)
+        XCTAssertEqual(try XCTUnwrap(view.pages.first).frame.width, 595 * 3, accuracy: 0.001)
+        let after = try pdfPointAtCenter(view)
+        XCTAssertEqual(after.x, before.x, accuracy: 0.5)
+        XCTAssertEqual(after.y, before.y, accuracy: 0.5)
     }
 
     func testFitWidthFillsViewportWidth() async throws {
@@ -52,21 +63,46 @@ final class DocumentDrawingTests: XCTestCase {
         view.model.fitWidth()
         await view.settle()
 
-        XCTAssertEqual(view.document.visibleRect.width, view.document.frame.width, accuracy: 1)
+        XCTAssertEqual(view.document.frame.width, view.scroll.contentSize.width, accuracy: 1)
     }
 
-    func testDrawingDoesNotRenderTiles() async throws {
+    func testScrollInsideRenderedAreaKeepsDetail() async throws {
         let view = try await hosted()
         defer { view.close() }
-        view.model.cache.removeLevels(except: [])
-        for _ in 0 ..< 3 {
-            _ = try snapshot(view.document, view.document.visibleRect)
-        }
+        let page = try XCTUnwrap(view.pages.first)
+        let detail = page.detailKey
+        XCTAssertNotNil(detail)
+
+        let clip = view.scroll.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + 40))
+        view.scroll.reflectScrolledClipView(clip)
         await view.settle()
 
-        let tiles = visibleTiles(view)
-        XCTAssertFalse(tiles.isEmpty)
-        XCTAssertTrue(tiles.allSatisfy { view.model.cache.image(for: $0.key) == nil })
+        XCTAssertEqual(page.detailKey, detail)
+    }
+
+    func testNextPageDetailIsPreloaded() async throws {
+        let view = try await hosted(pages: 3)
+        defer { view.close() }
+        let next = try XCTUnwrap(view.page(1))
+        XCTAssertFalse(view.model.frames[1].rect.intersects(view.document.visibleRect))
+        XCTAssertNotNil(next.detailKey)
+    }
+
+    func testCachedDetailIsReappliedOnReturnWithoutRendering() async throws {
+        let view = try await hosted(pages: 6)
+        defer { view.close() }
+        let detail = try XCTUnwrap(view.page(0)?.detailKey)
+
+        let clip = view.scroll.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: view.model.frames[5].rect.minY))
+        view.scroll.reflectScrolledClipView(clip)
+        await view.settle()
+        XCTAssertNil(view.page(0))
+
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: 0))
+        view.scroll.reflectScrolledClipView(clip)
+        XCTAssertEqual(view.page(0)?.detailKey, detail)
     }
 
     @MainActor
@@ -78,9 +114,19 @@ final class DocumentDrawingTests: XCTestCase {
         let url: URL
         let storedZoom: Any?
 
+        var pages: [PageView] {
+            document.subviews.compactMap { $0 as? PageView }
+        }
+
+        func page(_ index: Int) -> PageView? {
+            pages.first { $0.frame == model.frames[index].rect }
+        }
+
         func settle() async {
-            await pump()
-            await model.scheduler?.waitForIdle()
+            for _ in 0 ..< 3 {
+                await pump()
+                await model.scheduler?.waitForIdle()
+            }
             await pump()
         }
 
@@ -91,11 +137,11 @@ final class DocumentDrawingTests: XCTestCase {
         }
     }
 
-    private func hosted() async throws -> Hosted {
+    private func hosted(pages: Int = 1) async throws -> Hosted {
         let storedZoom = UserDefaults.standard.object(forKey: AppSettings.zoomKey)
         UserDefaults.standard.set(1.0, forKey: AppSettings.zoomKey)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-\(UUID().uuidString).pdf")
-        try makeTopRedPDF(at: url, size: CGSize(width: 595, height: 842))
+        try makeTopRedPDF(at: url, size: CGSize(width: 595, height: 842), pages: pages)
         let model = ReaderModel()
         await model.open(url: url).value
 
@@ -117,9 +163,10 @@ final class DocumentDrawingTests: XCTestCase {
         return try XCTUnwrap(Hosted?.none, "SwiftUI never created the document view")
     }
 
-    private func visibleTiles(_ view: Hosted) -> [TileRequest] {
-        let level = TileLevel(zoom: view.scroll.magnification, backingScale: view.window.backingScaleFactor)
-        return TileGrid.requests(frames: view.model.frames, viewport: view.document.visibleRect, level: level, outset: 0)
+    private func pdfPointAtCenter(_ view: Hosted) throws -> CGPoint {
+        let page = try XCTUnwrap(view.model.frames.first).rect
+        let clip = view.scroll.contentView.bounds
+        return CGPoint(x: (clip.midX - page.minX) / view.model.zoom, y: (clip.midY - page.minY) / view.model.zoom)
     }
 
     private func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
@@ -127,22 +174,37 @@ final class DocumentDrawingTests: XCTestCase {
         return view.subviews.lazy.compactMap { self.find(type, in: $0) }.first
     }
 
-    private func snapshot(_ view: NSView, _ rect: CGRect) throws -> CGImage {
-        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
-        view.cacheDisplay(in: rect, to: rep)
-        return try XCTUnwrap(rep.cgImage)
+    private func render(_ view: NSView) throws -> CGImage {
+        let layer = try XCTUnwrap(view.layer)
+        let width = Int(view.bounds.width)
+        let height = Int(view.bounds.height)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        layer.render(in: context)
+        return try XCTUnwrap(context.makeImage())
     }
 
-    private func makeTopRedPDF(at url: URL, size: CGSize) throws {
+    private func makeTopRedPDF(at url: URL, size: CGSize, pages: Int) throws {
         var box = CGRect(origin: .zero, size: size)
         let consumer = try XCTUnwrap(CGDataConsumer(url: url as CFURL))
         let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
-        context.beginPDFPage(nil)
-        context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
-        context.fill(box)
-        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: size.height / 2, width: size.width, height: size.height / 2))
-        context.endPDFPage()
+        for _ in 0 ..< pages {
+            context.beginPDFPage(nil)
+            context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+            context.fill(box)
+            context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 0, y: size.height / 2, width: size.width, height: size.height / 2))
+            context.endPDFPage()
+        }
         context.closePDF()
     }
 
