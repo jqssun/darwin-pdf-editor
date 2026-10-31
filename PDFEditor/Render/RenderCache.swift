@@ -96,3 +96,25 @@ final class RenderCache: @unchecked Sendable {
         entry.next = nil
     }
 }
+
+final class RenderStore: Sendable {
+    let thumbnails: RenderCache
+    let details: RenderCache
+
+    init(thumbnailBytes: Int = 512 * 1024 * 1024, detailBytes: Int = 256 * 1024 * 1024) {
+        thumbnails = RenderCache(budgetBytes: thumbnailBytes)
+        details = RenderCache(budgetBytes: detailBytes)
+    }
+
+    func image(for key: RenderKey) -> CGImage? {
+        _cache(for: key).image(for: key)
+    }
+
+    func insert(_ image: CGImage, for key: RenderKey) {
+        _cache(for: key).insert(image, for: key)
+    }
+
+    private func _cache(for key: RenderKey) -> RenderCache {
+        if case .thumbnail = key { thumbnails } else { details }
+    }
+}

@@ -31,14 +31,15 @@ protocol PageRendering: AnyObject, Sendable {
 }
 
 extension RenderRequest {
-    static let thumbnailPixels: CGFloat = 512
+    static let thumbnailBox = CGSize(width: 362, height: 512)
 
-    static func thumbnail(page: Int, size: CGSize) -> RenderRequest {
-        RenderRequest(
+    static func thumbnail(page: Int, size: CGSize, scale: CGFloat) -> RenderRequest {
+        let fit = min(thumbnailBox.width / max(size.width, 1), thumbnailBox.height / max(size.height, 1))
+        return RenderRequest(
             key: .thumbnail(page: page),
             rect: CGRect(origin: .zero, size: size),
             pageSize: size,
-            pixelsPerPoint: thumbnailPixels / max(size.width, size.height, 1)
+            pixelsPerPoint: fit * scale
         )
     }
 

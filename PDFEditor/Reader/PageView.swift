@@ -61,7 +61,11 @@ final class PageView: NSView {
             width: detailRect.width * zoom,
             height: detailRect.height * zoom
         )
-        return shown.insetBy(dx: -0.5, dy: -0.5).contains(rect)
+        return shown.insetBy(dx: -1, dy: -1).contains(rect)
+    }
+
+    func detailCoversPage(zoomMillis: Int, scaleTag: Int) -> Bool {
+        detailCovers(CGRect(origin: .zero, size: frame.size), zoomMillis: zoomMillis, scaleTag: scaleTag)
     }
 
     func reset() {

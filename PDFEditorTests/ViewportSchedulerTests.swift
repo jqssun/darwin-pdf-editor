@@ -5,9 +5,9 @@ import XCTest
 final class ViewportSchedulerTests: XCTestCase {
     func testJobsRunInListedOrder() async {
         let renderer = ControlledRenderer()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
 
-        scheduler.note([job(0), job(1), job(2, visible: false)]) { _ in }
+        scheduler.note([job(0), job(1), job(2, visible: false)]) { _, _ in }
         await scheduler.waitForIdle()
 
         XCTAssertEqual(renderer.startedKeys, [key(0), key(1), key(2)])
@@ -15,15 +15,15 @@ final class ViewportSchedulerTests: XCTestCase {
 
     func testDuplicateKeysAreSubmittedOnce() async {
         let renderer = ControlledRenderer()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
 
-        scheduler.note([job(0), job(0), job(0, visible: false)]) { _ in }
+        scheduler.note([job(0), job(0), job(0, visible: false)]) { _, _ in }
         await scheduler.waitForIdle()
 
         XCTAssertEqual(renderer.startedKeys, [key(0)])
     }
 
-    func testReplacingViewportCancelsStalePendingOperations() async {
+    func testReplacingViewportDropsQueuedWorkButFinishesInFlightRender() async {
         let started = expectation(description: "old job started")
         let gate = RenderGate()
         let renderer = ControlledRenderer { request in
@@ -33,7 +33,7 @@ final class ViewportSchedulerTests: XCTestCase {
             }
             return makeTestImage()
         }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
         let deliveries = DeliveryRecorder()
 
         scheduler.note([job(0), job(1)], deliver: deliveries.record)
@@ -44,17 +44,53 @@ final class ViewportSchedulerTests: XCTestCase {
         await scheduler.waitForIdle()
 
         XCTAssertEqual(renderer.startedKeys, [key(0), key(2)])
-        XCTAssertEqual(renderer.event(for: key(0))?.cancelledAfter, true)
-        XCTAssertEqual(deliveries.keys, [key(2)])
+        XCTAssertEqual(renderer.event(for: key(0))?.cancelledAfter, false)
+        XCTAssertEqual(deliveries.keys, [key(0), key(2)])
+    }
+
+    func testThumbnailWorkSurvivesViewportReplacement() async {
+        let started = expectation(description: "blocker started")
+        let gate = RenderGate()
+        let renderer = ControlledRenderer { request in
+            if request.key == .thumbnail(page: 0) {
+                started.fulfill()
+                gate.wait()
+            }
+            return makeTestImage()
+        }
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
+
+        scheduler.note([job(0), job(1, visible: false)]) { _, _ in }
+        await fulfillment(of: [started], timeout: 1)
+        scheduler.note([job(2)]) { _, _ in }
+        await drainMainQueue()
+        gate.open()
+        await scheduler.waitForIdle()
+
+        XCTAssertEqual(renderer.startedKeys, [key(0), key(2), key(1)])
+    }
+
+    func testDeliveryReportsRenderDuration() async {
+        let renderer = ControlledRenderer { _ in
+            Thread.sleep(forTimeInterval: 0.02)
+            return makeTestImage()
+        }
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
+        let deliveries = DeliveryRecorder()
+
+        scheduler.note([job(0)], deliver: deliveries.record)
+        await scheduler.waitForIdle()
+
+        XCTAssertGreaterThanOrEqual(deliveries.durations.first ?? 0, 0.015)
     }
 
     func testFailedRenderIsRetriedWithUnchangedViewport() async {
         let renderer = ControlledRenderer { _ in nil }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
 
-        scheduler.note([job(0)]) { _ in }
+        scheduler.note([job(0)]) { _, _ in }
         await scheduler.waitForIdle()
-        scheduler.note([job(0)]) { _ in }
+        scheduler.note([job(0)]) { _, _ in }
         await scheduler.waitForIdle()
 
         XCTAssertEqual(renderer.startedKeys, [key(0), key(0)])
@@ -62,11 +98,11 @@ final class ViewportSchedulerTests: XCTestCase {
 
     func testEvictedRenderIsRetriedWithUnchangedViewport() async {
         let renderer = ControlledRenderer()
-        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache(budgetBytes: 1))
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore(thumbnailBytes: 1, detailBytes: 1))
 
-        scheduler.note([job(0), job(1)]) { _ in }
+        scheduler.note([job(0), job(1)]) { _, _ in }
         await scheduler.waitForIdle()
-        scheduler.note([job(0), job(1)]) { _ in }
+        scheduler.note([job(0), job(1)]) { _, _ in }
         await scheduler.waitForIdle()
 
         XCTAssertEqual(renderer.startedKeys, [key(0), key(1), key(0)])
@@ -80,7 +116,7 @@ final class ViewportSchedulerTests: XCTestCase {
             gate.wait()
             return makeTestImage()
         }
-        let cache = RenderCache()
+        let cache = RenderStore()
         let scheduler = ViewportScheduler(renderer: renderer, cache: cache)
         let deliveries = DeliveryRecorder()
 
@@ -94,10 +130,10 @@ final class ViewportSchedulerTests: XCTestCase {
         XCTAssertNil(cache.image(for: key(0)))
     }
 
-    func testReplacementAtDeliveryBoundarySuppressesStaleDelivery() async {
+    func testReplacementLetsInFlightRenderDeliver() async {
         let reachedDelivery = expectation(description: "old job reached delivery")
         let gate = RenderGate()
-        let cache = RenderCache()
+        let cache = RenderStore()
         let scheduler = ViewportScheduler(renderer: ControlledRenderer(), cache: cache)
         let deliveries = DeliveryRecorder()
         scheduler.beforeDelivery = { request in
@@ -113,14 +149,14 @@ final class ViewportSchedulerTests: XCTestCase {
         gate.open()
         await scheduler.waitForIdle()
 
-        XCTAssertNil(cache.image(for: key(0)))
-        XCTAssertEqual(deliveries.keys, [key(1)])
+        XCTAssertNotNil(cache.image(for: key(0)))
+        XCTAssertEqual(deliveries.keys, [key(0), key(1)])
     }
 
     func testCancelAllAtDeliveryBoundarySuppressesStaleDelivery() async {
         let reachedDelivery = expectation(description: "job reached delivery")
         let gate = RenderGate()
-        let cache = RenderCache()
+        let cache = RenderStore()
         let scheduler = ViewportScheduler(renderer: ControlledRenderer(), cache: cache)
         let deliveries = DeliveryRecorder()
         scheduler.beforeDelivery = { _ in
@@ -145,11 +181,11 @@ final class ViewportSchedulerTests: XCTestCase {
             gate.wait()
             return makeTestImage()
         }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
 
-        scheduler.note([job(0)]) { _ in }
-        scheduler.note([job(1)]) { _ in }
-        scheduler.note([job(2)]) { _ in }
+        scheduler.note([job(0)]) { _, _ in }
+        scheduler.note([job(1)]) { _, _ in }
+        scheduler.note([job(2)]) { _, _ in }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async {
                 continuation.resume()
@@ -171,11 +207,11 @@ final class ViewportSchedulerTests: XCTestCase {
             }
             return makeTestImage()
         }
-        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderCache())
+        let scheduler = ViewportScheduler(renderer: renderer, cache: RenderStore())
 
-        scheduler.note([job(0), job(2, visible: false), job(1, visible: false)]) { _ in }
+        scheduler.note([job(0), job(2, visible: false), job(1, visible: false)]) { _, _ in }
         await fulfillment(of: [started], timeout: 1)
-        scheduler.note([job(1), job(3), job(2, visible: false)]) { _ in }
+        scheduler.note([job(1), job(3), job(2, visible: false)]) { _, _ in }
         await drainMainQueue()
         gate.open()
         await scheduler.waitForIdle()
@@ -193,7 +229,7 @@ final class ViewportSchedulerTests: XCTestCase {
     }
 
     private func job(_ page: Int, visible: Bool = true) -> RenderJob {
-        RenderJob(request: .thumbnail(page: page, size: CGSize(width: 64, height: 64)), isVisible: visible)
+        RenderJob(request: .thumbnail(page: page, size: CGSize(width: 64, height: 64), scale: 1), priority: visible ? .screen : .thumbnail)
     }
 
     private func drainMainQueue() async {
@@ -268,17 +304,23 @@ private final class RenderGate: @unchecked Sendable {
 
 private final class DeliveryRecorder: @unchecked Sendable {
     private let lock = NSLock()
-    private var recorded: [RenderKey] = []
+    private var recorded: [(key: RenderKey, duration: TimeInterval)] = []
 
     var keys: [RenderKey] {
         lock.lock()
         defer { lock.unlock() }
-        return recorded
+        return recorded.map(\.key)
     }
 
-    func record(_ key: RenderKey) {
+    var durations: [TimeInterval] {
         lock.lock()
-        recorded.append(key)
+        defer { lock.unlock() }
+        return recorded.map(\.duration)
+    }
+
+    func record(_ key: RenderKey, _ duration: TimeInterval) {
+        lock.lock()
+        recorded.append((key, duration))
         lock.unlock()
     }
 }

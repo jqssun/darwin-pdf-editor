@@ -18,12 +18,12 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var isIndexing = false
     @Published var lastError: String?
     @Published private(set) var scrollToken = 0
-    var viewportWidth: CGFloat = 0
+    var viewportSize: CGSize = .zero
     private var pendingReveal: Int?
 
     private(set) var file: PDFFile?
     private(set) var documentGeneration = 0
-    private(set) var cache = RenderCache()
+    private(set) var cache = RenderStore()
     private var pageSizes: [CGSize] = []
     private(set) var scheduler: ViewportScheduler?
     private var zoomPersistenceScheduled = false
@@ -32,6 +32,7 @@ final class ReaderModel: ObservableObject {
     private var extractionCancellation: ExtractionCancellation?
     private let scope = SecurityScope()
     private let search = SearchIndex()
+    private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     private let documentLoader: @Sendable (URL) async -> PDFFile?
     private let textLoader: @Sendable (URL, @escaping @Sendable () -> Bool) async -> [String]
 
@@ -58,6 +59,16 @@ final class ReaderModel: ObservableObject {
         self.textLoader = textLoader
         let stored = UserDefaults.standard.double(forKey: AppSettings.zoomKey)
         zoom = stored == 0 ? 1 : PageLayout.clamp(CGFloat(stored))
+        memoryPressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.relieveMemory()
+            }
+        }
+        memoryPressure.activate()
+    }
+
+    deinit {
+        memoryPressure.cancel()
     }
 
     var statusLine: String {
@@ -98,16 +109,29 @@ final class ReaderModel: ObservableObject {
     }
 
     func zoomIn() {
-        setZoom(zoom * 1.25)
+        setZoom(zoom * 1.1)
     }
 
     func zoomOut() {
-        setZoom(zoom / 1.25)
+        setZoom(zoom * 0.9)
     }
 
     var fitWidthZoom: CGFloat? {
-        guard let widest = pageSizes.map(\.width).max(), widest > 0, viewportWidth > 0 else { return nil }
-        return (viewportWidth - PageLayout.margin * 2) / widest
+        guard let widest = pageSizes.map(\.width).max(), widest > 0, viewportSize.width > 0 else { return nil }
+        return PageLayout.clamp((viewportSize.width - PageLayout.margin * 2) / widest)
+    }
+
+    var fitPageZoom: CGFloat? {
+        guard let fit = fitWidthZoom, let tallest = pageSizes.map(\.height).max(), tallest > 0, viewportSize.height > 0 else { return nil }
+        return PageLayout.clamp(min(fit, (viewportSize.height - PageLayout.margin * 2) / tallest))
+    }
+
+    func snapZoom(for zoom: CGFloat) -> CGFloat? {
+        guard let widest = pageSizes.map(\.width).max() else { return nil }
+        return [fitWidthZoom, fitPageZoom]
+            .compactMap(\.self)
+            .filter { abs($0 - zoom) * widest <= 45 }
+            .min { abs($0 - zoom) < abs($1 - zoom) }
     }
 
     func fitWidth() {
@@ -129,6 +153,11 @@ final class ReaderModel: ObservableObject {
     func consumeReveal() -> Int? {
         defer { pendingReveal = nil }
         return pendingReveal
+    }
+
+    func relieveMemory() {
+        cache.details.removeAll { _ in true }
+        file?.reopen()
     }
 
     func runSearch() {
@@ -237,7 +266,7 @@ final class ReaderModel: ObservableObject {
         indexReady = false
         isIndexing = false
         lastError = nil
-        let fresh = RenderCache()
+        let fresh = RenderStore()
         cache = fresh
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: opened, cache: fresh)

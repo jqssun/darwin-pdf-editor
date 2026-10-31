@@ -8,7 +8,7 @@ final class PDFFile: PageRendering, @unchecked Sendable {
     let pageSizes: [CGSize]
     let isLocked: Bool
 
-    private let document: CGPDFDocument
+    private var document: CGPDFDocument
     private let queue = DispatchQueue(label: "pdfeditor.pdf")
     private let thumbnailPool = BitmapBufferPool()
     private let detailPool = BitmapBufferPool()
@@ -47,6 +47,14 @@ final class PDFFile: PageRendering, @unchecked Sendable {
             let image = Self.rasterize(page: page, request: request, pool: pool)
             guard !isCancelled() else { return nil }
             return image
+        }
+    }
+
+    func reopen() {
+        queue.async { [self] in
+            if let fresh = CGPDFDocument(url as CFURL) {
+                document = fresh
+            }
         }
     }
 

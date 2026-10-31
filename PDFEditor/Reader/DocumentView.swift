@@ -1,13 +1,14 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 final class DeliveryToken: @unchecked Sendable {
     weak var view: DocumentView?
 
-    func deliver(_ key: RenderKey) {
+    func deliver(_ key: RenderKey, duration: TimeInterval) {
         DispatchQueue.main.async { [self] in
             MainActor.assumeIsolated {
-                view?.apply(key)
+                view?.apply(key, duration: duration)
             }
         }
     }
@@ -32,7 +33,11 @@ final class DocumentScrollView: NSScrollView {
     var onViewportChange: (() -> Void)?
     var onMagnifyEnd: (() -> Void)?
     var onSmartMagnify: ((CGPoint) -> Void)?
+    var onDragStart: (() -> Void)?
+    var onMoveEnd: (() -> Void)?
     private(set) var isLiveMagnifying = false
+    private(set) var isDragging = false
+    private(set) var isDecelerating = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -41,10 +46,32 @@ final class DocumentScrollView: NSScrollView {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(_beginLiveMagnify), name: NSScrollView.willStartLiveMagnifyNotification, object: self)
         center.addObserver(self, selector: #selector(_endLiveMagnify), name: NSScrollView.didEndLiveMagnifyNotification, object: self)
+        center.addObserver(self, selector: #selector(_endLiveScroll), name: NSScrollView.didEndLiveScrollNotification, object: self)
     }
 
     required init?(coder: NSCoder) {
         nil
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        switch event.phase {
+        case .began:
+            isDragging = true
+            onDragStart?()
+        case .ended, .cancelled:
+            isDragging = false
+        default:
+            break
+        }
+        switch event.momentumPhase {
+        case .began:
+            isDecelerating = true
+        case .ended, .cancelled:
+            isDecelerating = false
+        default:
+            break
+        }
+        super.scrollWheel(with: event)
     }
 
     override func reflectScrolledClipView(_ clipView: NSClipView) {
@@ -69,17 +96,39 @@ final class DocumentScrollView: NSScrollView {
         isLiveMagnifying = false
         onMagnifyEnd?()
     }
+
+    @objc private func _endLiveScroll() {
+        isDragging = false
+        isDecelerating = false
+        onMoveEnd?()
+    }
 }
 
 final class DocumentView: NSView {
+    private struct ZoomAnimation {
+        let start: CFTimeInterval
+        let from: CGFloat
+        let to: CGFloat
+        let anchor: CGPoint
+        let onScreen: CGPoint
+    }
+
+    private static let zoomDuration: CFTimeInterval = 0.25
+
     private var model: ReaderModel?
     private let token = DeliveryToken()
     private var frames: [PageFrame] = []
     private var zoom: CGFloat = 1
+    private var scale: CGFloat = 0
     private var generation: Int?
     private var pages: [Int: PageView] = [:]
     private var spare: [PageView] = []
     private var pendingDetails: [Int: RenderRequest] = [:]
+    private var throttle = ScrollThrottle()
+    private var settleTimer: Timer?
+    private var zoomAnimation: ZoomAnimation?
+    private var zoomLink: CADisplayLink?
+    private var zoomDeadline: Timer?
     private var anchor: CGPoint?
     private var isRelayouting = false
     private var reportScheduled = false
@@ -110,13 +159,14 @@ final class DocumentView: NSView {
 
     func sync(to model: ReaderModel) {
         self.model = model
-        guard let scroll = enclosingScrollView else { return }
+        guard let scroll = enclosingScrollView, zoomAnimation == nil else { return }
         var changed = false
         if generation != model.documentGeneration {
             generation = model.documentGeneration
             pages.values.forEach(_recycle)
             pages = [:]
             pendingDetails = [:]
+            throttle = ScrollThrottle()
             frames = []
             changed = true
         }
@@ -136,58 +186,51 @@ final class DocumentView: NSView {
     func magnifyEnded() {
         guard let model, let scroll = enclosingScrollView else { return }
         let clip = scroll.contentView.bounds
-        anchor = CGPoint(x: clip.midX, y: clip.midY)
-        model.setZoom(zoom * scroll.magnification)
-        sync(to: model)
+        let target = zoom * scroll.magnification
+        if let fit = model.snapZoom(for: target), abs(fit - target) > 0.0005 {
+            _animateZoom(to: fit, anchor: _anchorPageCenter(in: clip))
+        } else {
+            _bake(anchor: CGPoint(x: clip.midX, y: clip.midY))
+        }
     }
 
     func smartMagnify(at point: CGPoint) {
-        guard let model, let fit = model.fitWidthZoom else { return }
-        anchor = point
-        model.setZoom(abs(zoom - fit) < 0.01 ? fit * 2 : fit)
-        sync(to: model)
+        guard let model, let initial = model.fitWidthZoom, let scroll = enclosingScrollView else { return }
+        let current = zoom * scroll.magnification
+        _animateZoom(to: abs(current - initial) < 0.01 ? initial * 2 : initial, anchor: point)
+    }
+
+    func dragStarted() {
+        throttle.beginDrag(pages: Array(pages.keys), at: CFAbsoluteTimeGetCurrent())
     }
 
     func viewportChanged() {
         guard !isRelayouting, let model, generation == model.documentGeneration, let scheduler = model.scheduler,
               let scroll = enclosingScrollView as? DocumentScrollView, let window else { return }
-        model.viewportWidth = scroll.contentSize.width
+        model.viewportSize = scroll.contentSize
         _scheduleReport()
+        _adopt(scale: window.backingScaleFactor, cache: model.cache)
         let visible = visibleRect
         guard !visible.isEmpty else { return }
-        let ahead = PageLayout.intersectingFrames(frames, region: visible.insetBy(dx: 0, dy: -visible.height))
-        _updatePages(ahead, cache: model.cache)
-
-        var thumbnails: [RenderJob] = []
-        var details: [RenderJob] = []
-        var prefetch: [RenderJob] = []
         let bitmap = CGSize(width: window.frame.width * 5 / 3, height: window.frame.height * 5 / 3)
-        for frame in ahead {
-            guard let page = pages[frame.index] else { continue }
-            let onScreen = frame.rect.intersects(visible)
-            if page.thumbnail == nil {
-                let size = CGSize(width: frame.rect.width / zoom, height: frame.rect.height / zoom)
-                let job = RenderJob(request: .thumbnail(page: frame.index, size: size), isVisible: onScreen)
-                if onScreen { thumbnails.append(job) } else { prefetch.append(job) }
-            }
-            guard !scroll.isLiveMagnifying else { continue }
-            let target = onScreen ? visible : Self._approach(frame.rect, from: visible)
-            if let request = _detail(for: frame, visible: target, bitmap: bitmap, scale: window.backingScaleFactor, cache: model.cache) {
-                let job = RenderJob(request: request, isVisible: onScreen)
-                if onScreen { details.append(job) } else { prefetch.append(job) }
-            }
-        }
+        let reach = min(visible.height / 3, max(0, (bitmap.height - visible.height) / 2))
+        let extended = visible.insetBy(dx: 0, dy: -reach)
+        let shown = PageLayout.intersectingFrames(frames, region: extended)
+        _updatePages(shown, cache: model.cache)
+        let screen = _screenJobs(shown, extended: extended, bitmap: bitmap, scroll: scroll, cache: model.cache)
+        let thumbnails = _thumbnailJobs(shown, current: model.currentPage, cache: model.cache)
         let token = token
-        scheduler.note(thumbnails + details + prefetch) { token.deliver($0) }
+        scheduler.note(screen + thumbnails) { token.deliver($0, duration: $1) }
     }
 
-    func apply(_ key: RenderKey) {
-        guard let model, let page = pages[key.page], let image = model.cache.image(for: key) else { return }
+    func apply(_ key: RenderKey, duration: TimeInterval) {
+        guard let model, let image = model.cache.image(for: key) else { return }
         switch key {
-        case .thumbnail:
-            page.thumbnail = image
+        case let .thumbnail(index):
+            pages[index]?.thumbnail = image
         case let .detail(index, zoomMillis, scaleTag, pixels):
-            guard let scale = window?.backingScaleFactor, zoomMillis == _zoomMillis, scaleTag == Self._scaleTag(scale) else { return }
+            throttle.rendered(page: index, duration: duration)
+            guard let page = pages[index], zoomMillis == _zoomMillis, scaleTag == Self._scaleTag(scale) else { return }
             let rect = CGRect(
                 x: CGFloat(pixels.x) / scale,
                 y: CGFloat(pixels.y) / scale,
@@ -199,6 +242,172 @@ final class DocumentView: NSView {
                 pendingDetails[index] = nil
             }
         }
+    }
+
+    private func _screenJobs(
+        _ shown: [PageFrame],
+        extended: CGRect,
+        bitmap: CGSize,
+        scroll: DocumentScrollView,
+        cache: RenderStore
+    ) -> [RenderJob] {
+        let now = CFAbsoluteTimeGetCurrent()
+        if scroll.isDragging {
+            throttle.scrolled(to: extended.origin, at: now)
+        }
+        let held = scroll.isLiveMagnifying || zoomAnimation != nil || settleTimer != nil || (scroll.isDecelerating && !scroll.isDragging)
+        var requests: [(area: CGFloat, request: RenderRequest)] = []
+        for frame in shown {
+            let target = held ? nil : scroll.isDragging ? throttle.target(for: frame.index, around: extended, at: now) : extended
+            guard let target else {
+                if let pending = pendingDetails[frame.index] {
+                    requests.append((0, pending))
+                }
+                continue
+            }
+            let previous = pendingDetails[frame.index]?.key
+            guard let request = _detail(for: frame, target: target, bitmap: bitmap, cache: cache) else { continue }
+            if request.key != previous {
+                throttle.redrew(page: frame.index, at: now)
+            }
+            let seen = frame.rect.intersection(target)
+            requests.append((seen.isNull ? 0 : seen.width * seen.height, request))
+        }
+        return requests.sorted { $0.area > $1.area }.map { RenderJob(request: $0.request, priority: .screen) }
+    }
+
+    private func _thumbnailJobs(_ shown: [PageFrame], current: Int, cache: RenderStore) -> [RenderJob] {
+        var indices = [current, current - 1, current + 1].filter { frames.indices.contains($0) }
+        for frame in shown where !indices.contains(frame.index) {
+            indices.append(frame.index)
+        }
+        let scaleTag = Self._scaleTag(scale)
+        return indices.compactMap { index in
+            guard cache.image(for: .thumbnail(page: index)) == nil,
+                  pages[index]?.detailCoversPage(zoomMillis: _zoomMillis, scaleTag: scaleTag) != true else { return nil }
+            let size = CGSize(width: frames[index].rect.width / zoom, height: frames[index].rect.height / zoom)
+            return RenderJob(request: .thumbnail(page: index, size: size, scale: scale), priority: .thumbnail)
+        }
+    }
+
+    private func _detail(for frame: PageFrame, target: CGRect, bitmap: CGSize, cache: RenderStore) -> RenderRequest? {
+        guard let page = pages[frame.index] else { return nil }
+        let seen = frame.rect.intersection(target).offsetBy(dx: -frame.rect.minX, dy: -frame.rect.minY)
+        let scaleTag = Self._scaleTag(scale)
+        if page.detailCovers(seen, zoomMillis: _zoomMillis, scaleTag: scaleTag) {
+            pendingDetails[frame.index] = nil
+            return nil
+        }
+        if let pending = pendingDetails[frame.index],
+           case let .detail(_, zoomMillis, pendingScale, _) = pending.key,
+           zoomMillis == _zoomMillis, pendingScale == scaleTag, pending.rect.insetBy(dx: -1, dy: -1).contains(seen)
+        {
+            return pending
+        }
+        guard let request = RenderRequest.detail(page: frame, visible: target, bitmap: bitmap, zoom: zoom, scale: scale)
+        else { return nil }
+        if let image = cache.image(for: request.key) {
+            page.setDetail(image, key: request.key, rect: request.rect)
+            pendingDetails[frame.index] = nil
+            return nil
+        }
+        pendingDetails[frame.index] = request
+        return request
+    }
+
+    private func _adopt(scale newScale: CGFloat, cache: RenderStore) {
+        guard newScale != scale else { return }
+        scale = newScale
+        cache.thumbnails.removeAll { _ in true }
+        for page in pages.values {
+            page.thumbnail = nil
+        }
+    }
+
+    private func _bake(anchor point: CGPoint) {
+        guard let model, let scroll = enclosingScrollView else { return }
+        anchor = point
+        settleTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.settleTimer = nil
+                self?.viewportChanged()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        settleTimer = timer
+        model.setZoom(zoom * scroll.magnification)
+        sync(to: model)
+    }
+
+    private func _animateZoom(to target: CGFloat, anchor point: CGPoint) {
+        guard let scroll = enclosingScrollView else { return }
+        let from = scroll.magnification
+        let clip = scroll.contentView.bounds
+        _stopZoomAnimation()
+        zoomAnimation = ZoomAnimation(
+            start: CACurrentMediaTime(),
+            from: from,
+            to: PageLayout.clamp(target) / zoom,
+            anchor: point,
+            onScreen: CGPoint(x: (point.x - clip.minX) * from, y: (point.y - clip.minY) * from)
+        )
+        guard window?.occlusionState.contains(.visible) == true else {
+            _advanceZoom(progress: 1)
+            return
+        }
+        let link = displayLink(target: self, selector: #selector(_stepZoom(_:)))
+        link.add(to: .main, forMode: .common)
+        zoomLink = link
+        let deadline = Timer(timeInterval: Self.zoomDuration + 0.1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?._advanceZoom(progress: 1)
+            }
+        }
+        RunLoop.main.add(deadline, forMode: .common)
+        zoomDeadline = deadline
+    }
+
+    @objc private func _stepZoom(_ link: CADisplayLink) {
+        guard let animation = zoomAnimation else {
+            link.invalidate()
+            return
+        }
+        _advanceZoom(progress: min(1, (CACurrentMediaTime() - animation.start) / Self.zoomDuration))
+    }
+
+    private func _advanceZoom(progress: CGFloat) {
+        guard let animation = zoomAnimation, let scroll = enclosingScrollView else { return }
+        let eased = progress * progress * (3 - 2 * progress)
+        let magnification = animation.from + (animation.to - animation.from) * eased
+        scroll.magnification = magnification
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        bounds.origin = CGPoint(
+            x: animation.anchor.x - animation.onScreen.x / magnification,
+            y: animation.anchor.y - animation.onScreen.y / magnification
+        )
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+        guard progress >= 1 else { return }
+        _stopZoomAnimation()
+        _bake(anchor: animation.anchor)
+    }
+
+    private func _stopZoomAnimation() {
+        zoomLink?.invalidate()
+        zoomLink = nil
+        zoomDeadline?.invalidate()
+        zoomDeadline = nil
+        zoomAnimation = nil
+    }
+
+    private func _anchorPageCenter(in clip: CGRect) -> CGPoint {
+        let center = CGPoint(x: clip.midX, y: clip.midY)
+        guard !frames.isEmpty else { return center }
+        let index = PageLayout.frameIndex(containingY: center.y, frames: frames) ?? frames.count - 1
+        let seen = frames[index].rect.intersection(clip)
+        return seen.isNull ? center : CGPoint(x: seen.midX, y: seen.midY)
     }
 
     private func _relayout(_ model: ReaderModel, _ scroll: NSScrollView) {
@@ -223,8 +432,12 @@ final class DocumentView: NSView {
         setFrameSize(model.contentSize)
         if let pinned, frames.indices.contains(pinned.index) {
             let rect = frames[pinned.index].rect
+            let pixel = max(scale, 1)
             var bounds = clip.bounds
-            bounds.origin = CGPoint(x: rect.minX + pinned.local.x * zoom - onScreen.x, y: rect.minY + pinned.local.y * zoom - onScreen.y)
+            bounds.origin = CGPoint(
+                x: ((rect.minX + pinned.local.x * zoom - onScreen.x) * pixel).rounded() / pixel,
+                y: ((rect.minY + pinned.local.y * zoom - onScreen.y) * pixel).rounded() / pixel
+            )
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
         }
@@ -232,7 +445,7 @@ final class DocumentView: NSView {
             page.place(frames[index].rect, zoom: zoom)
         }
         let current = _zoomMillis
-        model.cache.removeAll { key in
+        model.cache.details.removeAll { key in
             guard case let .detail(_, zoomMillis, _, _) = key else { return false }
             return zoomMillis != current
         }
@@ -246,14 +459,15 @@ final class DocumentView: NSView {
         return (index, CGPoint(x: (point.x - rect.minX) / zoom, y: (point.y - rect.minY) / zoom))
     }
 
-    private func _updatePages(_ ahead: [PageFrame], cache: RenderCache) {
-        let keep = Set(ahead.map(\.index))
+    private func _updatePages(_ shown: [PageFrame], cache: RenderStore) {
+        let keep = Set(shown.map(\.index))
         for (index, page) in pages where !keep.contains(index) {
             pages[index] = nil
             pendingDetails[index] = nil
+            throttle.forget(page: index)
             _recycle(page)
         }
-        for frame in ahead {
+        for frame in shown {
             if let page = pages[frame.index] {
                 if page.thumbnail == nil {
                     page.thumbnail = cache.image(for: .thumbnail(page: frame.index))
@@ -272,36 +486,6 @@ final class DocumentView: NSView {
         page.removeFromSuperview()
         page.reset()
         spare.append(page)
-    }
-
-    private func _detail(for frame: PageFrame, visible: CGRect, bitmap: CGSize, scale: CGFloat, cache: RenderCache) -> RenderRequest? {
-        guard let page = pages[frame.index] else { return nil }
-        let seen = frame.rect.intersection(visible).offsetBy(dx: -frame.rect.minX, dy: -frame.rect.minY)
-        let scaleTag = Self._scaleTag(scale)
-        if page.detailCovers(seen, zoomMillis: _zoomMillis, scaleTag: scaleTag) {
-            pendingDetails[frame.index] = nil
-            return nil
-        }
-        if let pending = pendingDetails[frame.index],
-           case let .detail(_, zoomMillis, pendingScale, _) = pending.key,
-           zoomMillis == _zoomMillis, pendingScale == scaleTag, pending.rect.contains(seen)
-        {
-            return pending
-        }
-        guard let request = RenderRequest.detail(page: frame, visible: visible, bitmap: bitmap, zoom: zoom, scale: scale)
-        else { return nil }
-        if let image = cache.image(for: request.key) {
-            page.setDetail(image, key: request.key, rect: request.rect)
-            pendingDetails[frame.index] = nil
-            return nil
-        }
-        pendingDetails[frame.index] = request
-        return request
-    }
-
-    private static func _approach(_ page: CGRect, from visible: CGRect) -> CGRect {
-        let dy = page.minY >= visible.maxY ? page.minY - visible.minY : page.maxY - visible.maxY
-        return visible.offsetBy(dx: 0, dy: dy)
     }
 
     private var _zoomMillis: Int {
@@ -358,6 +542,12 @@ struct DocumentScrollRepresentable: NSViewRepresentable {
         }
         scroll.onSmartMagnify = { [weak document] point in
             document?.smartMagnify(at: point)
+        }
+        scroll.onDragStart = { [weak document] in
+            document?.dragStarted()
+        }
+        scroll.onMoveEnd = { [weak document] in
+            document?.viewportChanged()
         }
         return scroll
     }

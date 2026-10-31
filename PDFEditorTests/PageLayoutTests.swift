@@ -37,10 +37,11 @@ final class PageLayoutTests: XCTestCase {
         ))
     }
 
-    func testThumbnailFitsLongSideIntoPixelBudget() {
-        let request = RenderRequest.thumbnail(page: 3, size: CGSize(width: 600, height: 800))
+    func testThumbnailFitsBoxAtBackingScale() {
+        let request = RenderRequest.thumbnail(page: 3, size: CGSize(width: 600, height: 800), scale: 2)
         XCTAssertEqual(request.key, .thumbnail(page: 3))
-        XCTAssertEqual(request.rect.height * request.pixelsPerPoint, RenderRequest.thumbnailPixels, accuracy: 0.001)
+        XCTAssertEqual(request.rect.width * request.pixelsPerPoint, 724, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(request.rect.height * request.pixelsPerPoint, 1024)
     }
 
     func testRenderScalesZoomedPageUpToBitmapPixels() throws {
