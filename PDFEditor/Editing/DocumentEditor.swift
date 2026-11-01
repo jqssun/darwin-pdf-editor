@@ -21,9 +21,10 @@ final class DocumentEditor: ObservableObject {
         self.document = document
         self.undoManager = undoManager
         document.delegate = AnnotationClasses.shared
+        document.loadRichText()
         pointer = PointerTool(text: selectTool)
         tool = pointer
-        formFiller = FormFiller()
+        formFiller = FormFiller(document: document)
     }
 
     func choose(_ next: EditorMode?) {

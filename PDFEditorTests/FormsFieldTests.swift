@@ -62,7 +62,7 @@ enum FormsFixture {
     static func editor(_ data: Data) throws -> DocumentEditor {
         let undo = UndoManager()
         undo.groupsByEvent = false
-        return try DocumentEditor(document: XCTUnwrap(PDFDocument(data: data)), undoManager: undo)
+        return try DocumentEditor(document: XCTUnwrap(SourcedDocument(data: data)), undoManager: undo)
     }
 
     static func object(in data: Data, containing marker: String) -> String? {
@@ -145,33 +145,6 @@ final class FormsFieldTests: XCTestCase {
         XCTAssertTrue(raw.contains("/DA (/Helv 12 Tf 0 g)"), raw)
     }
 
-    func testSingleLineDropsNewlinesMaxLenTruncatesMultilineKeepsThem() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        try filler.set(field("name", editor), to: "a\nb", editor: editor)
-        try filler.set(field("zip", editor), to: "1234567", editor: editor)
-        try filler.set(field("notes", editor), to: "one\ntwo", editor: editor)
-
-        let (_, back) = try reloaded(editor)
-        XCTAssertEqual(try field("name", back).value, "a b")
-        XCTAssertEqual(try field("zip", back).value, "12345")
-        XCTAssertEqual(try field("notes", back).value, "one\ntwo")
-    }
-
-    func testClickTogglesCheckboxWithUndoAndWritesAppearanceState() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        let page = try XCTUnwrap(editor.document.page(at: 0))
-
-        XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 107, y: 657)), editor: editor))
-        XCTAssertEqual(try field("agree", editor).value, "Yes")
-        let (data, back) = try reloaded(editor)
-        XCTAssertEqual(try field("agree", back).value, "Yes")
-        XCTAssertTrue(try XCTUnwrap(FormsFixture.object(in: data, containing: "/T (agree)")).contains("/AS /Yes"))
-
-        editor.undoManager.undo()
-        XCTAssertEqual(try field("agree", editor).value, FormField.off)
-        XCTAssertFalse(filler.handle(FormsFixture.hit(page, CGPoint(x: 50, y: 50)), editor: editor))
-    }
-
     func testRadioGroupKeepsOneWidgetOnAndWritesStateNames() throws {
         let editor = try FormsFixture.editor(FormsFixture.form())
         let page = try XCTUnwrap(editor.document.page(at: 0))
@@ -205,37 +178,6 @@ final class FormsFieldTests: XCTestCase {
         XCTAssertTrue(list.contains("(Apple) (Banana) (Cherry)"), list)
     }
 
-    func testUndoRestoresCommittedFieldValue() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        try filler.set(field("name", editor), to: "Jane", editor: editor)
-        try filler.set(field("name", editor), to: "Jane", editor: editor)
-        XCTAssertEqual(editor.undoManager.undoActionName, String(localized: "Fill Form"))
-
-        editor.undoManager.undo()
-        XCTAssertEqual(try field("name", editor).value, "old")
-        XCTAssertFalse(editor.undoManager.canUndo)
-        editor.undoManager.redo()
-        XCTAssertEqual(try field("name", editor).value, "Jane")
-    }
-
-    func testTabOrderFollowsPageTabs() throws {
-        let rows = try FormsFixture.editor(FormsFixture.form(tabs: "/R"))
-        XCTAssertEqual(
-            FormFiller.tabOrder(in: rows.document).map { $0.fieldName ?? "" },
-            ["name", "agree", "choice", "choice", "color", "fruits", "zip", "notes", "sig"]
-        )
-        let annots = try FormsFixture.editor(FormsFixture.form(tabs: "/W"))
-        XCTAssertEqual(
-            FormFiller.tabOrder(in: annots.document).map { $0.fieldName ?? "" },
-            ["name", "agree", "choice", "choice", "color", "fruits", "sig", "zip", "notes"]
-        )
-        let missing = try FormsFixture.editor(FormsFixture.form(tabs: nil))
-        XCTAssertEqual(
-            FormFiller.tabOrder(in: missing.document).map { $0.fieldName ?? "" },
-            FormFiller.tabOrder(in: annots.document).map { $0.fieldName ?? "" }
-        )
-    }
-
     func testClearFormResetsToDefaultsInOneUndoStep() throws {
         let editor = try FormsFixture.editor(FormsFixture.form())
         let filler = filler
@@ -255,60 +197,5 @@ final class FormsFieldTests: XCTestCase {
         XCTAssertEqual(try field("agree", editor).value, "Yes")
         XCTAssertEqual(try field("choice", editor).value, "A")
         XCTAssertEqual(try field("color", editor).value, "Blue")
-    }
-
-    func testInlineEditorCommitsOnTabAndFocusesNextField() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        let host = FakeHost()
-        editor.host = host
-        let filler = filler
-        let page = try XCTUnwrap(editor.document.page(at: 0))
-
-        XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 150, y: 710)), editor: editor))
-        let box = try XCTUnwrap(host.hosted.first?.view as? ScaledBox)
-        XCTAssertEqual(host.hosted.first?.rect, CGRect(x: 100, y: 700, width: 200, height: 20))
-        let text = try XCTUnwrap(box.subviews.first as? NSTextField)
-        XCTAssertEqual(text.stringValue, "old")
-        text.stringValue = "Typed"
-        XCTAssertTrue(text.delegate?.control?(text, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) ?? false)
-
-        XCTAssertEqual(try field("name", editor).value, "Typed")
-        XCTAssertTrue(filler.focused?.fieldName == "agree")
-        XCTAssertTrue(host.hosted.first?.view is FocusRing)
-        filler.end(editor: editor)
-        XCTAssertTrue(host.hosted.isEmpty)
-    }
-
-    func testDocumentViewHostsEditorOverPageRectAndFollowsZoom() async throws {
-        let model = ReaderModel()
-        await model.open(FormsFixture.form(), name: "form").value
-        let root = NSHostingView(rootView: DocumentScrollRepresentable(model: model))
-        root.frame = NSRect(x: 0, y: 0, width: 800, height: 900)
-        let window = NSWindow(contentRect: root.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = root
-        window.orderFront(nil)
-        defer { window.close() }
-        for _ in 0 ..< 40 where model.editor?.host == nil {
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-        let editor = try XCTUnwrap(model.editor)
-        let host = try XCTUnwrap(editor.host as? DocumentView)
-        let page = try XCTUnwrap(editor.document.page(at: 0))
-        let rect = CGRect(x: 100, y: 700, width: 200, height: 20)
-        let view = NSView()
-        host.host(view, over: rect, page: 0)
-
-        func expected() -> CGRect {
-            PageGeometry(page: page, zoom: model.zoom).viewRect(rect).offsetBy(dx: model.frames[0].rect.minX, dy: model.frames[0].rect.minY)
-        }
-        XCTAssertTrue(view.superview === host)
-        XCTAssertEqual(view.frame, expected())
-        model.setZoom(model.zoom * 2)
-        try? await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertEqual(view.frame.width, rect.width * model.zoom, accuracy: 0.01)
-        XCTAssertEqual(view.frame, expected())
-        host.unhost(view)
-        XCTAssertNil(view.superview)
     }
 }

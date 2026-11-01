@@ -37,7 +37,7 @@ enum PageRaster {
 }
 
 enum PageWriter {
-    /// redraws page content unchanged into new one-page pdf
+    /// redraws page content
     static func page(from page: CGPDFPage, media: CGRect? = nil, original: Bool = true, draw: (CGContext) -> Void = { _ in }) -> Data? {
         let data = NSMutableData()
         var box = media ?? page.getBoxRect(.mediaBox)
@@ -68,12 +68,15 @@ struct PageImage {
 }
 
 enum PageImages {
-    /// picks image that best matches crop box
     static func dominant(on page: CGPDFPage) -> PageImage? {
         let images = all(on: page)
-        let crop = page.getBoxRect(.cropBox)
-        guard let best = images.max(by: { _overlap($0.frame, crop) < _overlap($1.frame, crop) }) else { return nil }
-        return _overlap(best.frame, crop) >= (images.count == 1 ? 0.5 : 0.8) ? best : nil
+        return best(images.map(\.frame), in: page.getBoxRect(.cropBox)).map { images[$0] }
+    }
+
+    /// index of frame best matches crop box
+    static func best(_ frames: [CGRect], in crop: CGRect) -> Int? {
+        guard let best = frames.indices.max(by: { _overlap(frames[$0], crop) < _overlap(frames[$1], crop) }) else { return nil }
+        return _overlap(frames[best], crop) >= (frames.count == 1 ? 0.5 : 0.8) ? best : nil
     }
 
     static func all(on page: CGPDFPage) -> [PageImage] {

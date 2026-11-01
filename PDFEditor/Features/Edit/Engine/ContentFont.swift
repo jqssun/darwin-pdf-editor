@@ -14,11 +14,15 @@ final class ContentFont {
     let descent: Double
     let isBold: Bool
     let isItalic: Bool
+    let vertical: Bool
     let program: Data?
     private let widths: [UInt32: Double]
     private let defaultWidth: Double
+    private let verticals: [UInt32: [Double]]
+    private let defaultVertical: [Double]
     private let scale: Double
     private let unicodes: [UInt32: String]
+    private let collection: [UInt32: String]
     private let encoding: [UInt32: String]
     private let codespace: [(lo: [UInt8], hi: [UInt8])]
     private let cids: [UInt32: UInt32]
@@ -51,44 +55,29 @@ final class ContentFont {
         var unicodes: [UInt32: String] = [:]
         var codespace: [(lo: [UInt8], hi: [UInt8])] = []
         if let map = try? reader.decoded(dict["ToUnicode"]) {
-            let parsed = Self.cmap(map)
+            let parsed = CMap(map)
             unicodes = parsed.unicodes
             codespace = parsed.codespace
         }
         var cids: [UInt32: UInt32] = [:]
         var widths: [UInt32: Double] = [:]
+        var mode = 0
         if isType0 {
             switch reader.resolve(dict["Encoding"]) {
-            case .name("Identity-H"):
-                codespace = [([0, 0], [0xFF, 0xFF])]
+            case let .name(name) where name == "Identity-H" || name == "Identity-V":
+                codespace = Self.identity
+                mode = name == "Identity-V" ? 1 : 0
             case let encoding where encoding.dict != nil:
-                let parsed = try Self.cmap(reader.decoded(encoding))
+                let parsed = try CMap(reader.decoded(encoding))
                 codespace = parsed.codespace
                 cids = parsed.cids
+                mode = reader.resolve(encoding["WMode"]).int ?? parsed.mode
             default:
                 throw PDFFileReader.Unsupported()
             }
-            defaultWidth = reader.resolve(descendant["DW"]).number ?? 1000
-            let list = reader.resolve(descendant["W"]).array ?? []
-            var index = 0
-            while index + 1 < list.count {
-                guard let first = reader.resolve(list[index]).int else { break }
-                if let run = reader.resolve(list[index + 1]).array {
-                    for (offset, width) in run.enumerated() {
-                        widths[UInt32(first + offset)] = reader.resolve(width).number ?? defaultWidth
-                    }
-                    index += 2
-                } else if index + 2 < list.count, let last = reader.resolve(list[index + 1]).int,
-                          let width = reader.resolve(list[index + 2]).number, last >= first, last - first < 65536
-                {
-                    for cid in first ... last {
-                        widths[UInt32(cid)] = width
-                    }
-                    index += 3
-                } else {
-                    break
-                }
-            }
+            let fallback = reader.resolve(descendant["DW"]).number ?? 1000
+            defaultWidth = fallback
+            widths = Self._metrics(reader.resolve(descendant["W"]).array ?? [], count: 1, reader: reader).mapValues { $0.first ?? fallback }
             encoding = [:]
         } else {
             codespace = [([0], [0xFF])]
@@ -99,10 +88,16 @@ final class ContentFont {
             }
             encoding = Self._encoding(reader.resolve(dict["Encoding"]), reader: reader, symbolic: flags & 4 != 0)
         }
+        let ordering = reader.resolve(reader.dict(descendant["CIDSystemInfo"])["Ordering"]).text
+        collection = isType0 && unicodes.isEmpty && ordering == "Japan1" ? Self.japan1 : [:]
         self.unicodes = unicodes
         self.codespace = codespace
         self.cids = cids
         self.widths = widths
+        vertical = mode == 1
+        verticals = vertical ? Self._metrics(reader.resolve(descendant["W2"]).array ?? [], count: 3, reader: reader) : [:]
+        let defaults = reader.resolve(descendant["DW2"]).numbers ?? []
+        defaultVertical = defaults.count == 2 ? defaults : [880, -1000]
         system = widths.isEmpty ? FontResolver.font(named: name, size: 1000) : nil
     }
 
@@ -142,24 +137,56 @@ final class ContentFont {
         return defaultWidth * scale
     }
 
-    func text(_ code: UInt32) -> String {
-        unicodes[code] ?? encoding[code] ?? (subtype == "Type0" ? "" : String(UnicodeScalar(UInt8(truncatingIfNeeded: code))))
+    func displacement(_ code: UInt32) -> (advance: Double, vx: Double, vy: Double) {
+        if let metrics = verticals[cids[code] ?? code], metrics.count == 3 {
+            return (metrics[0] * scale, metrics[1] * scale, metrics[2] * scale)
+        }
+        return (defaultVertical[1] * scale, width(code) / 2, defaultVertical[0] * scale)
     }
 
-    static func cmap(_ data: Data) -> (unicodes: [UInt32: String], codespace: [(lo: [UInt8], hi: [UInt8])], cids: [UInt32: UInt32]) {
+    func text(_ code: UInt32) -> String {
+        unicodes[code] ?? encoding[code] ?? collection[cids[code] ?? code]
+            ?? (subtype == "Type0" ? "" : String(UnicodeScalar(UInt8(truncatingIfNeeded: code))))
+    }
+
+    /// hiragino glyph ids are adobe-japan1 cids
+    private static let japan1: [UInt32: String] = {
+        let font = CTFontCreateWithName("HiraginoSans-W3" as CFString, 12, nil)
+        guard CTFontCopyPostScriptName(font) as String == "HiraginoSans-W3" else { return [:] }
+        var out: [UInt32: String] = [:]
+        for range in [0x20 ... 0x7E, 0x3000 ... 0x30FF, 0x4E00 ... 0x9FFF, 0xA0 ... 0xD7FF, 0xE000 ... 0xFFFD] {
+            let units = range.map { UniChar($0) }
+            var glyphs = [CGGlyph](repeating: 0, count: units.count)
+            CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count)
+            for (unit, glyph) in zip(units, glyphs) where glyph != 0 && out[UInt32(glyph)] == nil {
+                out[UInt32(glyph)] = String(utf16CodeUnits: [unit], count: 1)
+            }
+        }
+        return out
+    }()
+
+    private static let identity: [(lo: [UInt8], hi: [UInt8])] = [([0, 0], [0xFF, 0xFF])]
+
+    struct CMap {
         var unicodes: [UInt32: String] = [:]
         var codespace: [(lo: [UInt8], hi: [UInt8])] = []
         var cids: [UInt32: UInt32] = [:]
-        var lexer = PDFLexer([UInt8](data))
-        var operands: [PDFValue] = []
-        func number(_ data: Data) -> UInt32 {
-            data.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        }
-        while let (token, _) = try? lexer.next() {
-            guard case let .keyword(word) = token else {
-                if let value = try? lexer.value(from: token) { operands.append(value) }
-                continue
+        var mode = 0
+
+        init(_ data: Data) {
+            var lexer = PDFLexer([UInt8](data))
+            var operands: [PDFValue] = []
+            while let (token, _) = try? lexer.next() {
+                guard case let .keyword(word) = token else {
+                    if let value = try? lexer.value(from: token) { operands.append(value) }
+                    continue
+                }
+                _apply(word, operands)
+                operands = []
             }
+        }
+
+        private mutating func _apply(_ word: String, _ operands: [PDFValue]) {
             switch word {
             case "endcodespacerange":
                 for pair in stride(from: 0, to: operands.count - 1, by: 2) {
@@ -168,27 +195,14 @@ final class ContentFont {
             case "endbfchar":
                 for pair in stride(from: 0, to: operands.count - 1, by: 2) {
                     if let code = operands[pair].data, let target = operands[pair + 1].data {
-                        unicodes[number(code)] = _utf16(target)
+                        unicodes[Self._number(code)] = ContentFont._utf16(target)
                     }
                 }
             case "endbfrange":
-                for triple in stride(from: 0, to: operands.count - 2, by: 3) {
-                    guard let lo = operands[triple].data.map(number), let hi = operands[triple + 1].data.map(number), hi >= lo,
-                          hi - lo < 65536 else { continue }
-                    if let list = operands[triple + 2].array {
-                        for (offset, item) in list.enumerated() where lo + UInt32(offset) <= hi {
-                            if let target = item.data { unicodes[lo + UInt32(offset)] = _utf16(target) }
-                        }
-                    } else if var target = operands[triple + 2].data, !target.isEmpty {
-                        for code in lo ... hi {
-                            unicodes[code] = _utf16(target)
-                            target[target.count - 1] &+= 1
-                        }
-                    }
-                }
+                _ranges(operands)
             case "endcidrange":
                 for triple in stride(from: 0, to: operands.count - 2, by: 3) {
-                    guard let lo = operands[triple].data.map(number), let hi = operands[triple + 1].data.map(number),
+                    guard let lo = operands[triple].data.map(Self._number), let hi = operands[triple + 1].data.map(Self._number),
                           let cid = operands[triple + 2].int, hi >= lo, hi - lo < 65536 else { continue }
                     for code in lo ... hi {
                         cids[code] = UInt32(cid) + code - lo
@@ -196,14 +210,62 @@ final class ContentFont {
                 }
             case "endcidchar":
                 for pair in stride(from: 0, to: operands.count - 1, by: 2) {
-                    if let code = operands[pair].data, let cid = operands[pair + 1].int { cids[number(code)] = UInt32(cid) }
+                    if let code = operands[pair].data, let cid = operands[pair + 1].int { cids[Self._number(code)] = UInt32(cid) }
                 }
+            case "def" where operands.count == 2 && operands[0] == .name("WMode"):
+                mode = operands[1].int ?? 0
+            case "usecmap" where codespace.isEmpty && (operands.last == .name("Identity-H") || operands.last == .name("Identity-V")):
+                codespace = ContentFont.identity
             default:
                 break
             }
-            operands = []
         }
-        return (unicodes, codespace, cids)
+
+        private mutating func _ranges(_ operands: [PDFValue]) {
+            for triple in stride(from: 0, to: operands.count - 2, by: 3) {
+                guard let lo = operands[triple].data.map(Self._number), let hi = operands[triple + 1].data.map(Self._number), hi >= lo,
+                      hi - lo < 65536 else { continue }
+                if let list = operands[triple + 2].array {
+                    for (offset, item) in list.enumerated() where lo + UInt32(offset) <= hi {
+                        if let target = item.data { unicodes[lo + UInt32(offset)] = ContentFont._utf16(target) }
+                    }
+                } else if var target = operands[triple + 2].data, !target.isEmpty {
+                    for code in lo ... hi {
+                        unicodes[code] = ContentFont._utf16(target)
+                        target[target.count - 1] &+= 1
+                    }
+                }
+            }
+        }
+
+        private static func _number(_ data: Data) -> UInt32 {
+            data.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        }
+    }
+
+    private static func _metrics(_ list: [PDFValue], count: Int, reader: PDFFileReader) -> [UInt32: [Double]] {
+        var out: [UInt32: [Double]] = [:]
+        var index = 0
+        while index + 1 < list.count {
+            guard let first = reader.resolve(list[index]).int else { break }
+            if let run = reader.resolve(list[index + 1]).array {
+                let values = run.map { reader.resolve($0).number ?? 0 }
+                for offset in stride(from: 0, to: values.count - count + 1, by: count) {
+                    out[UInt32(first + offset / count)] = Array(values[offset ..< offset + count])
+                }
+                index += 2
+            } else if index + 1 + count < list.count, let last = reader.resolve(list[index + 1]).int, last >= first, last - first < 65536 {
+                let values = list[index + 2 ..< index + 2 + count].compactMap { reader.resolve($0).number }
+                guard values.count == count else { break }
+                for cid in first ... last {
+                    out[UInt32(cid)] = values
+                }
+                index += 2 + count
+            } else {
+                break
+            }
+        }
+        return out
     }
 
     private static func _utf16(_ data: Data) -> String {

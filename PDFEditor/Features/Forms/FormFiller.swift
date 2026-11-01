@@ -3,8 +3,13 @@ import PDFKit
 
 @MainActor
 final class FormFiller: FormFilling {
+    let scripts: FormScripts?
     private var editing: (inline: InlineEditor, widget: PDFAnnotation)?
-    private var ring: (view: FocusRing, widget: PDFAnnotation)?
+    private var ring: (view: NSView, widget: PDFAnnotation)?
+
+    init(document: PDFDocument? = nil) {
+        scripts = document.flatMap { FormScripts(document: $0) }
+    }
 
     var focused: PDFAnnotation? {
         editing?.widget ?? ring?.widget
@@ -15,6 +20,7 @@ final class FormFiller: FormFilling {
             end(editor: editor)
             return false
         }
+        _apply(scripts?.mouseDown(widget, editor: editor), editor: editor)
         activate(widget, editor: editor)
         return true
     }
@@ -33,7 +39,9 @@ final class FormFiller: FormFilling {
         case .checkbox, .radio:
             _focus(widget, editor: editor)
             set(field, states: field.toggled(widget), editor: editor)
-        case .combo, .list:
+        case .list:
+            _pick(widget, field: field, editor: editor)
+        case .combo:
             _focus(widget, editor: editor)
             _choose(widget, field: field, editor: editor)
         case .signature:
@@ -43,6 +51,7 @@ final class FormFiller: FormFilling {
             end(editor: editor)
             _push(widget, editor: editor)
         }
+        _apply(scripts?.mouseUp(widget, editor: editor), editor: editor)
     }
 
     func end(editor: DocumentEditor) {
@@ -52,6 +61,7 @@ final class FormFiller: FormFilling {
         if let ring {
             self.ring = nil
             editor.host?.unhost(ring.view)
+            scripts?.blur(ring.widget, editor: editor)
         }
     }
 
@@ -61,22 +71,33 @@ final class FormFiller: FormFilling {
         }
         let old = field.value
         let new = field.normalized(value)
-        _perform(field, editor: editor, changed: new != old, change: { field.apply(new) }, revert: { field.apply(old) })
+        if let scripts { return _apply(scripts.commit(field, value: new, editor: editor), editor: editor) }
+        _perform(field.pages, editor: editor, changed: new != old, change: { field.apply(new) }, revert: { field.apply(old) })
     }
 
     func set(_ field: FormField, states new: [Bool], editor: DocumentEditor) {
         let old = field.states
-        _perform(field, editor: editor, changed: new != old, change: { field.restore(new) }, revert: { field.restore(old) })
+        if let scripts { return _apply(scripts.check(field, states: new, editor: editor), editor: editor) }
+        _perform(field.pages, editor: editor, changed: new != old, change: { field.restore(new) }, revert: { field.restore(old) })
+    }
+
+    private func _apply(_ changes: FormScripts.Changes?, editor: DocumentEditor) {
+        guard let changes else { return }
+        _perform(Array(changes.pages), editor: editor, changed: !changes.isEmpty, change: changes.redo, revert: changes.undo)
+    }
+
+    func set(_ field: FormField, selection new: [Int], editor: DocumentEditor) {
+        let old = field.selection
+        _perform(field.pages, editor: editor, changed: new != old, change: { field.select(new) }, revert: { field.select(old) })
     }
 
     private func _perform(
-        _ field: FormField,
+        _ pages: [Int],
         editor: DocumentEditor,
         changed: Bool,
         change: @escaping () -> Void,
         revert: @escaping () -> Void
     ) {
-        let pages = field.pages
         guard changed, let first = pages.first else { return }
         editor.perform(String(localized: "Fill Form"), on: first, change: { editor in
             change()
@@ -117,7 +138,11 @@ final class FormFiller: FormFilling {
         }
         let values = fields.compactMap { field -> (field: FormField, old: String, new: String)? in
             let old = field.value, new = tree.defaultValue(for: field)
-            return field.kind == .signature || field.isButton || old == new ? nil : (field, old, new)
+            return field.kind == .signature || field.kind == .list || field.isButton || old == new ? nil : (field, old, new)
+        }
+        let lists = fields.filter { $0.kind == .list }.compactMap { field -> (field: FormField, old: [Int], new: [Int])? in
+            let old = field.selection, new = tree.defaultSelection(for: field)
+            return old == new ? nil : (field, old, new)
         }
         let buttons = fields.filter(\.isButton).compactMap { field -> (field: FormField, old: [Bool], new: [Bool])? in
             let new = field.states(for: tree.defaultValue(for: field))
@@ -130,39 +155,44 @@ final class FormFiller: FormFilling {
         ) } } }
         let unlocked = signed.compactMap { FormField($0, in: document) }.flatMap { SignaturePlacement.locks(for: $0, in: document) }
             .filter(\.isReadOnly)
-        let pages =
-            Array(Set(values.flatMap(\.field.pages) + buttons.flatMap(\.field.pages) + removed.map { document.index(for: $0.page) }))
+        let touched = values.map(\.field) + buttons.map(\.field) + lists.map(\.field)
+        let pages = Array(Set(touched.flatMap(\.pages) + removed.map { document.index(for: $0.page) }))
         guard let first = pages.first else { return }
         editor.perform(String(localized: "Clear Form"), on: first, change: { editor in
             values.forEach { $0.field.apply($0.new) }
             buttons.forEach { $0.field.restore($0.new) }
+            lists.forEach { $0.field.select($0.new) }
             removed.forEach { $0.page.removeAnnotation($0.annotation) }
             unlocked.forEach { $0.isReadOnly = false }
             pages.forEach(editor.redraw)
         }, revert: { editor in
             values.forEach { $0.field.apply($0.old) }
             buttons.forEach { $0.field.restore($0.old) }
+            lists.forEach { $0.field.select($0.old) }
             removed.forEach { $0.page.addAnnotation($0.annotation) }
             unlocked.forEach { $0.isReadOnly = true }
             pages.forEach(editor.redraw)
         })
+        _apply(scripts?.refresh(editor: editor), editor: editor)
     }
 
     private func _edit(_ widget: PDFAnnotation, field: FormField, editor: DocumentEditor) {
         end(editor: editor)
         guard let host = editor.host, let page = widget.page else { return }
+        scripts?.focus(widget, editor: editor)
         let style: InlineEditor.Style = field.kind == .combo ? .combo(widget.choices ?? [])
             : widget.isPasswordField ? .secure : widget.isMultiline ? .multiline : .line
         let inline = InlineEditor(
             style: style,
             text: field.value,
-            font: Self._font(widget),
+            font: widget.fieldFont,
             alignment: widget.alignment,
             rect: widget.bounds,
             page: editor.document.index(for: page),
             look: .form
         )
         inline.maxLength = widget.maximumLength
+        inline.filter = scripts?.keystrokes(field)
         inline.onEnd = { [weak self, weak editor, unowned inline] end in
             guard let self, let editor, editing?.inline === inline else { return }
             editing = nil
@@ -171,6 +201,7 @@ final class FormFiller: FormFilling {
             if end != .cancel {
                 set(field, to: text, editor: editor)
             }
+            scripts?.blur(widget, editor: editor)
             switch end {
             case .next: move(1, from: widget, editor: editor)
             case .previous: move(-1, from: widget, editor: editor)
@@ -193,6 +224,32 @@ final class FormFiller: FormFilling {
         host.host(view, over: widget.bounds.insetBy(dx: -2, dy: -2), page: editor.document.index(for: page))
         view.window?.makeFirstResponder(view)
         view.scrollToVisible(view.bounds)
+        scripts?.focus(widget, editor: editor)
+    }
+
+    private func _pick(_ widget: PDFAnnotation, field: FormField, editor: DocumentEditor) {
+        end(editor: editor)
+        guard let host = editor.host, let page = widget.page else { return }
+        let picker = ListPicker(options: widget.choices ?? [], selection: field.selection, multiple: field.isMultiSelect)
+        picker.onChange = { [weak self, weak editor] selection in
+            guard let self, let editor else { return }
+            set(field, selection: selection, editor: editor)
+        }
+        picker.onKey = { [weak self, weak editor] event in
+            guard let self, let editor else { return false }
+            switch event.keyCode {
+            case 48: move(event.modifierFlags.contains(.shift) ? -1 : 1, from: widget, editor: editor)
+            case 53, 36, 76: end(editor: editor)
+            default: return false
+            }
+            return true
+        }
+        picker.table.font = widget.fieldFont
+        let box = ScaledBox(content: picker, base: widget.bounds.size, font: widget.fieldFont)
+        ring = (box, widget)
+        host.host(box, over: widget.bounds, page: editor.document.index(for: page))
+        box.window?.makeFirstResponder(picker.table)
+        picker.table.scrollRowToVisible(field.selection.first ?? 0)
     }
 
     private func _key(_ event: NSEvent, widget: PDFAnnotation, editor: DocumentEditor) -> Bool {
@@ -231,6 +288,10 @@ final class FormFiller: FormFilling {
         let menu = NSMenu()
         let store = SignatureStore.shared
         let window = ring?.view.window
+        if let check = DigitalSigning.check(for: widget, in: editor.document) {
+            DigitalSigning.items(for: check).forEach(menu.addItem)
+            return _popUp(menu)
+        }
         for signature in store.mine {
             menu.addItem(ActionItem("", image: signature.thumbnail(height: 28)) {
                 SignaturePlacement.place(signature, type: .mine, into: widget, editor: editor)
@@ -247,6 +308,9 @@ final class FormFiller: FormFilling {
             SignatureEditorPanel.run(in: window, type: .customer) { signature in
                 SignaturePlacement.place(signature, type: .customer, into: widget, editor: editor)
             }
+        })
+        menu.addItem(ActionItem(String(localized: "Sign with Certificate…")) {
+            DigitalSigning.sign(widget, editor: editor)
         })
         if !SignaturePlacement.signatures(in: widget).isEmpty {
             menu.addItem(.separator())
@@ -268,12 +332,5 @@ final class FormFiller: FormFilling {
         } else {
             editor.follow(widget)
         }
-    }
-
-    private static func _font(_ widget: PDFAnnotation) -> NSFont {
-        let font = widget.font ?? .systemFont(ofSize: 12)
-        guard widget.daFontSize == 0 else { return font }
-        let size = widget.isMultiline ? 12 : max(4, min(12, widget.bounds.height - 4))
-        return NSFont(descriptor: font.fontDescriptor, size: size) ?? font
     }
 }

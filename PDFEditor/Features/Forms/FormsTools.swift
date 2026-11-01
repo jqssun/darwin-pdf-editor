@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 import Vision
 
-/// date format is runtime-only, contents is plain text
+/// date format is runtime only
 enum DatePresets {
     static let key = "dateFormatString"
 
@@ -82,7 +82,7 @@ final class MarkTool: PageTool {
     }
 
     static func annotation(_ mark: Mark, in rect: CGRect) -> PDFAnnotation {
-        let annotation = ArtAnnotation(bounds: rect, forType: .stamp, withProperties: nil)
+        let annotation = StyledAnnotation(bounds: rect, forType: .stamp, withProperties: nil)
         annotation.art = mark
         annotation.setValue("/" + mark.rawValue, forAnnotationKey: .iconName)
         return annotation
@@ -154,17 +154,11 @@ final class ImageTool: PageTool {
         let crop = page.bounds(for: .cropBox)
         let k = min(1, crop.width / 2 / CGFloat(image.width), crop.height / 2 / CGFloat(image.height))
         let size = CGSize(width: CGFloat(image.width) * k, height: CGFloat(image.height) * k)
-        let annotation = ArtAnnotation(
-            bounds: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height),
-            forType: .stamp,
-            withProperties: nil
+        let annotation = ImageStamp.annotation(
+            image,
+            in: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height),
+            author: AnnotateSettings.shared.author
         )
-        annotation.art = ImageSignature(image: image)
-        editor.perform(
-            String(localized: "Insert Image"),
-            on: index,
-            change: { _ in page.addAnnotation(annotation) },
-            revert: { _ in page.removeAnnotation(annotation) }
-        )
+        Annotate.add([annotation], to: page, index: index, name: String(localized: "Insert Image"), editor: editor)
     }
 }

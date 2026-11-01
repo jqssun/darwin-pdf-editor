@@ -52,137 +52,35 @@ final class DistanceTool: PageTool {
 }
 
 @MainActor
-final class PolyTool: PageTool, ObservableObject {
+final class PolyTool: VertexTool {
     typealias Kind = PolyMeasureAnnotation.Kind
 
     let kind: Kind
     unowned let session: MeasureSession
-    @Published private(set) var placed = 0
-    private(set) var vertices: [CGPoint] = [] {
-        didSet {
-            if placed != vertices.count { placed = vertices.count }
-        }
-    }
-
-    private(set) var index = 0
-    private var page: PDFPage?
-    private var before: [CGPoint] = []
-    private var dragging = false
-    private var ignoring = false
 
     init(_ kind: Kind, session: MeasureSession) {
         self.kind = kind
         self.session = session
+        super.init(minimum: kind.minimum, closing: kind == .perimeter ? .explicit : .implicit, hints: kind.hints)
     }
 
-    var cursor: NSCursor {
-        .crosshair
+    override var tint: NSColor {
+        kind.tint
     }
 
-    var canComplete: Bool {
-        vertices.count >= kind.minimum
+    override func snap(_ hit: PageHit, from anchor: CGPoint?) -> CGPoint {
+        session.snap(hit.point, from: anchor, hit: hit)
     }
 
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        ignoring = false
-        dragging = false
-        if page != nil, hit.index != index {
-            if canComplete {
-                complete(editor: editor)
-                ignoring = true
-                return
-            }
-            cancel(editor: editor)
-        }
-        before = vertices
-        guard vertices.isEmpty else { return }
-        page = hit.page
-        index = hit.index
-        vertices = [session.snap(hit.point, from: nil, hit: hit)]
-        editor.redraw(page: index)
+    override func finish(_ vertices: [CGPoint], on page: PDFPage, at index: Int, editor: DocumentEditor) {
+        let name = kind == .area ? String(localized: "Area") : String(localized: "Perimeter")
+        session.add(PolyMeasureAnnotation(kind: kind, vertices: vertices), on: page, at: index, name: name)
     }
 
-    func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard !ignoring, page != nil, hit.index == index else { return }
-        let point = _snap(hit)
-        if dragging {
-            vertices[vertices.count - 1] = point
-        } else {
-            vertices.append(point)
-            dragging = true
-        }
-        editor.redraw(page: index)
-    }
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {
-        guard !ignoring, page != nil, hit.index == index, let start = vertices.first else { return }
-        let point = _snap(hit)
-        if dragging {
-            vertices[vertices.count - 1] = point
-            dragging = false
-        } else {
-            vertices.append(point)
-        }
-        let dropped = vertices.count == 2 && MeasureAnnotation.distance(vertices[1], start) * hit.zoom < 10
-        if dropped {
-            vertices.removeLast()
-        }
-        _record(from: before, editor: editor)
-        if !dropped, MeasureAnnotation.distance(start, hit.point) * hit.zoom <= 22, vertices.count > kind.minimum {
-            vertices.removeLast()
-            if kind == .perimeter {
-                vertices.append(start)
-            }
-            complete(editor: editor)
-        }
-        editor.redraw(page: index)
-    }
-
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        guard !vertices.isEmpty else { return false }
-        switch event.keyCode {
-        case 36, 76: complete(editor: editor)
-        case 53: cancel(editor: editor)
-        default: return false
-        }
-        return true
-    }
-
-    func complete(editor: DocumentEditor) {
-        guard let page, canComplete else { return }
-        let annotation = PolyMeasureAnnotation(kind: kind, vertices: vertices)
-        let index = index
-        cancel(editor: editor)
-        session.add(annotation, on: page, at: index, name: kind == .area ? String(localized: "Area") : String(localized: "Perimeter"))
-    }
-
-    func cancel(editor: DocumentEditor) {
-        editor.undoManager.removeAllActions(withTarget: self)
-        vertices = []
-        page = nil
-        dragging = false
-        editor.redraw(page: index)
-    }
-
-    func deactivate(editor: DocumentEditor) {
-        if page != nil {
-            cancel(editor: editor)
-        }
-    }
-
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard page == self.page, let start = vertices.first else { return }
+    override func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+        guard page == self.page, !vertices.isEmpty else { return }
         PolyMeasureAnnotation.preview(kind, vertices: vertices, in: context)
-        let arm = 15 / zoom
-        context.saveGState()
-        context.setStrokeColor(kind.tint.cgColor)
-        context.setLineWidth(2 / zoom)
-        context.move(to: CGPoint(x: start.x - arm, y: start.y))
-        context.addLine(to: CGPoint(x: start.x + arm, y: start.y))
-        context.move(to: CGPoint(x: start.x, y: start.y - arm))
-        context.addLine(to: CGPoint(x: start.x, y: start.y + arm))
-        context.strokePath()
-        context.restoreGState()
+        super.draw(on: page, zoom: zoom, in: context)
         guard dragging, vertices.count > 1, let last = vertices.last else { return }
         let length = session.format.length(MeasureAnnotation.distance(vertices[vertices.count - 2], last))
         MeasureCaption(length, color: kind.tint)?.draw(
@@ -192,23 +90,22 @@ final class PolyTool: PageTool, ObservableObject {
             in: context
         )
     }
+}
 
-    private func _snap(_ hit: PageHit) -> CGPoint {
-        session.snap(hit.point, from: dragging ? vertices[vertices.count - 2] : vertices.last, hit: hit)
-    }
-
-    private func _record(from old: [CGPoint], editor: DocumentEditor) {
-        guard old != vertices else { return }
-        let undo = editor.undoManager
-        let grouped = !undo.isUndoing && !undo.isRedoing
-        if grouped { undo.beginUndoGrouping() }
-        undo.registerUndo(withTarget: self) { tool in
-            let now = tool.vertices
-            tool.vertices = old
-            tool._record(from: now, editor: editor)
-            editor.redraw(page: tool.index)
+extension PolyMeasureAnnotation.Kind {
+    var hints: VertexTool.Hints {
+        switch self {
+        case .area: VertexTool.Hints(
+                start: "Click on any vertex of the shape you are measuring.",
+                next: "Click the next vertex.",
+                end: "Click Complete to calculate the area."
+            )
+        case .perimeter: VertexTool.Hints(
+                start: "Click the starting point of the path.",
+                next: "Click the next point.",
+                end: "Click Complete to finish the path."
+            )
         }
-        if grouped { undo.endUndoGrouping() }
     }
 }
 

@@ -76,12 +76,14 @@ enum UnderlineStyle: String, CaseIterable {
 }
 
 enum ShapeKind: String, CaseIterable {
-    case rect, ellipse, line, arrow, doubleArrow
+    case rect, ellipse, polyline, polygon, line, arrow, doubleArrow
 
     var title: LocalizedStringKey {
         switch self {
         case .rect: "Rectangle"
         case .ellipse: "Oval"
+        case .polyline: "Polyline"
+        case .polygon: "Polygon"
         case .line: "Line"
         case .arrow: "Arrow"
         case .doubleArrow: "Double Arrow"
@@ -92,6 +94,8 @@ enum ShapeKind: String, CaseIterable {
         switch self {
         case .rect: "rectangle"
         case .ellipse: "oval"
+        case .polyline: "point.3.connected.trianglepath.dotted"
+        case .polygon: "pentagon"
         case .line: "line.diagonal"
         case .arrow: "arrow.up.right"
         case .doubleArrow: "arrow.up.left.and.arrow.down.right"
@@ -102,6 +106,8 @@ enum ShapeKind: String, CaseIterable {
         switch self {
         case .rect: .rect
         case .ellipse: .ellipse
+        case .polyline: .polyline
+        case .polygon: .polygon
         case .line: .line
         case .arrow, .doubleArrow: .arrow
         }
@@ -109,11 +115,11 @@ enum ShapeKind: String, CaseIterable {
 }
 
 enum BorderStyle: String, Codable, CaseIterable {
-    case solid, dotted, shortDashed, mediumDashed, dashDotted
+    case solid, dotted, shortDashed, mediumDashed, dashDotted, cloud
 
     var dash: [CGFloat] {
         switch self {
-        case .solid: []
+        case .solid, .cloud: []
         case .dotted: [2, 2]
         case .shortDashed: [4, 4]
         case .mediumDashed: [8, 8]
@@ -132,6 +138,7 @@ enum BorderStyle: String, Codable, CaseIterable {
         case .shortDashed: "Short Dashed"
         case .mediumDashed: "Medium Dashed"
         case .dashDotted: "Dash Dotted"
+        case .cloud: "Cloud"
         }
     }
 }
@@ -224,7 +231,7 @@ struct Palette {
 enum ToolKind: String, CaseIterable {
     case highlight, underline, squiggly, strikeout
     case pen, eraser, text
-    case rect, ellipse, line, arrow, note
+    case rect, ellipse, polygon, polyline, line, arrow, note
     case formText, date
 
     var palette: Palette? {
@@ -232,8 +239,8 @@ enum ToolKind: String, CaseIterable {
         case .highlight: .highlight
         case .underline, .squiggly, .strikeout: .markup
         case .pen: .ink
-        case .text, .line, .arrow: .stroke
-        case .rect, .ellipse: .shape
+        case .text, .polyline, .line, .arrow: .stroke
+        case .rect, .ellipse, .polygon: .shape
         case .note: .note
         case .eraser, .formText, .date: nil
         }
@@ -241,27 +248,43 @@ enum ToolKind: String, CaseIterable {
 
     var fillPalette: Palette? {
         switch self {
-        case .rect, .ellipse, .text: .fill
+        case .rect, .ellipse, .polygon, .text: .fill
         default: nil
         }
     }
 
     var hasWidth: Bool {
-        [.pen, .rect, .ellipse, .line, .arrow].contains(self)
+        [.pen, .rect, .ellipse, .polygon, .polyline, .line, .arrow].contains(self)
     }
 
     var hasOpacity: Bool {
-        [.rect, .ellipse, .line].contains(self)
+        [.rect, .ellipse, .polygon, .polyline, .line].contains(self)
     }
 
     var hasBorder: Bool {
-        [.rect, .ellipse, .line, .arrow].contains(self)
+        [.rect, .ellipse, .polygon, .polyline, .line, .arrow].contains(self)
+    }
+
+    var hasCloud: Bool {
+        [.rect, .ellipse, .polygon, .polyline].contains(self)
+    }
+
+    var hasHatch: Bool {
+        [.rect, .ellipse, .polygon].contains(self)
+    }
+
+    var isVertex: Bool {
+        [.polygon, .polyline].contains(self)
+    }
+
+    var borders: [BorderStyle] {
+        hasCloud ? BorderStyle.allCases : BorderStyle.allCases.filter { $0 != .cloud }
     }
 
     var defaults: ToolParams {
         switch self {
         case .note: ToolParams(color: RGBA(252, 245, 164), custom: .violet)
-        case .rect, .ellipse: ToolParams(color: Palette.shape.colors[1], custom: .violet)
+        case .rect, .ellipse, .polygon: ToolParams(color: Palette.shape.colors[1], custom: .violet)
         case .formText, .date: ToolParams(color: .black, custom: .violet)
         default: ToolParams(color: palette?.colors[0] ?? .black, custom: palette?.custom ?? .violet)
         }
@@ -277,14 +300,27 @@ struct ToolParams: Codable, Equatable {
     var opacity = 1.0
     var font = "Helvetica"
     var fontSize = 12.0
+    var bold = false
+    var italic = false
+    var underline = false
+    var strike = false
+    var alignment = TextAlign.left
     var border = BorderStyle.solid
     var radius = 10.0
+    var variable = true
+    var hatch: Hatch?
 
     static let widths: [Double] = [1, 3, 6, 9, 12, 15, 18]
     static let opacities: [Double] = [0.25, 0.5, 0.75, 1]
 
     var nsFont: NSFont {
-        NSFont(name: font, size: fontSize) ?? .systemFont(ofSize: fontSize)
+        let traits: NSFontTraitMask = [bold ? .boldFontMask : [], italic ? .italicFontMask : []]
+        return NSFontManager.shared.font(withFamily: font, traits: traits, weight: 5, size: fontSize)
+            ?? NSFont(name: font, size: fontSize) ?? .systemFont(ofSize: fontSize)
+    }
+
+    var cloud: Double? {
+        border == .cloud ? Cloud.intensity : nil
     }
 }
 
@@ -303,7 +339,7 @@ final class AnnotateSettings: ObservableObject {
         didSet { defaults.set(shape.rawValue, forKey: "lastUsedDrawShapeType") }
     }
 
-    @Published var stamp: StampStyle {
+    @Published var stamp: StampChoice {
         didSet { _store(stamp, key: "lastUsedStamp") }
     }
 
@@ -311,12 +347,17 @@ final class AnnotateSettings: ObservableObject {
         didSet { _store(customStamps, key: "customStamps") }
     }
 
+    @Published var hatches: [Hatch] {
+        didSet { _store(hatches, key: "lastUsedHatchPatterns") }
+    }
+
     init(defaults: UserDefaults) {
         self.defaults = defaults
         underline = defaults.string(forKey: "lastUsedUnderlineStyle").flatMap(UnderlineStyle.init) ?? .straight
         shape = defaults.string(forKey: "lastUsedDrawShapeType").flatMap(ShapeKind.init) ?? .rect
-        stamp = Self._load(StampStyle.self, key: "lastUsedStamp", from: defaults) ?? StampStyle.standard[0]
+        stamp = Self._load(StampChoice.self, key: "lastUsedStamp", from: defaults) ?? .text(StampStyle.standard[0])
         customStamps = Self._load([StampStyle].self, key: "customStamps", from: defaults) ?? []
+        hatches = Self._load([Hatch].self, key: "lastUsedHatchPatterns", from: defaults) ?? Hatch.defaults
         for kind in ToolKind.allCases {
             params[kind] = Self._load(ToolParams.self, key: Self.prefix + kind.rawValue, from: defaults) ?? kind.defaults
         }

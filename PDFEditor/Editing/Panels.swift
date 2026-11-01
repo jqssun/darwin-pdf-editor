@@ -50,3 +50,19 @@ enum ImagePicker {
         urls(message: message, prompt: prompt).first.flatMap(NSImage.init(contentsOf:))
     }
 }
+
+@MainActor
+enum PasswordPrompt {
+    static func ask(_ name: String, in window: NSWindow?) async -> String? {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "“\(name)” is password protected.")
+        alert.informativeText = String(localized: "Enter password to unlock it.")
+        let field = NSSecureTextField(frame: CGRect(x: 0, y: 0, width: 220, height: 22))
+        alert.accessoryView = field
+        alert.addButton(withTitle: String(localized: "OK"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.window.initialFirstResponder = field
+        let response = if let window { await alert.beginSheetModal(for: window) } else { alert.runModal() }
+        return response == .alertFirstButtonReturn ? field.stringValue : nil
+    }
+}

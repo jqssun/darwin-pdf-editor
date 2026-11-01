@@ -166,7 +166,7 @@ private final class SchedulerState: @unchecked Sendable {
         return latest
     }
 
-    /// returns stale operations to cancel
+    /// returns stale operations
     func prepare(_ snapshot: ViewportSnapshot) -> [BlockOperation] {
         var priorities: [RenderKey: RenderPriority] = [:]
         for job in snapshot.jobs where priorities[job.request.key] != .screen {

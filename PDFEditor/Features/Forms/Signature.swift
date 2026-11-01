@@ -129,9 +129,17 @@ final class InkSignature: NSObject, Signature {
         context.setStrokeColor(color.cgColor)
         context.setFillColor(color.cgColor)
         context.setLineCap(.round)
+        context.setLineJoin(.round)
         for stroke in strokes {
             if stroke.count == 1, let dot = stroke.first {
                 context.fillEllipse(in: CGRect(x: dot.x - dot.width / 2, y: dot.y - dot.width / 2, width: dot.width, height: dot.width))
+            }
+            // one path for even width so translucent joints don't double up
+            if let first = stroke.first, stroke.count > 1, stroke.allSatisfy({ $0.width == first.width }) {
+                context.setLineWidth(first.width)
+                context.addLines(between: stroke.map(\.point))
+                context.strokePath()
+                continue
             }
             for (a, b) in zip(stroke, stroke.dropFirst()) {
                 context.setLineWidth((a.width + b.width) / 2)
@@ -294,14 +302,5 @@ enum Mark: String, Art, CaseIterable {
         }
         context.strokePath()
         context.restoreGState()
-    }
-}
-
-final class ArtAnnotation: PDFAnnotation {
-    var art: Art?
-
-    override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        guard let art else { return super.draw(with: box, in: context) }
-        art.draw(in: bounds, context: context)
     }
 }

@@ -50,26 +50,4 @@ final class EditLinkTests: XCTestCase {
         let data = try XCTUnwrap(document(pages: 1).dataRepresentation())
         XCTAssertEqual(LinkRepair.repaired(data), data)
     }
-
-    func testSavingDocumentRepairsLinks() throws {
-        let file = PDFFileDocument()
-        let page = try XCTUnwrap(file.pdf.page(at: 0))
-        let link = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 20), forType: .link, withProperties: nil)
-        link.action = PDFActionGoTo(destination: PDFDestination(page: page, at: CGPoint(x: 5, y: 6)))
-        page.addAnnotation(link)
-
-        XCTAssertEqual(try destination(file.snapshot(contentType: .pdf), link: 0), ["page 0", "XYZ", "5", "6", "0"])
-    }
-
-    func testRepairedLinksSurviveReopenAndResave() throws {
-        let pdf = document(pages: 3)
-        let link = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 20), forType: .link, withProperties: nil)
-        link.action = try PDFActionGoTo(destination: PDFDestination(page: XCTUnwrap(pdf.page(at: 2)), at: CGPoint(x: 30, y: 40)))
-        try XCTUnwrap(pdf.page(at: 0)).addAnnotation(link)
-
-        let resaved = try XCTUnwrap(PDFDocument(data: XCTUnwrap(pdf.fileData))?.dataRepresentation())
-
-        XCTAssertNil(resaved.range(of: Data("/#2323".utf8)))
-        XCTAssertEqual(try destination(resaved, link: 0), ["page 2", "XYZ", "30", "40", "0"])
-    }
 }

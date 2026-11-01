@@ -131,6 +131,7 @@ final class EditSession: ObservableObject {
     }
 
     @Published var typing = ContentTextStyle.stored
+    var pasteboard = NSPasteboard.general
     private(set) lazy var text = ContentTextTool(session: self)
     private(set) lazy var image = ContentImageTool(session: self)
     private(set) lazy var link = LinkTool(session: self)
@@ -196,7 +197,7 @@ final class EditSession: ObservableObject {
     func commit(_ edits: [PageEdit], name: String) -> [PDFPage]? {
         let sources = edits.compactMap { $0.data.flatMap(PDFDocument.init(data:)) }
         let pages = sources.compactMap { $0.page(at: 0) }
-        guard !edits.isEmpty, pages.count == edits.count else {
+        guard !edits.isEmpty, pages.count == edits.count, editor.document.allowsDocumentAssembly else {
             NSSound.beep()
             return nil
         }
@@ -233,6 +234,56 @@ final class EditSession: ObservableObject {
         redaction(areas, on: index, text: text, style: style).flatMap { commit([$0], name: String(localized: "Redact")) } != nil
     }
 
+    func canPaste(matchingStyle: Bool) -> Bool {
+        matchingStyle ? ContentClipboard.hasText(pasteboard) : ContentClipboard.canRead(pasteboard)
+    }
+
+    func paste(matchingStyle: Bool, at spot: (index: Int, point: CGPoint)? = nil) {
+        guard let spot = spot ?? editor.host?.visibleCenter,
+              let clip = matchingStyle ? ContentClipboard.plain(pasteboard, style: typing) : ContentClipboard.read(pasteboard)
+        else { return }
+        paste(clip, on: spot.index, at: spot.point, name: String(localized: "Paste"))
+    }
+
+    func paste(_ clip: ContentClip, on index: Int, at point: CGPoint, name: String) {
+        image.deselect()
+        if case .text = clip {} else { choose(.image) }
+        guard let page = editor.document.page(at: index), let content = content(of: page) else { return }
+        switch clip {
+        case let .images(source):
+            let frame = source.images.reduce(CGRect.null) { $0.union($1.frame) }
+            let target = ContentEditing.clamped(frame.offsetBy(dx: point.x - frame.midX, dy: point.y - frame.midY), in: content.cropBox)
+            let offset = CGPoint(x: target.midX - frame.midX, y: target.midY - frame.midY)
+            guard let pasted = commit(try? ContentEditing.paste(source, by: offset, in: content), on: index, name: name),
+                  let last = self.content(of: pasted)?.images.last else { return }
+            image.select(last, on: pasted, index: index)
+        case let .picture(picture, size):
+            image.insert((picture, size), in: nil, at: point, index: index, name: name)
+        case let .text(text, width, angle):
+            let angle = angle ?? CGFloat(page.rotation) * .pi / 180
+            let box = content.cropBox.applying(CGAffineTransform(rotationAngle: -angle))
+            let wrap = ContentEditing.size(of: text, width: nil).width > box.width - 72 ? box.width - 72 : nil
+            commit(
+                try? ContentEditing.text(text, centeredAt: point, width: width ?? wrap, angle: angle, in: content),
+                on: index,
+                name: name
+            )
+        }
+    }
+
+    func pasteItems(on index: Int, at point: CGPoint) -> [NSMenuItem] {
+        let items = [(false, String(localized: "Paste")), (true, String(localized: "Paste and Match Style"))]
+        return items.filter { canPaste(matchingStyle: $0.0) }.map { plain, title in
+            ActionItem(title) { [weak self] in self?.paste(matchingStyle: plain, at: (index, point)) }
+        }
+    }
+
+    /// right and down on screen
+    static func nudge(_ point: CGPoint, on page: PDFPage) -> CGPoint {
+        let step = CGSize(width: 10, height: -10).applying(page.transform(for: .cropBox).inverted())
+        return CGPoint(x: point.x + step.width, y: point.y + step.height)
+    }
+
     static func isText(at hit: PageHit) -> Bool {
         let index = hit.page.characterIndex(at: hit.point)
         guard index >= 0, index != NSNotFound, index < hit.page.numberOfCharacters else { return false }
@@ -246,6 +297,27 @@ final class EditSession: ObservableObject {
         context.setLineDash(phase: 0, lengths: [4 / zoom, 3 / zoom])
         context.addRects(rects)
         context.strokePath()
+        context.restoreGState()
+    }
+}
+
+/// page minus edited content, drawn over originals
+struct PageCover {
+    private let document: CGPDFDocument
+
+    init?(_ data: Data?) {
+        guard let data, let document = CGDataProvider(data: data as CFData).flatMap(CGPDFDocument.init), document.numberOfPages > 0
+        else { return nil }
+        self.document = document
+    }
+
+    func draw(over area: CGRect, in context: CGContext) {
+        guard let page = document.page(at: 1) else { return }
+        context.saveGState()
+        context.clip(to: area)
+        context.setFillColor(.white)
+        context.fill(area)
+        context.drawPDFPage(page)
         context.restoreGState()
     }
 }

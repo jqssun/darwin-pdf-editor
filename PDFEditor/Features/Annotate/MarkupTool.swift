@@ -72,7 +72,11 @@ enum Markup {
         for page in selection.pages {
             let rects = lines.filter { $0.pages.contains(page) }.map { $0.bounds(for: page) }.filter { !$0.isEmpty }
             guard !rects.isEmpty else { continue }
-            let old = page.annotations.filter { $0.type == type && Geometry.overlaps($0.quadRects, rects) }
+            // other colors merge only when fully covered
+            let old = page.annotations.filter {
+                $0.type == type && Geometry.overlaps($0.quadRects, rects)
+                    && ($0.stroke?.near(color) == true || Geometry.contained($0.quadRects, in: rects))
+            }
             let annotation = StyledAnnotation(subtype, bounds: .zero, author: author)
             annotation.stroke = color
             annotation.setQuadRects(Geometry.merge(old.flatMap(\.quadRects) + rects))

@@ -9,6 +9,10 @@ protocol AnnotatingTool: PageTool {
 
 extension AnnotatingTool {
     func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
+        leave(event, editor: editor)
+    }
+
+    func leave(_ event: NSEvent, editor: DocumentEditor) -> Bool {
         guard event.keyCode == 53 else { return false }
         editor.use(editor.pointer)
         return true
@@ -67,6 +71,7 @@ enum Annotate {
         case .pen: PenTool(settings: settings)
         case .eraser: EraserTool(settings: settings)
         case .text: TextBoxTool(settings: settings)
+        case .shapes where settings.shape.params.isVertex: PolygonTool(settings.shape, settings: settings)
         case .shapes: ShapeTool(settings.shape, settings: settings)
         case .note: NoteTool(settings: settings)
         case .stamp: StampTool(settings.stamp, settings: settings)
@@ -106,6 +111,8 @@ extension ToolKind {
         case .text: String(localized: "Text")
         case .rect: String(localized: "Rectangle")
         case .ellipse: String(localized: "Oval")
+        case .polygon: String(localized: "Polygon")
+        case .polyline: String(localized: "Polyline")
         case .line: String(localized: "Line")
         case .arrow: String(localized: "Arrow")
         case .note: String(localized: "Note")

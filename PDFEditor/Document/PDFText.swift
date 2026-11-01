@@ -2,9 +2,10 @@ import Foundation
 import PDFKit
 
 enum PDFText {
-    static func pages(of data: Data, isCancelled: @Sendable () -> Bool) -> [String] {
+    static func pages(of data: Data, password: String = "", isCancelled: @Sendable () -> Bool) -> [String] {
         if isCancelled() { return [] }
         guard let document = PDFDocument(data: data) else { return [] }
+        document.unlock(withPassword: password)
         var pages: [String] = []
         pages.reserveCapacity(document.pageCount)
         for index in 0 ..< document.pageCount {

@@ -12,10 +12,12 @@ final class PenTool: AnnotatingTool {
     static let joinWindow: TimeInterval = 2.5
 
     private let settings: AnnotateSettings
-    private var points: [CGPoint] = []
+    private var points: [InkPoint] = []
     private var page: PDFPage?
     private var start: TimeInterval = 0
     private var last: Last?
+    private var lastPressure: NSEvent?
+    private var smoother: Butterworth?
 
     init(settings: AnnotateSettings) {
         self.settings = settings
@@ -33,23 +35,28 @@ final class PenTool: AnnotatingTool {
         .crosshair
     }
 
+    func pressure(_ event: NSEvent) {
+        lastPressure = event
+    }
+
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         page = hit.page
         start = hit.event.timestamp
-        points = [hit.point]
+        smoother = nil
+        points = [_point(hit)]
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
         guard hit.page === page, let previous = points.last,
               hypot(hit.point.x - previous.x, hit.point.y - previous.y) > 0.5 / hit.zoom else { return }
-        points.append(hit.point)
+        points.append(_point(hit))
         editor.redraw(page: hit.index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         guard let page, !points.isEmpty else { return }
-        if hit.page === page, hit.point != points.last {
-            points.append(hit.point)
+        if hit.page === page, hit.point != points.last?.point {
+            points.append(_point(hit))
         }
         let stroke = points
         let params = settings[.pen]
@@ -62,7 +69,7 @@ final class PenTool: AnnotatingTool {
         {
             annotation = last.annotation
             let before = AnnotationShape(annotation)
-            annotation.setStrokes(annotation.strokes + [stroke])
+            annotation.setInk(annotation.ink + [stroke])
             let after = AnnotationShape(annotation)
             editor.perform(
                 ToolKind.pen.name,
@@ -74,21 +81,39 @@ final class PenTool: AnnotatingTool {
             annotation = StyledAnnotation(.ink, bounds: .zero, author: settings.author)
             annotation.stroke = params.color
             annotation.border = PDFBorder(width: params.width, dash: [])
-            annotation.setStrokes([stroke])
+            annotation.setInk([stroke])
             Annotate.add([annotation], to: page, index: index, name: ToolKind.pen.name, editor: editor)
         }
         last = Last(annotation: annotation, end: hit.event.timestamp, params: params)
     }
 
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard page === self.page, let first = points.first else { return }
+        guard page === self.page else { return }
+        InkSignature.stroke([points], color: settings[.pen].color.ns, in: context)
+    }
+
+    static func factor(_ event: NSEvent, pressure: NSEvent?) -> CGFloat {
+        let raw: CGFloat = switch event.subtype {
+        case .mouseEvent: 1
+        case .tabletPoint: CGFloat(event.pressure)
+        default: pressure.map { $0.stage == 0 ? 0 : $0.stage == 1 ? CGFloat($0.pressure) : 1 } ?? 0
+        }
+        let x = max(0.5, raw * 2.5)
+        return x < 2 ? x / 2 : 1.5 - 1 / x
+    }
+
+    private func _point(_ hit: PageHit) -> InkPoint {
         let params = settings[.pen]
-        context.setStrokeColor(params.color.ns.cgColor)
-        context.setLineWidth(params.width)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        context.addLines(between: points.count == 1 ? [first, first] : points)
-        context.strokePath()
+        guard params.variable else { return InkPoint(point: hit.point, width: params.width) }
+        let raw = Self.factor(hit.event, pressure: lastPressure)
+        if smoother == nil {
+            var fresh = Butterworth(Butterworth.stylus)
+            // first sample gets 10 passes in total
+            fresh.prime(raw, count: 9)
+            smoother = fresh
+        }
+        let factor = smoother?.callAsFunction(raw) ?? raw
+        return InkPoint(point: hit.point, width: params.width * factor)
     }
 }
 
@@ -168,7 +193,7 @@ final class EraserTool: AnnotatingTool {
         }
         brush = point
         for annotation in page.annotations where Self.erasable(annotation) {
-            let strokes = annotation.strokes
+            let strokes = annotation.ink
             guard centers.contains(where: { Geometry.hits(strokes, at: $0, radius: radius) }) else { continue }
             if !touched.contains(where: { $0.annotation === annotation }) {
                 touched.append((annotation, AnnotationShape(annotation)))
@@ -177,7 +202,7 @@ final class EraserTool: AnnotatingTool {
             if left.isEmpty {
                 page.removeAnnotation(annotation)
             } else {
-                annotation.setStrokes(left)
+                annotation.setInk(left)
             }
         }
         editor.redraw(page: index)

@@ -153,13 +153,29 @@ final class ScanSession: ObservableObject {
     let cropper: ContentTool
     let clearer: ContentTool
     let splitter: SplitTool
+    let enhancer: EnhanceTool
     @Published var tool: ScanTool? {
         didSet { activate() }
     }
 
     @Published private(set) var job: ScanJob?
     @Published var notice: String?
-    @Published var filter = ColorFilter.none
+    @Published var enhance = EnhanceSettings() {
+        didSet { enhancer.settings = enhance }
+    }
+
+    @Published var sizing = false {
+        didSet { _resize() }
+    }
+
+    @Published var paper = PaperSize.a4 {
+        didSet { _resize() }
+    }
+
+    @Published var custom = PaperSize.a4.points ?? .zero {
+        didSet { _resize() }
+    }
+
     @Published var fill = Color.white {
         didSet { clearer.fill = NSColor(fill).cgColor }
     }
@@ -197,10 +213,22 @@ final class ScanSession: ObservableObject {
         clearer = ContentTool(.margins, rects: content)
         splitter = SplitTool(cuts: PageAnalysis(ContentDetector.splitCut, changed: redraw))
         recognizer = RecognizeTool(pointer: editor.pointer)
+        enhancer = EnhanceTool(pointer: editor.pointer, redraw: redraw)
         level = OCRLevel(rawValue: UserDefaults.standard.string(forKey: Self.levelKey) ?? "") ?? .accurate
         languages = UserDefaults.standard.stringArray(forKey: Self.languagesKey) ?? []
         languages = _supported(languages)
         recognizer.session = self
+        enhancer.redrawAll = { [weak self] in self?._redrawAll() }
+    }
+
+    private func _resize() {
+        let size = sizing ? paper.points ?? custom : nil
+        if enhance.size != size { enhance.size = size }
+    }
+
+    private func _redrawAll() {
+        guard let editor else { return }
+        (0 ..< editor.document.pageCount).forEach(editor.redraw(page:))
     }
 
     func activate() {
@@ -210,9 +238,11 @@ final class ScanSession: ObservableObject {
         case .crop: cropper
         case .margins: clearer
         case .split: splitter
-        case .enhance, nil: nil
+        case .enhance: enhancer
+        case nil: nil
         }
         editor.use(page ?? editor.pointer)
+        _redrawAll()
     }
 
     private func _supported(_ chosen: [String]) -> [String] {
@@ -271,9 +301,10 @@ final class ScanSession: ObservableObject {
                 return PageEdits.clearMargins(page, keeping: rect, color: color).map { .pages([$0]) } ?? .skip
             }
         case .enhance:
-            let filter = filter
-            _start(tool, pages) { page in
-                PageEdits.enhance(page, filter: filter).map { .pages([$0]) } ?? .skip
+            let settings = enhance, sources = pages.map(\.dataRepresentation)
+            _start(tool, pages) { position, _ in
+                guard let source = sources[position], let scan = ScanEnhance.enhance(source, settings: settings) else { return .skip }
+                return ScanEnhance.page(source, with: scan).map { .pages([$0]) } ?? .skip
             }
         }
     }
@@ -320,6 +351,7 @@ final class ScanSession: ObservableObject {
         }
         if !swaps.isEmpty {
             editor.replacePages(swaps, name: tool.name)
+            if tool == .enhance { enhancer.done(swaps.flatMap(\.new)) }
         }
         if let first = crops.first {
             let before = crops.map { ($0.page, $0.page.bounds(for: .cropBox)) }

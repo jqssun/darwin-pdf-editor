@@ -19,6 +19,9 @@ struct AnnotateToolbar: View {
             Divider().frame(height: 20)
             _properties
             Spacer(minLength: 0)
+            if let tool = editor.tool as? PolygonTool {
+                VertexBanner(editor: editor, tool: tool)
+            }
         }
         .onReceive(editor.pageChanged) { _ in selection &+= 1 }
     }
@@ -69,9 +72,17 @@ struct AnnotateToolbar: View {
 
     @ViewBuilder private var _properties: some View {
         let _ = selection
-        if let tool = Annotate.active(in: editor) {
-            if let kind = tool.params {
+        if let crop = editor.tool as? CropTool {
+            CropControls(crop: crop.crop, editor: editor)
+        } else if let tool = Annotate.active(in: editor) {
+            if let box = tool as? TextBoxTool {
+                TextBoxControls(tool: box, settings: box.settings, editor: editor)
+            } else if let kind = tool.params {
                 StyleControls(kind: kind, params: Binding(get: { settings[kind] }, set: { settings[kind] = $0 }))
+            }
+            if tool.params == .pen {
+                Toggle("Variable Width", isOn: Binding(get: { settings[.pen].variable }, set: { settings[.pen].variable = $0 }))
+                    .help("Vary Line Width with Pressure")
             }
         } else if let annotation = editor.pointer.selected, annotation.page != nil, let kind = ToolKind(annotation) {
             StyleControls(kind: kind, params: Binding(
@@ -83,6 +94,17 @@ struct AnnotateToolbar: View {
                 }
             ))
         }
+    }
+}
+
+private struct TextBoxControls: View {
+    @ObservedObject var tool: TextBoxTool
+    // observed so defaults refresh while not editing
+    @ObservedObject var settings: AnnotateSettings
+    let editor: DocumentEditor
+
+    var body: some View {
+        StyleControls(kind: tool.kind, params: Binding(get: { tool.format }, set: { tool.format($0, editor: editor) }))
     }
 }
 
@@ -100,6 +122,9 @@ struct StyleControls: View {
                 PaletteView(palette: fill, color: $params.fill, custom: $params.fillCustom)
                     .help(kind == .text ? "Background Color" : "Fill Color")
             }
+            if kind.hasHatch {
+                HatchControls(hatch: $params.hatch)
+            }
             if kind.hasWidth {
                 Menu {
                     ForEach(ToolParams.widths, id: \.self) { width in
@@ -113,7 +138,7 @@ struct StyleControls: View {
             }
             if kind.hasBorder {
                 Picker("Border Style", selection: $params.border) {
-                    ForEach(BorderStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                    ForEach(kind.borders, id: \.self) { Text($0.title).tag($0) }
                 }
                 .labelsHidden()
                 .fixedSize()
@@ -132,6 +157,7 @@ struct StyleControls: View {
             }
             if kind == .text {
                 FontControls(name: $params.font, size: $params.fontSize)
+                TextFormatControls(params: $params)
             }
             if kind == .eraser {
                 Slider(value: $params.radius, in: 2 ... 40) { Text("Eraser Size") }
@@ -139,6 +165,41 @@ struct StyleControls: View {
             }
         }
         .menuStyle(.borderlessButton)
+    }
+}
+
+private struct HatchControls: View {
+    @Binding var hatch: Hatch?
+    @ObservedObject private var settings = AnnotateSettings.shared
+
+    var body: some View {
+        Menu {
+            Button("No Hatch") { hatch = nil }
+            ForEach(settings.hatches, id: \.self) { option in
+                Button { hatch = option } label: {
+                    Label { Text(option.type.title) } icon: { Image(nsImage: option.swatch) }
+                }
+            }
+        } label: {
+            if let hatch {
+                Label { Text(hatch.type.title) } icon: { Image(nsImage: hatch.swatch) }
+            } else {
+                Text("No Hatch")
+            }
+        }
+        .fixedSize()
+        .help("Hatch Pattern")
+        Button {
+            guard let next = hatch?.rotated else { return }
+            hatch = next
+            settings.hatches = settings.hatches.map { $0.type == next.type ? next : $0 }
+        } label: {
+            Label("Rotate Hatch Pattern", systemImage: "rotate.left")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .disabled(hatch?.type.rotates != true)
+        .help("Rotate Hatch Pattern")
     }
 }
 
@@ -198,11 +259,7 @@ private struct FontControls: View {
     var body: some View {
         Menu {
             ForEach(NSFontManager.shared.availableFontFamilies, id: \.self) { family in
-                Button(family) {
-                    if let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size) {
-                        name = font.fontName
-                    }
-                }
+                Button(family) { name = family }
             }
         } label: {
             Text(NSFont(name: name, size: size)?.familyName ?? name)
@@ -214,5 +271,34 @@ private struct FontControls: View {
             .help("Font Size")
         Stepper("Font Size", value: $size, in: 4 ... 144)
             .labelsHidden()
+    }
+}
+
+private struct TextFormatControls: View {
+    @Binding var params: ToolParams
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Toggle(isOn: $params.bold) { Label("Bold", systemImage: "bold") }
+                .help("Bold")
+            Toggle(isOn: $params.italic) { Label("Italic", systemImage: "italic") }
+                .help("Italic")
+            Toggle(isOn: $params.underline) { Label("Underline", systemImage: "underline") }
+                .help("Underline")
+            Toggle(isOn: $params.strike) { Label("Strikethrough", systemImage: "strikethrough") }
+                .help("Strikethrough")
+        }
+        .toggleStyle(.button)
+        .labelStyle(.iconOnly)
+        Picker("Alignment", selection: $params.alignment) {
+            ForEach(TextAlign.allCases, id: \.self) { align in
+                Label(align.title, systemImage: align.symbol).tag(align)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .help("Alignment")
     }
 }

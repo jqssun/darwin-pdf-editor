@@ -13,10 +13,14 @@ final class PageAnalysis<Value: Sendable> {
 
     private let table = NSMapTable<PDFPage, _Entry>.weakToStrongObjects()
     private var pending: Set<ObjectIdentifier> = []
-    private let compute: @Sendable (CGPDFPage) -> Value?
+    private let compute: @Sendable (Data) -> Value?
     private let changed: (PDFPage) -> Void
 
-    init(_ compute: @escaping @Sendable (CGPDFPage) -> Value?, changed: @escaping (PDFPage) -> Void) {
+    convenience init(_ compute: @escaping @Sendable (CGPDFPage) -> Value?, changed: @escaping (PDFPage) -> Void) {
+        self.init(changed: changed) { PageRaster.open($0).flatMap(compute) }
+    }
+
+    init(changed: @escaping (PDFPage) -> Void, data compute: @escaping @Sendable (Data) -> Value?) {
         self.compute = compute
         self.changed = changed
     }
@@ -42,7 +46,7 @@ final class PageAnalysis<Value: Sendable> {
         pending.insert(id)
         let compute = compute
         Task { [weak self, weak page] in
-            let value = await Task.detached(priority: .utility) { PageRaster.open(data).flatMap(compute) }.value
+            let value = await Task.detached(priority: .utility) { compute(data) }.value
             self?.pending.remove(id)
             if let self, let page {
                 set(value, for: page)
@@ -100,13 +104,86 @@ final class ContentTool: PageTool {
 
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
         guard let rect = rects.value(page) else { return }
+        Self.shade(page, outside: rect, color: style == .crop ? Self.dim : fill.copy(alpha: 0.8) ?? fill, in: context)
+        FrameHandle.draw(around: rect, zoom: zoom, in: context)
+    }
+
+    static let dim = NSColor.black.withAlphaComponent(0.35).cgColor
+
+    static func shade(_ page: PDFPage, outside rect: CGRect, color: CGColor, in context: CGContext) {
         context.saveGState()
-        context.addRect(page.bounds(for: .cropBox))
+        context.addRect(page.bounds(for: .cropBox).union(rect))
         context.addRect(rect)
-        context.setFillColor(style == .crop ? NSColor.black.withAlphaComponent(0.35).cgColor : fill.copy(alpha: 0.8) ?? fill)
+        context.setFillColor(color)
         context.fillPath(using: .evenOdd)
         context.restoreGState()
-        FrameHandle.draw(around: rect, zoom: zoom, in: context)
+    }
+}
+
+@MainActor
+final class EnhanceTool: PageTool {
+    private let pointer: PointerTool
+    private let redraw: (PDFPage) -> Void
+    private let enhanced = NSHashTable<PDFPage>.weakObjects()
+    private(set) var previews: PageAnalysis<EnhancedScan>?
+    var settings = EnhanceSettings() {
+        didSet {
+            guard settings != oldValue else { return }
+            let settings = settings
+            previews = settings.isValid ? PageAnalysis(changed: redraw) { ScanEnhance.enhance($0, settings: settings) } : nil
+            redrawAll()
+        }
+    }
+
+    var redrawAll: () -> Void = {}
+
+    init(pointer: PointerTool, redraw: @escaping (PDFPage) -> Void) {
+        self.pointer = pointer
+        self.redraw = redraw
+    }
+
+    var cursor: NSCursor {
+        pointer.cursor
+    }
+
+    func done(_ pages: [PDFPage]) {
+        pages.forEach { enhanced.add($0) }
+    }
+
+    func begin(_ hit: PageHit, editor: DocumentEditor) {
+        pointer.begin(hit, editor: editor)
+    }
+
+    func drag(_ hit: PageHit, editor: DocumentEditor) {
+        pointer.drag(hit, editor: editor)
+    }
+
+    func end(_ hit: PageHit, editor: DocumentEditor) {
+        pointer.end(hit, editor: editor)
+    }
+
+    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
+        pointer.key(event, editor: editor)
+    }
+
+    func deactivate(editor: DocumentEditor) {
+        pointer.deactivate(editor: editor)
+    }
+
+    func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+        guard !enhanced.contains(page), let scan = previews?.value(page) else { return }
+        context.saveGState()
+        context.concatenate(scan.ctm)
+        context.interpolationQuality = .high
+        context.draw(scan.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        context.restoreGState()
+        if let box = scan.box {
+            ContentTool.shade(page, outside: box, color: ContentTool.dim, in: context)
+        }
+    }
+
+    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+        pointer.draw(on: page, zoom: zoom, in: context)
     }
 }
 

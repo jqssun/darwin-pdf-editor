@@ -16,17 +16,37 @@ struct ContentGlyph {
     let key: GlyphKey
     let length: Int
     var text: String
-    let quad: [CGPoint]
-    let bounds: CGRect
+    var quad: [CGPoint]
+    var bounds: CGRect
     let origin: CGPoint
     let advance: CGFloat
     let size: CGFloat
     let angle: CGFloat
+    let skew: CGFloat
+    var vertical: Bool
     let font: ContentFont
     let color: CGColor
     let adjust: Double
     let invisible: Bool
     let marks: [OpKey]
+
+    var flow: CGFloat {
+        vertical ? angle - .pi / 2 : angle
+    }
+
+    var end: CGPoint {
+        CGPoint(x: origin.x + cos(flow) * advance, y: origin.y + sin(flow) * advance)
+    }
+
+    func frame(_ back: CGAffineTransform) -> CGRect {
+        quad.reduce(CGRect.null) { $0.union(CGRect(origin: $1.applying(back), size: .zero)) }
+    }
+}
+
+extension CGRect {
+    var corners: [CGPoint] {
+        [CGPoint(x: minX, y: minY), CGPoint(x: maxX, y: minY), CGPoint(x: maxX, y: maxY), CGPoint(x: minX, y: maxY)]
+    }
 }
 
 struct ContentImage {
@@ -410,7 +430,12 @@ final class PageContent {
                 if let data = item.data {
                     _show(data, key: key, element: index)
                 } else if let shift = item.number {
-                    tm = CGAffineTransform(translationX: -shift / 1000 * state.size * state.scale, y: 0).concatenating(tm)
+                    let step = -shift / 1000 * state.size
+                    tm = (state.font?.vertical == true ? CGAffineTransform(translationX: 0, y: step) : CGAffineTransform(
+                        translationX: step * state.scale,
+                        y: 0
+                    ))
+                    .concatenating(tm)
                 }
             }
         default:
@@ -428,35 +453,39 @@ final class PageContent {
         let marked = marks.filter { actualTexts.contains($0.op) }.map(\.op)
         for code in font.codes(data) {
             let width = font.width(code.value)
-            let space = code.length == 1 && code.value == 32 ? state.wordSpacing : 0
-            let trm = CGAffineTransform(a: state.size * state.scale, b: 0, c: 0, d: state.size, tx: 0, ty: state.rise)
+            let spacing = state.charSpacing + (code.length == 1 && code.value == 32 ? state.wordSpacing : 0)
+            let shift = font.vertical ? font.displacement(code.value) : (advance: width, vx: 0, vy: 0)
+            let trm = CGAffineTransform(translationX: -shift.vx, y: -shift.vy)
+                .concatenating(CGAffineTransform(a: state.size * state.scale, b: 0, c: 0, d: state.size, tx: 0, ty: state.rise))
                 .concatenating(tm).concatenating(state.ctm)
-            let quad = [
-                CGPoint(x: 0, y: font.descent / 1000),
-                CGPoint(x: width, y: font.descent / 1000),
-                CGPoint(x: width, y: font.ascent / 1000),
-                CGPoint(x: 0, y: font.ascent / 1000)
-            ].map { $0.applying(trm) }
+            let box = font.vertical
+                ? CGRect(x: 0, y: shift.vy + shift.advance, width: width, height: -shift.advance)
+                : CGRect(x: 0, y: font.descent / 1000, width: width, height: (font.ascent - font.descent) / 1000)
+            let quad = box.corners.map { $0.applying(trm) }
             let bounds = quad.dropFirst().reduce(CGRect(origin: quad[0], size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
-            let advance = (width * state.size + state.charSpacing + space) * state.scale
-            let adjust = state.size == 0 ? -width * 1000 : -(width * 1000 + 1000 * (state.charSpacing + space) / state.size)
+            let angle = atan2(trm.b, trm.a)
+            let up = CGPoint(x: trm.c, y: trm.d).applying(CGAffineTransform(rotationAngle: -angle))
             glyphs.append(ContentGlyph(
                 key: GlyphKey(op: key, element: element, offset: code.offset),
                 length: code.length,
                 text: font.text(code.value),
                 quad: quad,
                 bounds: bounds,
-                origin: CGPoint(x: 0, y: 0).applying(trm),
-                advance: hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y),
+                origin: CGPoint(x: shift.vx, y: shift.vy).applying(trm),
+                advance: font.vertical ? -shift.advance * hypot(trm.c, trm.d) : width * hypot(trm.a, trm.b),
                 size: hypot(trm.c, trm.d),
-                angle: atan2(trm.b, trm.a),
+                angle: angle,
+                skew: abs(up.y) > 1e-6 ? up.x / up.y : 0,
+                vertical: font.vertical,
                 font: font,
                 color: state.fill,
-                adjust: adjust,
+                adjust: state.size == 0 ? -shift.advance * 1000 : -(shift.advance * 1000 + 1000 * spacing / state.size),
                 invisible: state.render == 3 || state.render == 7,
                 marks: marked
             ))
-            tm = CGAffineTransform(translationX: advance, y: 0).concatenating(tm)
+            tm = (font.vertical
+                ? CGAffineTransform(translationX: 0, y: shift.advance * state.size + spacing)
+                : CGAffineTransform(translationX: (width * state.size + spacing) * state.scale, y: 0)).concatenating(tm)
         }
     }
 }

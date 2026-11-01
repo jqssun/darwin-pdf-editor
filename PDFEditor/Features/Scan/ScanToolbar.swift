@@ -17,21 +17,25 @@ private struct ScanPanel: View {
     @State private var sheet: ScanTool?
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(ScanTool.allCases) { tool in
-                Toggle(isOn: Binding(get: { session.tool == tool }, set: { session.tool = $0 ? tool : nil })) {
-                    Label(tool.name, systemImage: tool.icon)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ForEach(ScanTool.allCases) { tool in
+                    Toggle(isOn: Binding(get: { session.tool == tool }, set: { session.tool = $0 ? tool : nil })) {
+                        Label(tool.name, systemImage: tool.icon)
+                    }
+                    .toggleStyle(.button)
+                    .fixedSize()
                 }
-                .toggleStyle(.button)
+                Spacer(minLength: 0)
+                if let job = session.job {
+                    ScanProgress(job: job)
+                }
             }
             if let tool = session.tool {
-                Divider().frame(height: 18)
-                _options(tool)
-                    .disabled(session.job != nil)
-            }
-            Spacer(minLength: 0)
-            if let job = session.job {
-                ScanProgress(job: job)
+                HStack(spacing: 8) {
+                    _options(tool)
+                }
+                .disabled(session.job != nil)
             }
         }
         .onAppear { session.activate() }
@@ -51,13 +55,10 @@ private struct ScanPanel: View {
     @ViewBuilder private func _options(_ tool: ScanTool) -> some View {
         switch tool {
         case .enhance:
-            Picker("Color Filter", selection: $session.filter) {
-                ForEach(ColorFilter.allCases) { filter in
-                    Text(filter.title).help(filter.summary).tag(filter)
-                }
-            }
-            .fixedSize()
-            _apply(tool).disabled(session.filter == .none)
+            EnhanceOptions(session: session)
+            _apply(tool)
+                .disabled(!session.enhance.isValid)
+                .help("Applies color filter, removes distortion and sets page size")
         case .split:
             _apply(tool).help("Splits double-page scans in two separate pages.")
         case .crop:
@@ -194,24 +195,6 @@ private struct ScanPagesSheet: View {
         Stepper(value: value, in: 1 ... max(count, 1)) {
             TextField("", value: value, format: .number)
                 .frame(width: 48)
-        }
-    }
-}
-
-extension ColorFilter {
-    var title: LocalizedStringKey {
-        switch self {
-        case .none: "No Filter"
-        case .colorScan: "Color Scan"
-        case .blackAndWhite: "Black & White"
-        }
-    }
-
-    var summary: LocalizedStringKey {
-        switch self {
-        case .none: ""
-        case .colorScan: "Changes contrast, but saves colors"
-        case .blackAndWhite: "Changes contrast and removes color"
         }
     }
 }

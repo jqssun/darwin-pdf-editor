@@ -18,6 +18,7 @@ final class PageView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         addSubview(detail)
+        addSubview(overlay.blend)
         addSubview(overlay)
     }
 
@@ -46,6 +47,7 @@ final class PageView: NSView {
         frame = rect
         self.zoom = zoom
         overlay.frame = bounds
+        overlay.blend.frame = bounds
         overlay.zoom = zoom
         _layoutDetail()
     }

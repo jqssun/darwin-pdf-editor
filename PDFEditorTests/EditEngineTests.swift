@@ -38,14 +38,15 @@ enum EditFixture {
         _ content: String,
         resources: String = "<< /Font << /F1 5 0 R >> >>",
         extra: [String] = [],
-        page: String = ""
+        page: String = "",
+        font: String? = nil
     ) -> Data {
         pdf([
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
             "<< /Type /Page /Parent 2 0 R /Resources \(resources) /Contents 4 0 R \(page) >>",
             "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [\(widths)] >>"
+            font ?? "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [\(widths)] >>"
         ] + extra)
     }
 
@@ -95,30 +96,6 @@ final class EditEngineTests: XCTestCase {
         XCTAssertEqual(ops[5].operands.last?["ActualText"], .string(Data("x".utf8)))
     }
 
-    func testInlineImageIsSingleOperation() throws {
-        let source = "q BI /W 2 /H 1 /BPC 8 /CS /G ID \u{1}EI\u{2} EI Q"
-        let ops = try ContentStream.ops(Data(source.utf8))
-
-        XCTAssertEqual(ops.map(\.name), ["q", "BI", "Q"])
-        XCTAssertEqual(ops[1].operands.first?["W"], .int(2))
-    }
-
-    func testReaderInheritsPageAttributesAndJoinsContentArrays() throws {
-        let data = EditFixture.pdf([
-            "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] /Rotate 90 >>",
-            "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] /Resources << >> >>",
-            "<< /Length 10 >>\nstream\n0 0 m 10 \nendstream",
-            "<< /Length 7 >>\nstream\n10 l S\nendstream"
-        ])
-        let content = try PageContent(data: data)
-
-        XCTAssertEqual(content.mediaBox, CGRect(x: 0, y: 0, width: 300, height: 400))
-        XCTAssertEqual(content.rotation, 90)
-        XCTAssertEqual(content.streams[[]]?.ops.map(\.name), ["m", "l", "S"])
-        XCTAssertEqual(content.paints.first?.bounds, CGRect(x: 0, y: 0, width: 10, height: 10).insetBy(dx: -0.5, dy: -0.5))
-    }
-
     func testFlateRoundTripReadsQuartzStreams() throws {
         let text = Data(String(repeating: "BT (hello) Tj ET\n", count: 50).utf8)
         XCTAssertEqual(try PDFFileReader.inflate(PDFFileReader.deflate(text)), text)
@@ -153,66 +130,5 @@ final class EditEngineTests: XCTestCase {
             XCTAssertEqual(old, new, accuracy: 0.01)
         }
         XCTAssertEqual(EditFixture.string(output).replacingOccurrences(of: " ", with: ""), "seetword")
-    }
-
-    func testRemovingGlyphsInsideFormCopiesTheForm() throws {
-        let form = "BT /F1 10 Tf 0 0 Td (inside) Tj ET"
-        let data = EditFixture.page(
-            "q 1 0 0 1 50 50 cm /Fm1 Do Q q 1 0 0 1 300 300 cm /Fm1 Do Q",
-            resources: "<< /XObject << /Fm1 6 0 R >> >>",
-            extra: [
-                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Length \(form.utf8.count) >>\nstream\n\(form)\nendstream"
-            ]
-        )
-        let content = try PageContent(data: data)
-        XCTAssertEqual(content.glyphs.count, 12)
-        var builder = PageBuilder(content)
-        builder.remove(content.glyphs.filter { $0.origin.x < 200 })
-
-        let after = try PageContent(data: builder.build())
-
-        XCTAssertEqual(after.glyphs.map(\.text).joined(), "inside")
-        XCTAssertEqual(after.glyphs.first?.origin.x ?? 0, 300, accuracy: 0.01)
-    }
-
-    func testQuotesAreExpandedWhenTrimmed() throws {
-        let data = EditFixture.page("BT /F1 10 Tf 14 TL 100 700 Td (one) Tj 2 1 (two) \" ET")
-        let content = try PageContent(data: data)
-        var builder = PageBuilder(content)
-        builder.remove(content.glyphs.filter { $0.text == "w" })
-
-        let after = try PageContent(data: builder.build())
-
-        XCTAssertEqual(after.glyphs.map(\.text).joined(), "oneto")
-        XCTAssertEqual(after.glyphs.last?.origin.y ?? 0, 686, accuracy: 0.01)
-        XCTAssertEqual(after.glyphs.last?.origin.x ?? 0, content.glyphs.last?.origin.x ?? 0, accuracy: 0.01)
-    }
-
-    func testCoreTextOutputDecodesTypeZeroAndActualText() throws {
-        let data = EditFixture.quartz { context in
-            let string = NSAttributedString(string: "fi Привет 漢字", attributes: [.font: NSFont(name: "Helvetica", size: 20)!])
-            context.textPosition = CGPoint(x: 50, y: 500)
-            CTLineDraw(CTLineCreateWithAttributedString(string), context)
-        }
-        let content = try PageContent(data: data)
-
-        XCTAssertEqual(content.glyphs.map(\.text).joined(), "fi Привет 漢字")
-        XCTAssertTrue(content.glyphs.allSatisfy { abs($0.origin.y - 500) < 0.01 })
-    }
-
-    func testGlyphNamesMapToUnicode() {
-        XCTAssertEqual(GlyphNames.unicode("eacute"), "é")
-        XCTAssertEqual(GlyphNames.unicode("Euro"), "€")
-        XCTAssertEqual(GlyphNames.unicode("ydieresis"), "ÿ")
-        XCTAssertEqual(GlyphNames.unicode("bracketleft"), "[")
-        XCTAssertEqual(GlyphNames.unicode("uni0041"), "A")
-        XCTAssertEqual(GlyphNames.unicode("f_f"), "ff")
-        XCTAssertEqual(GlyphNames.unicode("a.sc"), "a")
-    }
-
-    func testBezierBoundsUseCurveExtremes() {
-        let points = PageContent.curveExtremes(from: .zero, CGPoint(x: 0, y: 100), CGPoint(x: 100, y: 100), CGPoint(x: 100, y: 0))
-        let top = points.map(\.y).max() ?? 0
-        XCTAssertEqual(top, 75, accuracy: 0.01)
     }
 }

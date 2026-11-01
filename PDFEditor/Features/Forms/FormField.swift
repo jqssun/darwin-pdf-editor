@@ -6,6 +6,7 @@ enum FieldKind {
 
 extension PDFAnnotationKey {
     static let selectedIndices = PDFAnnotationKey(rawValue: "/I")
+    static let topIndex = PDFAnnotationKey(rawValue: "/TI")
 }
 
 extension PDFAnnotation {
@@ -35,7 +36,25 @@ extension PDFAnnotation {
     }
 
     var isEditableCombo: Bool {
-        ((value(forAnnotationKey: .widgetFieldFlags) as? NSNumber)?.intValue ?? 0) & (1 << 18) != 0
+        _fieldFlags & (1 << 18) != 0
+    }
+
+    var isMultiSelect: Bool {
+        _fieldFlags & (1 << 21) != 0
+    }
+
+    private var _fieldFlags: Int {
+        (value(forAnnotationKey: .widgetFieldFlags) as? NSNumber)?.intValue ?? 0
+    }
+
+    var selectedIndices: [Int]? {
+        if let indices = value(forAnnotationKey: .selectedIndices) as? [NSNumber] { return indices.map(\.intValue) }
+        guard value(forAnnotationKey: .widgetValue) != nil else { return nil }
+        return widgetStringValue.flatMap(optionIndex).map { [$0] } ?? []
+    }
+
+    func optionIndex(of value: String) -> Int? {
+        values?.firstIndex(of: value) ?? choices?.firstIndex(of: value)
     }
 
     /// size 0 means auto size
@@ -45,11 +64,18 @@ extension PDFAnnotation {
         guard let tf = parts.firstIndex(of: "Tf"), tf > 0, let size = Double(parts[tf - 1]) else { return nil }
         return CGFloat(size)
     }
+
+    var fieldFont: NSFont {
+        let font = font ?? .systemFont(ofSize: 12)
+        guard daFontSize == 0 else { return font }
+        let size = isMultiline || fieldKind == .list ? 12 : max(4, min(12, bounds.height - 4))
+        return NSFont(descriptor: font.fontDescriptor, size: size) ?? font
+    }
 }
 
 @MainActor
 struct FormField {
-    static let off = "Off"
+    nonisolated static let off = "Off"
 
     let name: String
     let kind: FieldKind
@@ -109,7 +135,6 @@ struct FormField {
         widgets.map { $0.buttonWidgetStateString == value }
     }
 
-    /// by widget
     func toggled(_ widget: PDFAnnotation) -> [Bool] {
         guard widget.buttonWidgetState != .onState else {
             return kind == .checkbox || widget.allowsToggleToOff ? widgets.map { _ in false } : states
@@ -119,10 +144,33 @@ struct FormField {
     }
 
     func restore(_ states: [Bool]) {
-        // offs first so pdfkit's shared field value ends on the selected state
+        // offs first so pdfkit's shared field value ends on selected state
         for (widget, on) in zip(widgets, states).sorted(by: { !$0.1 && $1.1 }) {
             widget.buttonWidgetState = on ? .onState : .offState
             widget.setValue("/" + (on ? widget.buttonWidgetStateString : Self.off), forAnnotationKey: .appearanceState)
+        }
+    }
+
+    var isMultiSelect: Bool {
+        widgets.first?.isMultiSelect == true
+    }
+
+    var selection: [Int] {
+        guard let widget = widgets.first else { return [] }
+        if let indices = widget.selectedIndices { return indices }
+        return widget.page?.document.map { FormTree(document: $0).selection(for: self) } ?? []
+    }
+
+    func select(_ indices: [Int]) {
+        let sorted = indices.sorted()
+        for widget in widgets {
+            let choices = widget.choices ?? []
+            widget.widgetStringValue = sorted.first.flatMap { choices.indices.contains($0) ? choices[$0] : nil } ?? ""
+            if sorted.isEmpty {
+                widget.removeValue(forAnnotationKey: .selectedIndices)
+            } else {
+                widget.setValue(sorted.map { NSNumber(value: $0) }, forAnnotationKey: .selectedIndices)
+            }
         }
     }
 
@@ -131,11 +179,7 @@ struct FormField {
         case .checkbox, .radio:
             restore(states(for: value))
         case .list:
-            let index = widgets.first?.choices?.firstIndex(of: value)
-            for widget in widgets {
-                widget.widgetStringValue = value
-                widget.setValue(index.map { [NSNumber(value: $0)] } ?? [], forAnnotationKey: .selectedIndices)
-            }
+            select(widgets.first?.optionIndex(of: value).map { [$0] } ?? [])
         case .text, .combo:
             let text = normalized(value)
             for widget in widgets {
@@ -155,7 +199,9 @@ struct FormTree {
     }
 
     struct Node {
-        var defaultValue: String?
+        var defaults: [String] = []
+        var values: [String] = []
+        var indices: [Int] = []
         var lock: Lock?
         var hasFormat = false
     }
@@ -164,17 +210,31 @@ struct FormTree {
 
     init(document: PDFDocument) {
         guard let catalog = document.documentRef?.catalog,
-              let form = Self._dictionary(catalog, "AcroForm"),
-              let fields = Self._array(form, "Fields") else { return }
+              let form = PDFLookup.dict(catalog, "AcroForm"),
+              let fields = PDFLookup.array(form, "Fields") else { return }
         _walk(fields, prefix: "", inherited: Node())
     }
 
     func defaultValue(for field: FormField) -> String {
-        if let value = nodes[field.name]?.defaultValue { return value }
+        if let value = nodes[field.name]?.defaults.first { return value }
         switch field.kind {
         case .checkbox, .radio: return FormField.off
         default: return field.widgets.first?.widgetDefaultStringValue ?? ""
         }
+    }
+
+    func defaultSelection(for field: FormField) -> [Int] {
+        _indices(of: nodes[field.name]?.defaults ?? [], in: field)
+    }
+
+    func selection(for field: FormField) -> [Int] {
+        guard let node = nodes[field.name] else { return [] }
+        return node.indices.isEmpty ? _indices(of: node.values, in: field) : node.indices
+    }
+
+    private func _indices(of values: [String], in field: FormField) -> [Int] {
+        guard let widget = field.widgets.first else { return [] }
+        return values.compactMap(widget.optionIndex).sorted()
     }
 
     func locked(by field: FormField, among names: [String]) -> [String] {
@@ -191,58 +251,44 @@ struct FormTree {
         for index in 0 ..< CGPDFArrayGetCount(kids) {
             var dict: CGPDFDictionaryRef?
             guard CGPDFArrayGetDictionary(kids, index, &dict), let dict else { continue }
-            let partial = Self._text(dict, "T")
+            let partial = PDFLookup.text(dict, "T")
             let name = partial.map { prefix.isEmpty ? $0 : prefix + "." + $0 } ?? prefix
             var node = inherited
-            node.defaultValue = Self._value(dict, "DV") ?? inherited.defaultValue
-            if let lock = Self._dictionary(dict, "Lock") {
-                node.lock = Lock(action: Self._name(lock, "Action") ?? "All", fields: Self._strings(lock, "Fields"))
+            let defaults = Self._values(dict, "DV")
+            node.defaults = defaults.isEmpty ? inherited.defaults : defaults
+            node.values = Self._values(dict, "V")
+            node.indices = Self._integers(dict, "I")
+            if let lock = PDFLookup.dict(dict, "Lock") {
+                node.lock = Lock(action: PDFLookup.name(lock, "Action") ?? "All", fields: Self._strings(lock, "Fields"))
             }
-            if let actions = Self._dictionary(dict, "AA"), Self._dictionary(actions, "F") != nil {
+            if let actions = PDFLookup.dict(dict, "AA"), PDFLookup.dict(actions, "F") != nil {
                 node.hasFormat = true
             }
             if partial != nil {
                 nodes[name] = node
             }
-            if let children = Self._array(dict, "Kids") {
+            if let children = PDFLookup.array(dict, "Kids") {
                 _walk(children, prefix: name, inherited: node)
             }
         }
     }
 
-    private static func _dictionary(_ dict: CGPDFDictionaryRef, _ key: String) -> CGPDFDictionaryRef? {
-        var out: CGPDFDictionaryRef?
-        return CGPDFDictionaryGetDictionary(dict, key, &out) ? out : nil
+    private static func _values(_ dict: CGPDFDictionaryRef, _ key: String) -> [String] {
+        if let name = PDFLookup.name(dict, key) { return [name] }
+        if let text = PDFLookup.text(dict, key) { return [text] }
+        return _strings(dict, key)
     }
 
-    private static func _array(_ dict: CGPDFDictionaryRef, _ key: String) -> CGPDFArrayRef? {
-        var out: CGPDFArrayRef?
-        return CGPDFDictionaryGetArray(dict, key, &out) ? out : nil
-    }
-
-    private static func _name(_ dict: CGPDFDictionaryRef, _ key: String) -> String? {
-        var out: UnsafePointer<CChar>?
-        return CGPDFDictionaryGetName(dict, key, &out) ? out.map { String(cString: $0) } : nil
-    }
-
-    private static func _text(_ dict: CGPDFDictionaryRef, _ key: String) -> String? {
-        var out: CGPDFStringRef?
-        guard CGPDFDictionaryGetString(dict, key, &out), let out else { return nil }
-        return CGPDFStringCopyTextString(out) as String?
-    }
-
-    private static func _value(_ dict: CGPDFDictionaryRef, _ key: String) -> String? {
-        if let name = _name(dict, key) { return name }
-        if let text = _text(dict, key) { return text }
-        var array: CGPDFArrayRef?
-        guard CGPDFDictionaryGetArray(dict, key, &array), let array, CGPDFArrayGetCount(array) > 0 else { return nil }
-        var first: CGPDFStringRef?
-        guard CGPDFArrayGetString(array, 0, &first), let first else { return nil }
-        return CGPDFStringCopyTextString(first) as String?
+    private static func _integers(_ dict: CGPDFDictionaryRef, _ key: String) -> [Int] {
+        guard let array = PDFLookup.array(dict, key) else { return [] }
+        return (0 ..< CGPDFArrayGetCount(array)).compactMap { index in
+            var out: CGPDFInteger = 0
+            return CGPDFArrayGetInteger(array, index, &out) ? out : nil
+        }
     }
 
     private static func _strings(_ dict: CGPDFDictionaryRef, _ key: String) -> [String] {
-        guard let array = _array(dict, key) else { return [] }
+        guard let array = PDFLookup.array(dict, key) else { return [] }
         return (0 ..< CGPDFArrayGetCount(array)).compactMap { index in
             var out: CGPDFStringRef?
             guard CGPDFArrayGetString(array, index, &out), let out else { return nil }

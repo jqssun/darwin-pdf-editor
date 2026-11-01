@@ -105,7 +105,7 @@ final class DocumentScrollView: NSScrollView {
     }
 }
 
-final class DocumentView: NSView, NSMenuItemValidation {
+final class DocumentView: NSView {
     private struct ZoomAnimation {
         let start: CFTimeInterval
         let from: CGFloat
@@ -165,6 +165,10 @@ final class DocumentView: NSView, NSMenuItemValidation {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
         guard let editor = model?.editor, let hit = _hit(event) else { return }
         editor.tool.begin(hit, editor: editor)
     }
@@ -180,6 +184,10 @@ final class DocumentView: NSView, NSMenuItemValidation {
         editor.tool.end(hit, editor: editor)
     }
 
+    override func pressureChange(with event: NSEvent) {
+        model?.editor?.tool.pressure(event)
+    }
+
     override func keyDown(with event: NSEvent) {
         if let editor = model?.editor, editor.tool.key(event, editor: editor) { return }
         super.keyDown(with: event)
@@ -187,17 +195,6 @@ final class DocumentView: NSView, NSMenuItemValidation {
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: model?.editor?.tool.cursor ?? .arrow)
-    }
-
-    @objc func copy(_ sender: Any?) {
-        guard let text = model?.editor?.selectTool.selection?.string else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(copy(_:)) else { return true }
-        return model?.editor?.selectTool.selection != nil
     }
 
     override func viewDidChangeBackingProperties() {
@@ -524,18 +521,17 @@ final class DocumentView: NSView, NSMenuItemValidation {
     }
 
     private func _hit(_ event: NSEvent) -> PageHit? {
+        guard let spot = _locate(convert(event.locationInWindow, from: nil)),
+              let page = model?.editor?.document.page(at: spot.index) else { return nil }
+        return PageHit(page: page, index: spot.index, point: spot.point, zoom: zoom, event: event)
+    }
+
+    private func _locate(_ point: CGPoint) -> (index: Int, point: CGPoint)? {
         guard let document = model?.editor?.document, !frames.isEmpty else { return nil }
-        let point = convert(event.locationInWindow, from: nil)
         let frame = frames[PageLayout.frameIndex(containingY: point.y, frames: frames) ?? frames.count - 1]
         guard let page = document.page(at: frame.index) else { return nil }
         let local = CGPoint(x: point.x - frame.rect.minX, y: point.y - frame.rect.minY)
-        return PageHit(
-            page: page,
-            index: frame.index,
-            point: PageGeometry(page: page, zoom: zoom).pagePoint(local),
-            zoom: zoom,
-            event: event
-        )
+        return (frame.index, PageGeometry(page: page, zoom: zoom).pagePoint(local))
     }
 
     private func _updatePages(_ shown: [PageFrame], cache: RenderStore) {
@@ -610,7 +606,66 @@ final class DocumentView: NSView, NSMenuItemValidation {
     }
 }
 
+extension DocumentView: NSMenuItemValidation {
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let editor = model?.editor, let hit = _hit(event) else { return nil }
+        return editor.tool.menu(for: hit, editor: editor)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard !_run(.copy), let text = model?.editor?.selectTool.selection?.string else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc func cut(_ sender: Any?) {
+        _run(.cut)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        _run(.paste)
+    }
+
+    @objc func pasteAsPlainText(_ sender: Any?) {
+        _run(.pasteAndMatchStyle)
+    }
+
+    @objc func duplicate(_ sender: Any?) {
+        _run(.duplicate)
+    }
+
+    @objc func delete(_ sender: Any?) {
+        _run(.delete)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let action = menuItem.action, let command = Self._commands[action] else { return true }
+        if let editor = model?.editor, editor.tool.can(command, editor: editor) { return true }
+        return command == .copy && model?.editor?.selectTool.selection != nil
+    }
+
+    private static let _commands: [Selector: PageCommand] = [
+        #selector(cut(_:)): .cut, #selector(copy(_:)): .copy, #selector(paste(_:)): .paste,
+        #selector(pasteAsPlainText(_:)): .pasteAndMatchStyle, #selector(duplicate(_:)): .duplicate, #selector(delete(_:)): .delete
+    ]
+
+    @discardableResult
+    private func _run(_ command: PageCommand) -> Bool {
+        guard let editor = model?.editor, editor.tool.can(command, editor: editor) else { return false }
+        editor.tool.perform(command, editor: editor)
+        return true
+    }
+}
+
 extension DocumentView: PageHosting {
+    var visibleCenter: (index: Int, point: CGPoint)? {
+        guard !frames.isEmpty else { return nil }
+        let frame = frames[PageLayout.frameIndex(containingY: visibleRect.midY, frames: frames) ?? frames.count - 1].rect
+        let seen = frame.intersection(visibleRect)
+        let center = seen.isNull ? CGPoint(x: frame.midX, y: frame.midY) : CGPoint(x: seen.midX, y: seen.midY)
+        return _locate(center)
+    }
+
     func host(_ view: NSView, over rect: CGRect, page: Int) {
         hosted.removeAll { $0.view === view }
         hosted.append((view, page, rect))

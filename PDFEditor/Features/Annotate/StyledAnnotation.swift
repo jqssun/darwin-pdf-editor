@@ -4,6 +4,8 @@ import PDFKit
 
 extension PDFAnnotationSubtype {
     static let squiggly = PDFAnnotationSubtype(rawValue: "/Squiggly")
+    static let polygon = PDFAnnotationSubtype(rawValue: "/Polygon")
+    static let polyLine = PDFAnnotationSubtype(rawValue: "/PolyLine")
 }
 
 extension PDFAnnotationKey {
@@ -11,6 +13,9 @@ extension PDFAnnotationKey {
     static let opacity = PDFAnnotationKey(rawValue: "/PDFEditorOpacity")
     static let creationDate = PDFAnnotationKey(rawValue: "/CreationDate")
     static let defaultStyle = PDFAnnotationKey(rawValue: "/DS")
+    static let rotation = PDFAnnotationKey(rawValue: "/Rotate")
+    static let borderEffect = PDFAnnotationKey(rawValue: "/BE")
+    static let rectDifferences = PDFAnnotationKey(rawValue: "/RD")
 }
 
 extension PDFAnnotation {
@@ -51,13 +56,60 @@ extension PDFAnnotation {
         border?.dashPattern?.compactMap { ($0 as? NSNumber).map { CGFloat($0.doubleValue) } } ?? []
     }
 
-    var textStyle: (font: NSFont, color: NSColor) {
-        let parsed = (value(forAnnotationKey: .defaultStyle) as? String).map(FreeTextLayout.parse)
-        return (parsed?.font ?? font ?? .systemFont(ofSize: 12), parsed?.color ?? fontColor ?? .black)
+    var cloud: Double? {
+        get {
+            guard let effect = value(forAnnotationKey: .borderEffect) as? [String: Any], effect["/S"] as? String == "/C" else { return nil }
+            return (effect["/I"] as? NSNumber)?.doubleValue ?? 0
+        }
+        set {
+            if let newValue {
+                setValue(["/S": "/C", "/I": NSNumber(value: newValue)], forAnnotationKey: .borderEffect)
+            } else {
+                removeValue(forAnnotationKey: .borderEffect)
+            }
+        }
+    }
+
+    var margin: CGFloat {
+        get { (value(forAnnotationKey: .rectDifferences) as? [NSNumber])?.first.map { CGFloat($0.doubleValue) } ?? 0 }
+        set {
+            if newValue > 0 {
+                setValue(Array(repeating: NSNumber(value: Double(newValue)), count: 4), forAnnotationKey: .rectDifferences)
+            } else {
+                removeValue(forAnnotationKey: .rectDifferences)
+            }
+        }
+    }
+
+    var multiplies: Bool {
+        type == "Highlight"
     }
 
     var creationDate: Date? {
         (value(forAnnotationKey: .creationDate) as? String).flatMap(PDFDate.date)
+    }
+
+    var rotation: Int {
+        // counterclockwise, snapped to quarter turns
+        get { Self._quarter((value(forAnnotationKey: .rotation) as? NSNumber)?.doubleValue ?? 0) }
+        set {
+            let turn = Self._quarter(Double(newValue))
+            if turn == 0 {
+                removeValue(forAnnotationKey: .rotation)
+            } else {
+                setValue(NSNumber(value: turn), forAnnotationKey: .rotation)
+            }
+        }
+    }
+
+    private static func _quarter(_ degrees: Double) -> Int {
+        (Int((degrees / 90).rounded()) * 90 % 360 + 360) % 360
+    }
+}
+
+extension CGRect {
+    func turned(_ degrees: Int) -> CGRect {
+        degrees % 180 == 0 ? self : CGRect(x: midX - height / 2, y: midY - width / 2, width: height, height: width)
     }
 }
 
@@ -81,6 +133,8 @@ enum PDFDate {
 }
 
 final class StyledAnnotation: PDFAnnotation {
+    var art: Art?
+
     convenience init(_ subtype: PDFAnnotationSubtype, bounds: CGRect, author: String) {
         self.init(bounds: bounds, forType: subtype, withProperties: nil)
         setValue(UUID().uuidString, forAnnotationKey: .name)
@@ -90,37 +144,47 @@ final class StyledAnnotation: PDFAnnotation {
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
         let stamp = type == "Stamp" ? StampStyle(self) : nil
-        guard stamp != nil || _custom else {
+        guard art != nil || stamp != nil || _custom else {
             super.draw(with: box, in: context)
             return
         }
         context.saveGState()
         defer { context.restoreGState() }
-        let alpha = opacity
-        if alpha < 1 {
-            context.setAlpha(alpha)
-            context.beginTransparencyLayer(auxiliaryInfo: nil)
-        }
-        if let stamp {
-            stamp.draw(in: bounds, context: context, date: creationDate ?? modificationDate ?? Date())
+        // pdfkit drops transparency groups from saved /AP of opened files, so alpha goes per drawing op
+        context.setAlpha(opacity)
+        let rect = _upright(context)
+        if let art {
+            art.draw(in: rect, context: context)
+        } else if let stamp {
+            stamp.draw(in: rect, context: context, date: creationDate ?? modificationDate ?? Date())
         } else {
-            _drawContent(context)
-        }
-        if alpha < 1 {
-            context.endTransparencyLayer()
+            _drawContent(context, in: rect)
         }
     }
 
     private var _custom: Bool {
         switch type {
         case "Squiggly": true
-        case "FreeText": fill != nil || value(forAnnotationKey: .defaultStyle) != nil
-        case "Square", "Circle", "Line", "Ink": opacity < 1 || stroke == nil
+        case "FreeText": fill != nil || value(forAnnotationKey: .defaultStyle) != nil || value(forAnnotationKey: .richText) != nil
+            || rotation != 0
+        case "Square", "Circle": opacity < 1 || stroke == nil || cloud != nil || hatch != nil
+        case "Polygon", "PolyLine": !MeasureAnnotation.isMeasurement(self)
+        case "Ink": opacity < 1 || stroke == nil || value(forAnnotationKey: .widths) != nil
+        case "Line": opacity < 1 || stroke == nil
         default: false
         }
     }
 
-    private func _drawContent(_ context: CGContext) {
+    private func _upright(_ context: CGContext) -> CGRect {
+        let turn = rotation
+        guard turn != 0 else { return bounds }
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        context.rotate(by: CGFloat(turn) * .pi / 180)
+        context.translateBy(x: -bounds.midX, y: -bounds.midY)
+        return bounds.turned(turn)
+    }
+
+    private func _drawContent(_ context: CGContext, in rect: CGRect) {
         let width = border?.lineWidth ?? 1
         let color = stroke?.ns ?? .clear
         context.setStrokeColor(color.cgColor)
@@ -131,25 +195,15 @@ final class StyledAnnotation: PDFAnnotation {
         case "Squiggly":
             Self.squiggle(quadRects, color: color, in: context)
         case "FreeText":
-            if let fill { context.setFillColor(fill.ns.cgColor); context.fill(bounds) }
-            let style = textStyle
-            FreeTextLayout.draw(
-                contents ?? "",
-                font: style.font,
-                color: style.color,
-                alignment: alignment,
-                in: bounds.insetBy(dx: FreeTextLayout.inset, dy: FreeTextLayout.inset),
-                context: context
-            )
-        case "Square", "Circle":
-            let rect = bounds.insetBy(dx: width / 2, dy: width / 2)
-            let path = type == "Square" ? CGPath(rect: rect, transform: nil) : CGPath(ellipseIn: rect, transform: nil)
-            if let fill { context.setFillColor(fill.ns.cgColor); context.addPath(path); context.fillPath() }
-            if stroke != nil {
-                context.setLineDash(phase: 0, lengths: dash)
-                context.addPath(path)
-                context.strokePath()
-            }
+            if let fill { context.setFillColor(fill.ns.cgColor); context.fill(rect) }
+            FreeTextLayout.draw(richText, in: rect.insetBy(dx: FreeTextLayout.inset, dy: FreeTextLayout.inset), context: context)
+        case "Square", "Circle", "Polygon", "PolyLine":
+            let open = type == "PolyLine"
+            let path = open || type == "Polygon"
+                ? Cloud.polygon(vertices, closed: !open, width: width, intensity: cloud)
+                : Cloud.outline(bounds.insetBy(dx: margin, dy: margin), ellipse: type == "Circle", width: width, intensity: cloud)
+            context.setLineDash(phase: 0, lengths: dash)
+            context.paint(path, fill: open ? nil : fill?.ns, hatch: open ? nil : hatch, stroke: stroke?.ns)
         case "Line":
             let origin = bounds.origin
             let start = CGPoint(x: origin.x + startPoint.x, y: origin.y + startPoint.y)
@@ -160,10 +214,7 @@ final class StyledAnnotation: PDFAnnotation {
             Self.arrowhead(endLineStyle, at: end, from: start, width: width, color: color, in: context)
             Self.arrowhead(startLineStyle, at: start, from: end, width: width, color: color, in: context)
         case "Ink":
-            for stroke in strokes where !stroke.isEmpty {
-                context.addLines(between: stroke.count == 1 ? [stroke[0], stroke[0]] : stroke)
-            }
-            context.strokePath()
+            InkSignature.stroke(ink, color: color, in: context)
         default:
             break
         }
@@ -209,25 +260,20 @@ final class StyledAnnotation: PDFAnnotation {
 
 final class AnnotationClasses: NSObject, PDFDocumentDelegate, @unchecked Sendable {
     static let shared = AnnotationClasses()
-    private static let styled: Set = ["Squiggly", "Stamp", "FreeText", "Square", "Circle", "Line", "Ink"]
+    private static let styled: Set = ["Squiggly", "Stamp", "FreeText", "Square", "Circle", "Polygon", "PolyLine", "Line", "Ink"]
 
     func `class`(forAnnotationType annotationType: String) -> AnyClass {
-        Self.styled.contains(annotationType) ? StyledAnnotation.self : PDFAnnotation.self
+        if annotationType == "Widget" { return FormWidget.self }
+        return Self.styled.contains(annotationType) ? StyledAnnotation.self : PDFAnnotation.self
     }
 }
 
 enum FreeTextLayout {
     static let inset: CGFloat = 2
 
-    static func size(of text: String, font: NSFont, maxWidth: CGFloat) -> CGSize {
-        let setter = CTFramesetterCreateWithAttributedString(_string(
-            text.isEmpty ? " " : text,
-            font: font,
-            color: .black,
-            alignment: .natural
-        ))
+    static func size(of text: NSAttributedString, maxWidth: CGFloat) -> CGSize {
         let size = CTFramesetterSuggestFrameSizeWithConstraints(
-            setter,
+            CTFramesetterCreateWithAttributedString(text),
             CFRange(),
             nil,
             CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
@@ -236,8 +282,8 @@ enum FreeTextLayout {
         return CGSize(width: ceil(size.width), height: ceil(size.height))
     }
 
-    static func draw(_ text: String, font: NSFont, color: NSColor, alignment: NSTextAlignment, in rect: CGRect, context: CGContext) {
-        let setter = CTFramesetterCreateWithAttributedString(_string(text, font: font, color: color, alignment: alignment))
+    static func draw(_ text: NSAttributedString, in rect: CGRect, context: CGContext) {
+        let setter = CTFramesetterCreateWithAttributedString(text)
         let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: rect, transform: nil), nil)
         context.saveGState()
         context.textMatrix = .identity
@@ -245,44 +291,24 @@ enum FreeTextLayout {
         context.restoreGState()
     }
 
-    static func fit(_ text: String, font: NSFont, topLeft: CGPoint, maxWidth: CGFloat) -> CGRect {
+    static func fit(_ text: NSAttributedString, typing: TextAttributes, topLeft: CGPoint, maxWidth: CGFloat) -> CGRect {
+        let sample = text.length > 0 ? text : NSAttributedString(string: " ", attributes: typing)
+        let font = sample.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 12)
         let pad = inset * 2
-        let fitted = size(of: text, font: font, maxWidth: max(maxWidth - pad, font.pointSize))
+        let fitted = size(of: sample, maxWidth: max(maxWidth - pad, font.pointSize))
         let width = max(fitted.width, font.pointSize) + pad
         let height = fitted.height + pad
         return CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height)
     }
 
     static func style(font: NSFont, color: RGBA) -> String {
-        let hex = String(format: "#%02X%02X%02X", Int(color.r * 255), Int(color.g * 255), Int(color.b * 255))
-        return "font-family: \(font.fontName); font-size: \(Int(font.pointSize))pt; color: \(hex)"
-    }
-
-    static func parse(_ style: String) -> (font: NSFont?, color: NSColor?) {
-        var fields: [String: String] = [:]
-        for part in style.split(separator: ";") {
-            let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if pair.count == 2 { fields[pair[0].lowercased()] = pair[1] }
-        }
-        let size = fields["font-size"].flatMap { Double($0.replacingOccurrences(of: "pt", with: "")) } ?? 12
-        let hex = fields["color"].flatMap { $0.hasPrefix("#") ? UInt32($0.dropFirst(), radix: 16) : nil }
-        return (
-            fields["font-family"].flatMap { NSFont(name: $0, size: size) },
-            hex.map { RGBA(Double($0 >> 16 & 0xFF), Double($0 >> 8 & 0xFF), Double($0 & 0xFF)).ns }
-        )
+        "font-family: \(font.fontName); font-size: \(Int(font.pointSize))pt; color: \(color.hex)"
     }
 
     static func line(_ text: String, font: NSFont, color: NSColor) -> CTLine {
-        CTLineCreateWithAttributedString(_string(text, font: font, color: color, alignment: .natural))
-    }
-
-    private static func _string(_ text: String, font: NSFont, color: NSColor, alignment: NSTextAlignment) -> NSAttributedString {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = alignment
-        return NSAttributedString(string: text, attributes: [
+        CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
             .font: font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
-            .paragraphStyle: paragraph
-        ])
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor
+        ]))
     }
 }

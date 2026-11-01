@@ -35,27 +35,28 @@ final class ReaderModel: ObservableObject {
     private var extractionCancellation: ExtractionCancellation?
     private let search = SearchIndex()
     private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-    private let documentLoader: @Sendable (Data) async -> PDFFile?
-    private let textLoader: @Sendable (Data, @escaping @Sendable () -> Bool) async -> [String]
+    private let documentLoader: @Sendable (Data, String) async -> PDFFile?
+    private let textLoader: @Sendable (Data, String, @escaping @Sendable () -> Bool) async -> [String]
+    private var password = ""
 
     convenience init() {
         self.init(
-            documentLoader: { data in
+            documentLoader: { data, password in
                 await Task.detached(priority: .userInitiated) {
-                    PDFFile(data: data)
+                    PDFFile(data: data, password: password)
                 }.value
             },
-            textLoader: { data, isCancelled in
+            textLoader: { data, password, isCancelled in
                 await Task.detached(priority: .utility) {
-                    PDFText.pages(of: data, isCancelled: isCancelled)
+                    PDFText.pages(of: data, password: password, isCancelled: isCancelled)
                 }.value
             }
         )
     }
 
     init(
-        documentLoader: @escaping @Sendable (Data) async -> PDFFile?,
-        textLoader: @escaping @Sendable (Data, @escaping @Sendable () -> Bool) async -> [String]
+        documentLoader: @escaping @Sendable (Data, String) async -> PDFFile?,
+        textLoader: @escaping @Sendable (Data, String, @escaping @Sendable () -> Bool) async -> [String]
     ) {
         self.documentLoader = documentLoader
         self.textLoader = textLoader
@@ -86,16 +87,24 @@ final class ReaderModel: ObservableObject {
         let loader = documentLoader
         openTask?.cancel()
         let task = Task { @MainActor in
-            let opened = await loader(data)
+            var opened = await loader(data, "")
+            var password = ""
+            while let locked = opened, locked.isLocked {
+                guard let entered = await PasswordPrompt.ask(name, in: nil) else {
+                    self.lastError = String(localized: "This PDF is password protected.")
+                    return
+                }
+                password = entered
+                opened = await loader(data, entered)
+            }
             guard !Task.isCancelled else { return }
             guard let opened, let pdf = document ?? PDFDocument(data: data) else {
                 self.lastError = String(localized: "This file could not be opened as a PDF.")
                 return
             }
-            guard !opened.isLocked else {
-                self.lastError = String(localized: "This PDF is password protected.")
-                return
-            }
+            pdf.unlock(withPassword: password)
+            (pdf as? SourcedDocument)?.password = password
+            self.password = password
             await self.adopt(
                 opened,
                 source: data,
@@ -199,7 +208,7 @@ final class ReaderModel: ObservableObject {
         indexTask = Task {
             let signpost = OSSignposter.reader.beginInterval("TextIndexing", id: OSSignposter.reader.makeSignpostID())
             defer { OSSignposter.reader.endInterval("TextIndexing", signpost) }
-            let pages = await loader(source) { cancellation.isCancelled }
+            let pages = await loader(source, password) { cancellation.isCancelled }
             guard !cancellation.isCancelled, !Task.isCancelled, self.documentGeneration == generation else { return }
             let installed = await self.search.replace(with: pages, documentGeneration: generation)
             guard installed,
@@ -274,7 +283,7 @@ final class ReaderModel: ObservableObject {
     }
 
     private func reloadContent() {
-        guard let data = editor?.document.dataRepresentation(), let reloaded = PDFFile(data: data) else { return }
+        guard let data = editor?.document.dataRepresentation(), let reloaded = PDFFile(data: data, password: password) else { return }
         indexTask?.cancel()
         extractionCancellation?.cancel()
         indexTask = nil

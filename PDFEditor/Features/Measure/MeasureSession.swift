@@ -71,15 +71,7 @@ final class MeasureSession: ObservableObject {
         {
             return vertex
         }
-        guard let anchor else { return point }
-        let (dx, dy, limit) = (point.x - anchor.x, point.y - anchor.y, 20 / hit.zoom)
-        if abs(dy) < limit { return CGPoint(x: point.x, y: anchor.y) }
-        if abs(dx) < limit { return CGPoint(x: anchor.x, y: point.y) }
-        if abs(abs(dx) - abs(dy)) < limit {
-            let side = (abs(dx) + abs(dy)) / 2
-            return CGPoint(x: anchor.x + (dx < 0 ? -side : side), y: anchor.y + (dy < 0 ? -side : side))
-        }
-        return point
+        return anchor.map { point.aligned(to: $0, within: 20 / hit.zoom) } ?? point
     }
 
     private func _apply(_ next: MeasureFormat) {

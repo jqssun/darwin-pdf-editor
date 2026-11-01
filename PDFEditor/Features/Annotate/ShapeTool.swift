@@ -61,33 +61,30 @@ final class ShapeTool: AnnotatingTool {
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
         guard page === self.page, start != current else { return }
         let params = settings[kind.params]
-        context.setStrokeColor(params.color.ns.cgColor)
-        context.setLineWidth(params.width)
-        context.setLineDash(phase: 0, lengths: params.border.dash)
-        context.setAlpha(params.opacity)
-        let rect = Geometry.box([start, current])
-        switch kind {
-        case .rect:
-            context.setFillColor(params.fill.ns.cgColor)
-            context.fill(rect)
-            context.stroke(rect)
-        case .ellipse:
-            context.setFillColor(params.fill.ns.cgColor)
-            context.fillEllipse(in: rect)
-            context.strokeEllipse(in: rect)
-        case .line, .arrow, .doubleArrow:
-            context.strokeLineSegments(between: [start, current])
-        }
+        params.prepare(context)
+        guard !kind.isLine else { return context.strokeLineSegments(between: [start, current]) }
+        let path = Cloud.outline(
+            Geometry.box([start, current]),
+            ellipse: kind == .ellipse,
+            width: params.width,
+            intensity: params.cloud
+        )
+        context.paint(path, fill: params.fill.ns, hatch: params.hatch, stroke: params.color.ns)
     }
 
     func make(from a: CGPoint, to b: CGPoint, params: ToolParams, author: String) -> PDFAnnotation {
         let border = PDFBorder(width: params.width, dash: params.border.dash)
         guard kind.isLine else {
-            let annotation = StyledAnnotation(kind == .rect ? .square : .circle, bounds: Geometry.box([a, b]), author: author)
+            let margin = Cloud.margin(width: params.width, intensity: params.cloud, ellipse: kind == .ellipse)
+            let bounds = Geometry.box([a, b]).insetBy(dx: -margin, dy: -margin)
+            let annotation = StyledAnnotation(kind == .rect ? .square : .circle, bounds: bounds, author: author)
             annotation.stroke = params.color
             annotation.fill = params.fill
             annotation.border = border
             annotation.opacity = params.opacity
+            annotation.cloud = params.cloud
+            annotation.margin = margin
+            annotation.hatch = params.hatch
             return annotation
         }
         let pad = params.width * 4 + 2
@@ -121,5 +118,15 @@ final class ShapeTool: AnnotatingTool {
 extension ShapeKind {
     var isLine: Bool {
         [.line, .arrow, .doubleArrow].contains(self)
+    }
+}
+
+extension ToolParams {
+    func prepare(_ context: CGContext) {
+        context.setStrokeColor(color.ns.cgColor)
+        context.setFillColor(fill.ns.cgColor)
+        context.setLineWidth(width)
+        context.setLineDash(phase: 0, lengths: border.dash)
+        context.setAlpha(opacity)
     }
 }

@@ -1,10 +1,28 @@
 import AppKit
 import PDFKit
 
+extension PDFAnnotationKey {
+    /// per point width factors parallel to /InkList
+    static let widths = PDFAnnotationKey(rawValue: "/PDFEditorWidths")
+    static let vertices = PDFAnnotationKey(rawValue: "/Vertices")
+}
+
 extension PDFAnnotation {
-    var strokes: [[CGPoint]] {
+    var vertices: [CGPoint] {
+        get {
+            let numbers = (value(forAnnotationKey: .vertices) as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.doubleValue }
+            return stride(from: 0, to: numbers.count - 1, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
+        }
+        set {
+            setValue(newValue.flatMap { [NSNumber(value: Double($0.x)), NSNumber(value: Double($0.y))] }, forAnnotationKey: .vertices)
+        }
+    }
+
+    var ink: [[InkPoint]] {
         let origin = bounds.origin
-        return (paths ?? []).map { path in
+        let base = border?.lineWidth ?? 1
+        let factors = value(forAnnotationKey: .widths) as? [[NSNumber]] ?? []
+        return (paths ?? []).enumerated().map { row, path in
             var points: [CGPoint] = []
             var associated = [CGPoint](repeating: .zero, count: 3)
             for index in 0 ..< path.elementCount {
@@ -15,24 +33,37 @@ extension PDFAnnotation {
                 default: break
                 }
             }
-            return points.map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) }
+            let widths = factors.indices.contains(row) ? factors[row] : []
+            return points.enumerated().map { index, point in
+                let factor = widths.indices.contains(index) ? CGFloat(widths[index].doubleValue) : 1
+                return InkPoint(x: point.x + origin.x, y: point.y + origin.y, width: base * factor)
+            }
         }
     }
 
-    func setStrokes(_ strokes: [[CGPoint]]) {
-        let pad = (border?.lineWidth ?? 1) / 2 + 1
-        let box = Geometry.box(strokes.flatMap(\.self)).insetBy(dx: -pad, dy: -pad)
+    func setInk(_ strokes: [[InkPoint]]) {
+        let strokes = strokes.filter { !$0.isEmpty }
+        let base = border?.lineWidth ?? 1
+        let points = strokes.flatMap(\.self)
+        let pad = (points.map(\.width).max() ?? base) / 2 + 1
+        let box = Geometry.box(points.map(\.point)).insetBy(dx: -pad, dy: -pad)
         for path in paths ?? [] {
             remove(path)
         }
         bounds = box
-        for stroke in strokes where !stroke.isEmpty {
+        for stroke in strokes {
             let path = NSBezierPath()
             path.move(to: CGPoint(x: stroke[0].x - box.minX, y: stroke[0].y - box.minY))
             for point in stroke.dropFirst() {
                 path.line(to: CGPoint(x: point.x - box.minX, y: point.y - box.minY))
             }
             add(path)
+        }
+        let factors = strokes.map { $0.map { base > 0 ? $0.width / base : 1 } }
+        if factors.joined().allSatisfy({ abs($0 - 1) < 0.001 }) {
+            removeValue(forAnnotationKey: .widths)
+        } else {
+            setValue(factors.map { $0.map { NSNumber(value: Double($0)) } }, forAnnotationKey: .widths)
         }
     }
 
@@ -81,16 +112,21 @@ enum Geometry {
         a.contains { rect in b.contains { _sameLine($0, rect) && $0.intersects(rect.insetBy(dx: -0.5, dy: 0)) } }
     }
 
-    static func cut(_ strokes: [[CGPoint]], at center: CGPoint, radius: CGFloat) -> [[CGPoint]] {
-        var result: [[CGPoint]] = []
+    static func contained(_ a: [CGRect], in b: [CGRect]) -> Bool {
+        let lines = merge(b)
+        return a.allSatisfy { rect in lines.contains { _sameLine($0, rect) && $0.insetBy(dx: -0.5, dy: -0.5).contains(rect) } }
+    }
+
+    static func cut(_ strokes: [[InkPoint]], at center: CGPoint, radius: CGFloat) -> [[InkPoint]] {
+        var result: [[InkPoint]] = []
         for stroke in strokes {
             if stroke.count == 1 {
-                if _distance(stroke[0], center) > radius { result.append(stroke) }
+                if _distance(stroke[0].point, center) > radius { result.append(stroke) }
                 continue
             }
-            var current: [CGPoint] = []
+            var current: [InkPoint] = []
             for (p, q) in zip(stroke, stroke.dropFirst()) {
-                guard let (a, b) = _inside(p, q, center, radius) else {
+                guard let (a, b) = _inside(p.point, q.point, center, radius) else {
                     if current.isEmpty { current = [p] }
                     current.append(q)
                     continue
@@ -107,14 +143,11 @@ enum Geometry {
         return result
     }
 
-    static func hits(_ strokes: [[CGPoint]], at center: CGPoint, radius: CGFloat) -> Bool {
+    static func hits(_ strokes: [[InkPoint]], at center: CGPoint, radius: CGFloat) -> Bool {
         strokes.contains { stroke in
-            stroke.count == 1 ? _distance(stroke[0], center) <= radius : zip(stroke, stroke.dropFirst()).contains { _inside(
-                $0,
-                $1,
-                center,
-                radius
-            ) != nil }
+            stroke.count == 1 ? _distance(stroke[0].point, center) <= radius : zip(stroke, stroke.dropFirst()).contains {
+                _inside($0.point, $1.point, center, radius) != nil
+            }
         }
     }
 
@@ -138,8 +171,8 @@ enum Geometry {
         return lo < hi ? (lo, hi) : nil
     }
 
-    private static func _lerp(_ p: CGPoint, _ q: CGPoint, _ t: CGFloat) -> CGPoint {
-        CGPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t)
+    private static func _lerp(_ p: InkPoint, _ q: InkPoint, _ t: CGFloat) -> InkPoint {
+        InkPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, width: p.width + (q.width - p.width) * t)
     }
 
     private static func _distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {

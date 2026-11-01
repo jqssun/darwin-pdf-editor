@@ -20,7 +20,7 @@ enum SignaturePlacement {
 
     static func annotation(for signature: any Signature, in rect: CGRect, type: SignatureType) -> PDFAnnotation {
         let ink = signature as? InkSignature
-        let annotation = ArtAnnotation(bounds: rect, forType: ink == nil ? .stamp : .ink, withProperties: nil)
+        let annotation = StyledAnnotation(bounds: rect, forType: ink == nil ? .stamp : .ink, withProperties: nil)
         annotation.art = signature
         annotation.setValue(NSNumber(value: type.rawValue), forAnnotationKey: .signType)
         guard let ink else { return annotation }
@@ -53,10 +53,13 @@ enum SignaturePlacement {
     }
 
     static func place(_ signature: any Signature, type: SignatureType, into widget: PDFAnnotation, editor: DocumentEditor) {
+        let fitted = CGRect(origin: .zero, size: signature.size).applying(signature.fit(in: widget.bounds.insetBy(dx: 2, dy: 2)))
+        fill(widget, with: annotation(for: signature, in: fitted, type: type), editor: editor)
+    }
+
+    static func fill(_ widget: PDFAnnotation, with added: PDFAnnotation, editor: DocumentEditor) {
         guard let page = widget.page, let field = FormField(widget, in: editor.document) else { return }
         let index = editor.document.index(for: page)
-        let fitted = CGRect(origin: .zero, size: signature.size).applying(signature.fit(in: widget.bounds.insetBy(dx: 2, dy: 2)))
-        let added = annotation(for: signature, in: fitted, type: type)
         let removed = signatures(in: widget)
         let locked = locks(for: field, in: editor.document).filter { !$0.isReadOnly }
         editor.perform(String(localized: "Add Signature"), on: index, change: { _ in
@@ -87,7 +90,7 @@ enum SignaturePlacement {
     static func signatures(in widget: PDFAnnotation) -> [PDFAnnotation] {
         guard let page = widget.page else { return [] }
         return page.annotations.filter { annotation in
-            annotation.value(forAnnotationKey: .signType) != nil && widget.bounds.contains(CGPoint(
+            annotation.value(forAnnotationKey: .signType) != nil && !DigitalSigning.isApplied(annotation) && widget.bounds.contains(CGPoint(
                 x: annotation.bounds.midX,
                 y: annotation.bounds.midY
             ))

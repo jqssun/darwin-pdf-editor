@@ -8,12 +8,15 @@ struct StampPicker: View {
 
     @ObservedObject var editor: DocumentEditor
     @ObservedObject var settings: AnnotateSettings
+    @ObservedObject var images: ImageStamps
     let done: () -> Void
     @State private var tab = Tab.standard
     @State private var text = ""
     @State private var date = false
     @State private var time = false
     @State private var preset = 1
+
+    private let columns = [GridItem(.adaptive(minimum: 130), spacing: 8)]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -23,24 +26,17 @@ struct StampPicker: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            Text("Text Stamps").font(.headline)
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
-                    ForEach(tab == .standard ? StampStyle.standard : settings.customStamps, id: \.self) { stamp in
-                        Button { _pick(stamp) } label: {
-                            Image(nsImage: stamp.image(height: 26))
-                                .frame(maxWidth: .infinity, minHeight: 34)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if tab == .custom {
-                                Button("Delete") { settings.customStamps.removeAll { $0 == stamp } }
-                            }
-                        }
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Text Stamps").font(.headline)
+                    _textGrid
+                    if tab == .custom {
+                        Text("Image Stamps").font(.headline)
+                        _imageGrid
                     }
                 }
             }
-            .frame(height: 200)
+            .frame(height: tab == .custom ? 260 : 200)
             if tab == .custom {
                 Divider()
                 _creator
@@ -48,6 +44,63 @@ struct StampPicker: View {
         }
         .padding()
         .frame(width: 320)
+    }
+
+    private var _textGrid: some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(tab == .standard ? StampStyle.standard : settings.customStamps, id: \.self) { stamp in
+                Button { _pick(.text(stamp)) } label: {
+                    Image(nsImage: stamp.image(height: 26))
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    if tab == .custom {
+                        Button("Delete") { settings.customStamps.removeAll { $0 == stamp } }
+                    }
+                }
+            }
+        }
+    }
+
+    private var _imageGrid: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(images.stamps) { stamp in
+                    Button { _pick(.image(stamp.id)) } label: {
+                        Group {
+                            if let image = images.image(stamp.id) {
+                                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 60)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Delete") { images.remove(stamp) }
+                    }
+                    .draggable(stamp.id)
+                    .dropDestination(for: String.self) { ids, _ in
+                        guard let source = ids.first.flatMap(images.stamp) else { return false }
+                        images.move(source, to: stamp)
+                        return true
+                    }
+                }
+            }
+            HStack {
+                Button("Add Image…") {
+                    if let picture = ImagePicker.image(message: String(localized: "Choose an image for a new stamp.")) {
+                        images.add(picture)
+                    }
+                }
+                Button("Paste") {
+                    if let picture = NSImage(pasteboard: .general) {
+                        images.add(picture)
+                    }
+                }
+                .disabled(!NSImage.canInit(with: .general))
+            }
+        }
     }
 
     private var _draft: StampStyle {
@@ -83,10 +136,10 @@ struct StampPicker: View {
     }
 
     static func present(editor: DocumentEditor, settings: AnnotateSettings = .shared) {
-        Popover.show { close in StampPicker(editor: editor, settings: settings, done: close) }
+        Popover.show { close in StampPicker(editor: editor, settings: settings, images: .shared, done: close) }
     }
 
-    private func _pick(_ stamp: StampStyle) {
+    private func _pick(_ stamp: StampChoice) {
         settings.stamp = stamp
         Annotate.select(.stamp, editor: editor, settings: settings)
         done()

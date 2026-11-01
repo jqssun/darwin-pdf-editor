@@ -9,6 +9,8 @@ struct ContentTextLine {
 
 struct ContentTextBlock {
     let angle: CGFloat
+    var vertical = false
+    var skew: CGFloat = 0
     var lines: [ContentTextLine]
 
     var frame: CGRect {
@@ -49,21 +51,26 @@ struct ContentTextBlock {
 
     func line(at point: CGPoint) -> ContentTextBlock? {
         let local = point.applying(toPage.inverted())
-        return lines.first { $0.frame.insetBy(dx: -2, dy: -2).contains(local) }.map { ContentTextBlock(angle: angle, lines: [$0]) }
+        return lines.first { $0.frame.insetBy(dx: -2, dy: -2).contains(local) }.map {
+            ContentTextBlock(angle: angle, vertical: vertical, skew: skew, lines: [$0])
+        }
     }
 
     func attributed() -> NSAttributedString {
         let out = NSMutableAttributedString()
         var fonts: [ObjectIdentifier: NSFont] = [:]
         let breaks = alignment == .center || alignment == .right
+        let back = toPage.inverted()
         for (index, line) in lines.enumerated() {
             if index > 0, let last = out.string.last, last != " " {
                 let previous = lines[index - 1]
                 let hard = breaks || previous.frame.maxX < frame.maxX - max(previous.size * 2, frame.width * 0.15)
-                out.append(NSAttributedString(
-                    string: hard ? "\n" : " ",
-                    attributes: out.attributes(at: out.length - 1, effectiveRange: nil)
-                ))
+                if hard || !ContentTextLayout.wide(String(last)) && !ContentTextLayout.wide(line.text) {
+                    out.append(NSAttributedString(
+                        string: hard ? "\n" : " ",
+                        attributes: out.attributes(at: out.length - 1, effectiveRange: nil)
+                    ))
+                }
             }
             for (offset, glyph) in line.glyphs.enumerated() where !glyph.text.isEmpty {
                 let key = ObjectIdentifier(glyph.font)
@@ -77,7 +84,7 @@ struct ContentTextBlock {
                 let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(cgColor: glyph.color) ?? .black]
                 if offset > 0 {
                     let previous = line.glyphs[offset - 1]
-                    let gap = (glyph.bounds.applying(toPage.inverted()).minX - previous.bounds.applying(toPage.inverted()).maxX)
+                    let gap = glyph.frame(back).minX - previous.frame(back).maxX
                     if gap > glyph.size * 0.2, previous.text != " ", glyph.text != " " {
                         out.append(NSAttributedString(string: " ", attributes: attributes))
                     }
@@ -100,16 +107,26 @@ struct ContentTextBlock {
 }
 
 enum ContentTextLayout {
+    private struct Direction: Hashable {
+        let degrees: Int
+        let vertical: Bool
+    }
+
     static func blocks(_ glyphs: [ContentGlyph]) -> [ContentTextBlock] {
-        var groups: [CGFloat: [ContentGlyph]] = [:]
-        for glyph in glyphs where !glyph.invisible && glyph.size > 0.5 {
-            let quarter = CGFloat.pi / 2
-            let snapped = (glyph.angle / quarter).rounded() * quarter
-            guard abs(glyph.angle - snapped) < 0.09 else { continue }
-            let angle = snapped == -.pi ? .pi : snapped
-            groups[angle, default: []].append(glyph)
+        var groups: [Direction: [ContentGlyph]] = [:]
+        for glyph in _columns(glyphs) where !glyph.invisible && glyph.size > 0.5 {
+            let degrees = glyph.flow * 180 / .pi
+            let right = (degrees / 90).rounded() * 90
+            let bucket = Int(abs(degrees - right) <= 1 ? right : degrees.rounded())
+            groups[Direction(degrees: (bucket % 360 + 360) % 360, vertical: glyph.vertical), default: []].append(glyph)
         }
-        return groups.flatMap { angle, glyphs in _blocks(_lines(glyphs, angle: angle), angle: angle) }
+        return groups.flatMap { direction, glyphs in
+            let base = remainder(CGFloat(direction.degrees) * .pi / 180, 2 * .pi)
+            let angle = direction.degrees % 90 == 0
+                ? base
+                : base + glyphs.map { remainder($0.flow - base, 2 * .pi) }.reduce(0, +) / CGFloat(glyphs.count)
+            return _blocks(_lines(glyphs, angle: angle), angle: angle, vertical: direction.vertical)
+        }
     }
 
     static func font(for font: ContentFont, size: CGFloat, text: String) -> NSFont {
@@ -123,12 +140,62 @@ enum ContentTextLayout {
         return FontResolver.font(named: font.name, size: size) ?? NSFont(name: "Helvetica", size: size) ?? .systemFont(ofSize: size)
     }
 
+    static func wide(_ text: String) -> Bool {
+        text.unicodeScalars.first.map { $0.value >= 0x2E80 } ?? false
+    }
+
+    /// pages come back from quartz as upright glyphs stacked in columns
+    private static func _columns(_ glyphs: [ContentGlyph]) -> [ContentGlyph] {
+        let boxes = glyphs.map { glyph -> CGRect? in
+            guard !glyph.vertical, wide(glyph.text) else { return nil }
+            let origin = glyph.origin.applying(CGAffineTransform(rotationAngle: -glyph.angle))
+            return CGRect(x: origin.x, y: origin.y - glyph.size * 0.12, width: glyph.advance, height: glyph.size)
+        }
+        func fits(_ upper: Int, _ lower: Int) -> Bool {
+            abs(remainder(glyphs[upper].angle - glyphs[lower].angle, 2 * .pi)) < 0.01 && abs(glyphs[upper].size - glyphs[lower].size) <
+                glyphs[upper].size * 0.2
+        }
+        var marked = Set<Int>()
+        for index in glyphs.indices.dropFirst() {
+            guard let top = boxes[index - 1], let bottom = boxes[index], fits(index - 1, index) else { continue }
+            let gap = top.minY - bottom.maxY
+            if abs(top.midX - bottom.midX) < top.height * 0.25, gap > -top.height * 0.6, gap < top.height * 0.25 {
+                marked.formUnion([index - 1, index])
+            }
+        }
+        for index in glyphs.indices.dropFirst() where marked.contains(index - 1) != marked.contains(index) {
+            let (anchor, lone) = marked.contains(index) ? (index, index - 1) : (index - 1, index)
+            guard let column = boxes[anchor], let box = boxes[lone], fits(anchor, lone) else { continue }
+            var start = anchor
+            while marked.contains(start - 1), let above = boxes[start - 1], abs(above.midX - column.midX) < column.height * 0.25 {
+                start -= 1
+            }
+            let shift = (column.midX - box.midX) * (lone > anchor ? 1 : -1)
+            if let top = boxes[start], abs(box.maxY - top.maxY) < column.height * 0.5, shift > column.height * 0.8,
+               shift < column.height * 3
+            {
+                marked.insert(lone)
+            }
+        }
+        var out = glyphs
+        for index in marked {
+            guard let box = boxes[index] else { continue }
+            let turn = CGAffineTransform(rotationAngle: glyphs[index].angle)
+            out[index].vertical = true
+            out[index].quad = box.corners.map { $0.applying(turn) }
+            out[index].bounds = out[index].frame(.identity)
+        }
+        return out
+    }
+
     private static func _lines(_ glyphs: [ContentGlyph], angle: CGFloat) -> [ContentTextLine] {
         let back = CGAffineTransform(rotationAngle: -angle)
         var lines: [ContentTextLine] = []
         for glyph in glyphs {
-            let frame = glyph.bounds.applying(back)
-            let baseline = glyph.origin.applying(back).y
+            let origin = glyph.origin.applying(back).y
+            let skew = glyph.vertical ? 0 : glyph.skew
+            let frame = glyph.frame(back.concatenating(CGAffineTransform(a: 1, b: 0, c: -skew, d: 1, tx: skew * origin, ty: 0)))
+            let baseline = glyph.vertical ? frame.midY : origin
             let match = lines.lastIndex { line in
                 abs(line.baseline - baseline) < min(line.size, glyph.size) * 0.3
                     && frame.minX < line.frame.maxX + glyph.size * 1.5 && frame.maxX > line.frame.minX - glyph.size * 1.5
@@ -143,12 +210,12 @@ enum ContentTextLayout {
         }
         return lines.map { line in
             var sorted = line
-            sorted.glyphs.sort { $0.bounds.applying(back).midX < $1.bounds.applying(back).midX }
+            sorted.glyphs.sort { $0.frame(back).midX < $1.frame(back).midX }
             return sorted
         }
     }
 
-    private static func _blocks(_ lines: [ContentTextLine], angle: CGFloat) -> [ContentTextBlock] {
+    private static func _blocks(_ lines: [ContentTextLine], angle: CGFloat, vertical: Bool) -> [ContentTextBlock] {
         var blocks: [ContentTextBlock] = []
         for line in lines.sorted(by: { $0.baseline > $1.baseline || $0.baseline == $1.baseline && $0.frame.minX < $1.frame.minX }) {
             let candidates = blocks.indices.filter { index in
@@ -166,10 +233,15 @@ enum ContentTextLayout {
             {
                 blocks[best].lines.append(line)
             } else {
-                blocks.append(ContentTextBlock(angle: angle, lines: [line]))
+                blocks.append(ContentTextBlock(angle: angle, vertical: vertical, lines: [line]))
             }
         }
-        return blocks
+        return blocks.map { block in
+            var out = block
+            let skews = block.glyphs.map(\.skew).sorted()
+            out.skew = vertical ? 0 : (skews[skews.count / 2] * 1000).rounded() / 1000
+            return out
+        }
     }
 }
 

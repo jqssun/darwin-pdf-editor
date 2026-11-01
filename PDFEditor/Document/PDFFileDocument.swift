@@ -22,11 +22,11 @@ final class PDFFileDocument: ReferenceFileDocument, @unchecked Sendable {
 
     init(data: Data) {
         self.data = data
-        pdf = PDFDocument(data: data) ?? PDFDocument()
+        pdf = SourcedDocument(data: data) ?? PDFDocument()
     }
 
     init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents, let pdf = PDFDocument(data: data) else {
+        guard let data = configuration.file.regularFileContents, let pdf = SourcedDocument(data: data) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         self.data = data
@@ -43,9 +43,39 @@ final class PDFFileDocument: ReferenceFileDocument, @unchecked Sendable {
     }
 }
 
+/// keeps opened bytes
+final class SourcedDocument: PDFDocument {
+    let source: Data
+    let signed: SignedState
+    var password = ""
+
+    override init?(data: Data) {
+        source = data
+        signed = SignedState(data)
+        super.init(data: data)
+    }
+}
+
 extension PDFDocument {
     /// what goes to disk
     var fileData: Data? {
-        dataRepresentation().map(LinkRepair.repaired)
+        let sourced = self as? SourcedDocument
+        let encrypted = sourced?.isEncrypted == true
+        let written = encrypted
+            ? dataRepresentation(options: [PDFDocumentWriteOption.userPasswordOption: "", PDFDocumentWriteOption.ownerPasswordOption: ""])
+            : dataRepresentation()
+        return written.map { data in
+            var out = XFAForm.synced(FieldRepair.repaired(
+                LinkRepair.repaired(data),
+                source: sourced?.source,
+                password: sourced?.password ?? ""
+            ))
+            if encrypted, let sourced { out = Encryption.restored(out, source: sourced.source, password: sourced.password) }
+            return sourced?.signed.saved(out, for: self) ?? out
+        }
+    }
+
+    var signatures: SignedState? {
+        (self as? SourcedDocument)?.signed
     }
 }

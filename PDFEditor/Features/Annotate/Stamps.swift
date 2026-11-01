@@ -309,16 +309,23 @@ extension StampStyle {
     ]
 }
 
+enum StampChoice: Codable, Hashable {
+    case text(StampStyle)
+    case image(String)
+}
+
 @MainActor
 final class StampTool: AnnotatingTool {
     static let overlapStep: CGFloat = 10
 
-    let stamp: StampStyle
+    let stamp: StampChoice
     private let settings: AnnotateSettings
+    private let images: ImageStamps
 
-    init(_ stamp: StampStyle, settings: AnnotateSettings) {
+    init(_ stamp: StampChoice, settings: AnnotateSettings, images: ImageStamps = .shared) {
         self.stamp = stamp
         self.settings = settings
+        self.images = images
     }
 
     var button: AnnotateTool {
@@ -338,18 +345,32 @@ final class StampTool: AnnotatingTool {
     func drag(_ hit: PageHit, editor: DocumentEditor) {}
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
-        Self.place(stamp, at: hit.point, on: hit.page, editor: editor, author: settings.author)
+        switch stamp {
+        case let .text(style):
+            Self.place(style, at: hit.point, on: hit.page, editor: editor, author: settings.author)
+        case let .image(id):
+            guard let stamp = images.stamp(id), let image = images.image(id) else { return }
+            let size = CGSize(width: stamp.scale * Double(image.width) / Double(image.height), height: stamp.scale)
+            let annotation = ImageStamp.annotation(image, uid: id, in: CGRect(origin: .zero, size: size), author: settings.author)
+            Self.place(annotation, at: hit.point, on: hit.page, editor: editor)
+        }
     }
 
     @discardableResult
     static func place(_ stamp: StampStyle, at point: CGPoint, on page: PDFPage, editor: DocumentEditor, author: String) -> PDFAnnotation {
-        let size = stamp.size(at: Date())
+        let annotation = StyledAnnotation(.stamp, bounds: CGRect(origin: .zero, size: stamp.size(at: Date())), author: author)
+        stamp.write(to: annotation)
+        return place(annotation, at: point, on: page, editor: editor)
+    }
+
+    @discardableResult
+    static func place(_ annotation: PDFAnnotation, at point: CGPoint, on page: PDFPage, editor: DocumentEditor) -> PDFAnnotation {
+        let size = annotation.bounds.size
         var rect = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
         while page.annotations.contains(where: { $0.type == "Stamp" && $0.bounds.equalTo(rect) }) {
             rect = rect.offsetBy(dx: overlapStep, dy: -overlapStep)
         }
-        let annotation = StyledAnnotation(.stamp, bounds: rect, author: author)
-        stamp.write(to: annotation)
+        annotation.bounds = rect
         Annotate.add([annotation], to: page, index: editor.document.index(for: page), name: String(localized: "Stamp"), editor: editor)
         return annotation
     }

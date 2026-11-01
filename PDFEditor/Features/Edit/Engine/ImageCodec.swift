@@ -18,16 +18,12 @@ enum ImageCodec {
         }
         var writer = PDFFileWriter()
         let image = writer.copy(ref, from: reader)
-        let content = Data("\(mask ? "0 g " : "")\(width) 0 0 \(height) 0 0 cm /Im Do".utf8)
-        let stream = writer.add(.stream([:], content))
-        let pages = writer.add(.null)
-        let page = writer.add(.dict([
-            "Type": .name("Page"), "Parent": pages, "MediaBox": .array([.int(0), .int(0), .int(width), .int(height)]),
-            "Resources": .dict(["XObject": .dict(["Im": image])]), "Contents": stream
-        ]))
-        writer.set(pages, to: .dict(["Type": .name("Pages"), "Kids": .array([page]), "Count": .int(1)]))
-        let root = writer.add(.dict(["Type": .name("Catalog"), "Pages": pages]))
-        guard let provider = CGDataProvider(data: writer.data(root: root) as CFData), let pdf = CGPDFDocument(provider)?.page(at: 1),
+        let data = writer.page(
+            box: CGRect(x: 0, y: 0, width: width, height: height),
+            resources: ["XObject": .dict(["Im": image])],
+            content: Data("\(mask ? "0 g " : "")\(width) 0 0 \(height) 0 0 cm /Im Do".utf8)
+        )
+        guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider)?.page(at: 1),
               let context = canvas(width: width, height: height)
         else { return nil }
         if mask {
@@ -51,10 +47,44 @@ enum ImageCodec {
         )
     }
 
+    static func canvas(_ image: CGImage) -> CGContext? {
+        let context = canvas(width: image.width, height: image.height)
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context
+    }
+
+    static func picture(_ image: ContentImage, in content: PageContent) -> CGImage? {
+        render(image.ref, reader: content.reader, mask: image.isMask)?.makeImage()
+    }
+
+    static func cropped(_ image: ContentImage, in content: PageContent, to unit: CGRect, into builder: inout PageBuilder)
+        -> (object: PDFValue, unit: CGRect)?
+    {
+        guard let full = picture(image, in: content) else { return nil }
+        let size = CGSize(width: full.width, height: full.height)
+        // shave float noise before snapping to pixels
+        let pixels = CGRect(
+            x: unit.minX * size.width,
+            y: (1 - unit.maxY) * size.height,
+            width: unit.width * size.width,
+            height: unit.height * size.height
+        ).insetBy(dx: 0.01, dy: 0.01).integral.intersection(CGRect(origin: .zero, size: size))
+        guard !pixels.isEmpty, let part = full.cropping(to: pixels), let context = canvas(part),
+              let object = image.isMask ? mask(context, into: &builder) : xobject(context, into: &builder) else { return nil }
+        let kept = CGRect(
+            x: pixels.minX / size.width,
+            y: 1 - pixels.maxY / size.height,
+            width: pixels.width / size.width,
+            height: pixels.height / size.height
+        )
+        return (object, kept)
+    }
+
     static func xobject(_ image: CGImage, into builder: inout PageBuilder) -> PDFValue? {
-        guard let context = canvas(width: image.width, height: image.height) else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return xobject(context, into: &builder)
+        if image.colorSpace?.model == .monochrome, image.alphaInfo == .none, let jpeg = image.data(as: .jpeg, quality: quality) {
+            return builder.add(.stream(_jpeg(width: image.width, height: image.height, space: "DeviceGray"), jpeg))
+        }
+        return canvas(image).flatMap { xobject($0, into: &builder) }
     }
 
     static func xobject(_ context: CGContext, into builder: inout PageBuilder) -> PDFValue? {
@@ -77,10 +107,7 @@ enum ImageCodec {
             }
         }
         guard let jpeg = _jpeg(Data(rgb), width: width, height: height) else { return nil }
-        var dict: [String: PDFValue] = [
-            "Type": .name("XObject"), "Subtype": .name("Image"), "Width": .int(width), "Height": .int(height),
-            "ColorSpace": .name("DeviceRGB"), "BitsPerComponent": .int(8), "Filter": .name("DCTDecode")
-        ]
+        var dict = _jpeg(width: width, height: height, space: "DeviceRGB")
         if !opaque {
             dict["SMask"] = builder.add(.stream([
                 "Type": .name("XObject"), "Subtype": .name("Image"), "Width": .int(width), "Height": .int(height),
@@ -104,6 +131,13 @@ enum ImageCodec {
             "Type": .name("XObject"), "Subtype": .name("Image"), "Width": .int(width), "Height": .int(height),
             "ImageMask": .bool(true), "BitsPerComponent": .int(1), "Filter": .name("FlateDecode")
         ], PDFFileReader.deflate(Data(bits))))
+    }
+
+    private static func _jpeg(width: Int, height: Int, space: String) -> [String: PDFValue] {
+        [
+            "Type": .name("XObject"), "Subtype": .name("Image"), "Width": .int(width), "Height": .int(height),
+            "ColorSpace": .name(space), "BitsPerComponent": .int(8), "Filter": .name("DCTDecode")
+        ]
     }
 
     private static func _jpeg(_ rgb: Data, width: Int, height: Int) -> Data? {

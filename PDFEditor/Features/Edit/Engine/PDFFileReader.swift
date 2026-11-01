@@ -5,11 +5,21 @@ final class PDFFileReader {
 
     private(set) var objects: [Int: PDFValue] = [:]
     private(set) var trailer: [String: PDFValue] = [:]
+    private(set) var security: SecurityHandler?
+    private var generations: [Int: Int] = [:]
     private let bytes: [UInt8]
 
-    init(data: Data) throws {
+    init(data: Data, password: String = "") throws {
         bytes = [UInt8](data)
         _scan()
+        if let encrypt = trailer["Encrypt"] {
+            let id = resolve(trailer["ID"]).array?.first?.data ?? Data()
+            guard let security = SecurityHandler(dict(encrypt), id: id, password: password) else { throw Unsupported() }
+            self.security = security
+            for (num, value) in objects where encrypt != .ref(num, generations[num] ?? 0) {
+                objects[num] = security.decrypted(value, num: num, gen: generations[num] ?? 0)
+            }
+        }
         _expandObjectStreams()
         guard trailer["Root"] != nil else { throw Unsupported() }
     }
@@ -129,7 +139,7 @@ final class PDFFileReader {
             }
             switch token {
             case .keyword("obj"):
-                guard last.count == 2, case let .number(num, true) = last[0], case .number(_, true) = last[1] else { continue }
+                guard last.count == 2, case let .number(num, true) = last[0], case let .number(gen, true) = last[1] else { continue }
                 guard let value = try? lexer.value() else { continue }
                 let saved = lexer.pos
                 if case (.keyword("stream"), _)? = try? lexer.next(), let dict = value.dict {
@@ -138,6 +148,7 @@ final class PDFFileReader {
                     lexer.pos = saved
                     objects[Int(num)] = value
                 }
+                generations[Int(num)] = Int(gen)
                 if value["Type"]?.name == "XRef", let dict = value.dict {
                     trailer.merge(dict) { _, new in new }
                 }

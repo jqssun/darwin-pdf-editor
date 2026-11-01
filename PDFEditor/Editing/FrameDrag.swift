@@ -7,10 +7,11 @@ enum FrameHandle: CaseIterable {
         allCases.first { $0.rect(around: frame, zoom: zoom).insetBy(dx: -2 / zoom, dy: -2 / zoom).contains(point) }
     }
 
-    static func draw(around frame: CGRect, zoom: CGFloat, in context: CGContext) {
+    static func draw(around frame: CGRect, zoom: CGFloat, in context: CGContext, handles: Bool = true) {
         context.setStrokeColor(NSColor.controlAccentColor.cgColor)
         context.setLineWidth(1 / zoom)
         context.stroke(frame)
+        guard handles else { return }
         context.setFillColor(NSColor.white.cgColor)
         for handle in allCases {
             let rect = handle.rect(around: frame, zoom: zoom)

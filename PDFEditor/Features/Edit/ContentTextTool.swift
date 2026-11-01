@@ -37,6 +37,7 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         var top: CGFloat
         let width: CGFloat?
         let angle: CGFloat
+        let vertical: Bool
         let zoom: CGFloat
         let view: NSTextView
         let canvas: EditCanvas
@@ -45,6 +46,7 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
 
     unowned let session: EditSession
     private var editing: Editing?
+    private var cover: PageCover?
     private var dirty = false
     private var drag: (index: Int, start: CGPoint, end: CGPoint)?
 
@@ -69,11 +71,8 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
             commit()
             return
         }
-        let upright = CGFloat(hit.page.rotation) * .pi / 180
-        let blocks = session.blocks(of: hit.page).filter { abs(remainder($0.angle - upright, 2 * .pi)) < 0.01 }
-        if let block = blocks.first(where: { $0.contains(hit.point) }) {
-            let target = hit.event.modifierFlags.contains(.option) ? block.line(at: hit.point) ?? block : block
-            _start(target, hit: hit, at: hit.point, width: target.frame.width + 2, angle: target.angle)
+        if let block = _block(at: hit) {
+            _start(hit.event.modifierFlags.contains(.option) ? block.line(at: hit.point) ?? block : block, hit: hit)
             return
         }
         drag = (hit.index, hit.point, hit.point)
@@ -105,20 +104,56 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         if let drag, session.editor.document.index(for: page) == drag.index {
             EditSession.outline([CGRect(corners: drag.start, drag.end)], zoom: zoom, in: context)
         }
+    }
+
+    func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
         guard let editing, editing.page === page, let block = editing.block else { return }
-        context.setFillColor(NSColor.white.cgColor)
-        for glyph in block.glyphs {
-            context.addLines(between: glyph.quad)
-            context.closePath()
+        let margin = (block.lines.map(\.size).max() ?? 0) / 2
+        cover?.draw(over: block.glyphs.reduce(CGRect.null) { $0.union($1.bounds) }.insetBy(dx: -margin, dy: -margin), in: context)
+    }
+
+    func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu? {
+        commit()
+        guard let page = editor.document.page(at: hit.index) else { return nil }
+        let hit = PageHit(page: page, index: hit.index, point: hit.point, zoom: hit.zoom, event: hit.event)
+        let menu = NSMenu()
+        if let block = _block(at: hit) {
+            menu.items = [
+                ActionItem(String(localized: "Edit")) { [weak self] in self?._start(block, hit: hit) },
+                .separator(),
+                ActionItem(String(localized: "Cut")) { [weak self] in
+                    self?._copy(block)
+                    self?._remove(block, at: hit, name: String(localized: "Cut"))
+                },
+                ActionItem(String(localized: "Copy")) { [weak self] in self?._copy(block) },
+                ActionItem(String(localized: "Delete")) { [weak self] in self?._remove(block, at: hit, name: String(localized: "Delete")) }
+            ]
+        } else {
+            menu.items = session.pasteItems(on: hit.index, at: hit.point)
         }
-        context.setStrokeColor(NSColor.white.cgColor)
-        context.setLineWidth(1)
-        context.drawPath(using: .fillStroke)
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    func can(_ command: PageCommand, editor: DocumentEditor) -> Bool {
+        switch command {
+        case .paste, .pasteAndMatchStyle: !isEditing && session.canPaste(matchingStyle: command == .pasteAndMatchStyle)
+        case .duplicate: editing?.view.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        default: false
+        }
+    }
+
+    func perform(_ command: PageCommand, editor: DocumentEditor) {
+        switch command {
+        case .paste, .pasteAndMatchStyle: session.paste(matchingStyle: command == .pasteAndMatchStyle)
+        case .duplicate: _duplicate()
+        default: break
+        }
     }
 
     func commit() {
         guard let editing else { return }
         self.editing = nil
+        cover = nil
         let text = Self.scaled(editing.view.textStorage ?? NSTextStorage(), by: 1 / editing.zoom)
         session.editor.host?.unhost(editing.canvas)
         session.typing = ContentTextStyle.stored
@@ -235,8 +270,40 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         return out
     }
 
+    private func _block(at hit: PageHit) -> ContentTextBlock? {
+        session.blocks(of: hit.page).first { $0.contains(hit.point) }
+    }
+
+    private func _start(_ block: ContentTextBlock, hit: PageHit) {
+        _start(block, hit: hit, at: hit.point, width: block.frame.width + 2, angle: block.angle)
+    }
+
+    private func _copy(_ block: ContentTextBlock) {
+        ContentClipboard.write(block.attributed(), width: block.frame.width + 2, to: session.pasteboard)
+    }
+
+    private func _remove(_ block: ContentTextBlock, at hit: PageHit, name: String) {
+        guard let content = session.content(of: hit.page) else { return }
+        session.commit(try? ContentEditing.without(block.glyphs, in: content), on: hit.index, name: name)
+    }
+
+    private func _duplicate() {
+        guard let editing, let storage = editing.view.textStorage else { return }
+        let text = Self.scaled(storage, by: 1 / editing.zoom)
+        let frame = editing.view.frame
+        let center = PageGeometry(page: editing.page, zoom: editing.zoom).pagePoint(CGPoint(x: frame.midX, y: frame.midY))
+        commit()
+        session.paste(
+            .text(text, width: editing.width, angle: editing.angle),
+            on: editing.index,
+            at: EditSession.nudge(center, on: editing.page),
+            name: String(localized: "Duplicate")
+        )
+    }
+
     private func _start(_ block: ContentTextBlock?, hit: PageHit, at point: CGPoint, width: CGFloat?, angle: CGFloat) {
         guard let host = session.editor.host, let content = session.content(of: hit.page) else { return }
+        cover = block.flatMap { PageCover(try? ContentEditing.without($0.glyphs, in: content)) }
         let zoom = hit.zoom
         let canvas = EditCanvas()
         host.host(canvas, over: hit.page.bounds(for: .cropBox), page: hit.index)
@@ -246,6 +313,7 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         view.drawsBackground = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
+        if block?.vertical == true { view.setLayoutOrientation(.vertical) }
         view.textContainer?.widthTracksTextView = false
         view.textContainer?.containerSize = CGSize(width: width.map { $0 * zoom } ?? 1e6, height: 1e6)
         view.isVerticallyResizable = false
@@ -267,6 +335,7 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
             top: local.y,
             width: width,
             angle: angle,
+            vertical: block?.vertical ?? false,
             zoom: zoom,
             view: view,
             canvas: canvas,
@@ -290,7 +359,8 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         guard let manager = view.layoutManager, let container = view.textContainer else { return 0 }
         manager.ensureLayout(for: container)
         guard manager.numberOfGlyphs > 0 else { return (view.typingAttributes[.font] as? NSFont)?.ascender ?? 0 }
-        return manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minY + manager.location(forGlyphAt: 0).y
+        let fragment = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        return view.layoutOrientation == .vertical ? fragment.midY : fragment.minY + manager.location(forGlyphAt: 0).y
     }
 
     private func _layout() {
@@ -304,8 +374,13 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
             width: size.width / editing.zoom,
             height: size.height / editing.zoom
         )
-        let page = reading.applying(CGAffineTransform(rotationAngle: editing.angle))
-        let frame = PageGeometry(page: editing.page, zoom: editing.zoom).viewRect(page)
-        editing.view.frame = CGRect(origin: frame.origin, size: size)
+        let geometry = PageGeometry(page: editing.page, zoom: editing.zoom)
+        let center = geometry.viewPoint(CGPoint(x: reading.midX, y: reading.midY).applying(CGAffineTransform(rotationAngle: editing.angle)))
+        let upright = editing.vertical ? editing.angle + .pi / 2 : editing.angle
+        let axis = CGSize(width: cos(upright), height: sin(upright)).applying(geometry.toView)
+        let frame = editing.vertical ? CGSize(width: size.height, height: size.width) : size
+        editing.view.frameCenterRotation = 0
+        editing.view.frame = CGRect(x: center.x - frame.width / 2, y: center.y - frame.height / 2, width: frame.width, height: frame.height)
+        editing.view.frameCenterRotation = atan2(axis.height, axis.width) * 180 / .pi
     }
 }

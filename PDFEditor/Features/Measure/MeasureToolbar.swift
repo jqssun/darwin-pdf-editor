@@ -27,7 +27,7 @@ private struct MeasureBar: View {
                 .popover(isPresented: $showsSettings) { MeasureSettings(session: session) }
             Spacer()
             if let tool = editor.tool as? PolyTool {
-                PolyBanner(editor: editor, tool: tool)
+                VertexBanner(editor: editor, tool: tool)
             } else if let tool = editor.tool as? CalibrateTool {
                 CalibrateBanner(editor: editor, session: session, tool: tool)
             }
@@ -40,30 +40,6 @@ private struct MeasureBar: View {
         }
         .toggleStyle(.button)
         .help(help)
-    }
-}
-
-private struct PolyBanner: View {
-    let editor: DocumentEditor
-    @ObservedObject var tool: PolyTool
-
-    var body: some View {
-        Text(hint).foregroundStyle(.secondary)
-        Button("Undo") { editor.undoManager.undo() }
-            .disabled(tool.placed == 0)
-        Button("Complete") { tool.complete(editor: editor) }
-            .disabled(!tool.canComplete)
-    }
-
-    private var hint: LocalizedStringKey {
-        switch (tool.kind, tool.placed) {
-        case (.perimeter, 0): "Click the starting point of the path."
-        case (.perimeter, 1): "Click the next point."
-        case (.perimeter, _): "Click Complete to finish the path."
-        case (.area, 0): "Click on any vertex of the shape you are measuring."
-        case (.area, 1 ... 2): "Click the next vertex."
-        case (.area, _): "Click Complete to calculate the area."
-        }
     }
 }
 

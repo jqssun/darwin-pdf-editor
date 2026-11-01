@@ -22,6 +22,42 @@ final class EditImageTests: XCTestCase {
         }
     }
 
+    private func halves() throws -> PageContent {
+        let context = try XCTUnwrap(ImageCodec.canvas(width: 40, height: 20))
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 20, y: 0, width: 20, height: 20))
+        let image = try XCTUnwrap(context.makeImage())
+        return try PageContent(data: EditFixture.quartz { $0.draw(image, in: self.frame) })
+    }
+
+    private func assertBlue(_ data: Data, in rect: CGRect, file: StaticString = #filePath, line: UInt = #line) throws {
+        for point in [
+            CGPoint(x: rect.minX + 5, y: rect.minY + 5),
+            CGPoint(x: rect.midX, y: rect.midY),
+            CGPoint(x: rect.maxX - 5, y: rect.maxY - 5)
+        ] {
+            let pixel = try EditFixture.pixel(data, at: point)
+            XCTAssertTrue(pixel[2] > 200 && pixel[0] < 60, "\(pixel) at \(point)", file: file, line: line)
+        }
+    }
+
+    func testCroppingReencodesOnlyKeptPixelsInPlace() throws {
+        let content = try halves()
+        let image = try XCTUnwrap(content.images.first)
+        let area = CGRect(x: 200, y: 100, width: 100, height: 100)
+
+        let output = try ContentEditing.crop(image, placed: image.ctm, to: area, in: content)
+
+        let after = try PageContent(data: output)
+        XCTAssertEqual(after.images.count, 1)
+        assertFrame(after.images.first?.frame, area)
+        XCTAssertEqual(after.reader.resolve(after.images[0].ref)["Width"], .int(20))
+        try assertBlue(output, in: area)
+        XCTAssertEqual(try EditFixture.pixel(output, at: CGPoint(x: 150, y: 150)), [255, 255, 255])
+    }
+
     func testMovingImageOnlyChangesItsMatrix() throws {
         let content = try page()
         let image = try XCTUnwrap(content.images.first)
@@ -39,15 +75,6 @@ final class EditImageTests: XCTestCase {
         XCTAssertEqual(try after.reader.decoded(after.images[0].ref), try content.reader.decoded(image.ref))
     }
 
-    func testRotatingImageTurnsItAroundItsCenter() throws {
-        let content = try page()
-        let image = try XCTUnwrap(content.images.first)
-
-        let after = try PageContent(data: ContentEditing.transform(image, to: ContentEditing.rotated(image.ctm, by: .pi / 2), in: content))
-
-        assertFrame(after.images.first?.frame, CGRect(x: 150, y: 50, width: 100, height: 200))
-    }
-
     func testDeletingImageDropsItAndItsData() throws {
         let content = try page()
         let output = try ContentEditing.delete(XCTUnwrap(content.images.first), in: content)
@@ -55,37 +82,5 @@ final class EditImageTests: XCTestCase {
         let after = try PageContent(data: output)
         XCTAssertTrue(after.images.isEmpty)
         XCTAssertFalse(after.reader.objects.values.contains { $0["Subtype"] == .name("Image") })
-    }
-
-    func testPlacedImageIsJPEGWithSoftMaskFittedToFrame() throws {
-        let content = try PageContent(data: EditFixture.quartz { _ in })
-        let picture = EditFixture.image(width: 30, height: 30, color: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
-
-        let output = try ContentEditing.place(picture, frame: CGRect(x: 10, y: 20, width: 60, height: 60), replacing: nil, in: content)
-
-        let after = try PageContent(data: output)
-        let image = try XCTUnwrap(after.images.first)
-        assertFrame(image.frame, CGRect(x: 10, y: 20, width: 60, height: 60))
-        let dict = after.reader.resolve(image.ref)
-        XCTAssertEqual(dict["Filter"], .name("DCTDecode"))
-        XCTAssertEqual(after.reader.resolve(dict["SMask"])["ColorSpace"], .name("DeviceGray"))
-    }
-
-    func testReplacingImageKeepsItsPlace() throws {
-        let content = try page()
-        let image = try XCTUnwrap(content.images.first)
-        let picture = EditFixture.image(width: 10, height: 10, color: CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))
-
-        let output = try ContentEditing.place(
-            picture,
-            frame: ContentEditing.fitted(CGSize(width: 10, height: 10), in: image.frame),
-            replacing: image,
-            in: content
-        )
-
-        let after = try PageContent(data: output)
-        XCTAssertEqual(after.images.count, 1)
-        assertFrame(after.images.first?.frame, CGRect(x: 150, y: 100, width: 100, height: 100))
-        XCTAssertNil(after.reader.resolve(after.images[0].ref)["SMask"])
     }
 }

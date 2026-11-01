@@ -1,15 +1,19 @@
 import AppKit
 
+typealias TextAttributes = [NSAttributedString.Key: Any]
+
 @MainActor
 final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     enum Style {
-        case line, secure, multiline
+        case line, secure, multiline, rich
         case combo([String])
     }
 
     enum End {
         case commit, next, previous, cancel
     }
+
+    typealias Filter = @MainActor (_ text: String, _ range: NSRange, _ change: String) -> (text: String, caret: Int)?
 
     struct Look {
         static let form = Look(
@@ -27,8 +31,13 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     let page: Int
     let box: ScaledBox
     var maxLength = 0
-    var resize: ((String) -> CGRect)?
+    var resize: ((NSAttributedString, TextAttributes) -> CGRect)?
     var onEnd: ((End) -> Void)?
+    var onSelect: (() -> Void)?
+    var filter: Filter? {
+        didSet { (control as? NSTextField)?.formatter = filter.map(KeystrokeFormatter.init) }
+    }
+
     private let control: NSView
     private weak var host: PageHosting?
     private var ended = false
@@ -37,7 +46,7 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         self.rect = rect
         self.page = page
         switch style {
-        case .multiline:
+        case .multiline, .rich:
             let scroll = NSTextView.scrollableTextView()
             scroll.hasVerticalScroller = false
             scroll.drawsBackground = false
@@ -63,17 +72,18 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             field.lineBreakMode = .byClipping
             control = field
         }
-        box = ScaledBox(content: control, base: rect.size, font: font, inset: look.inset)
+        box = ScaledBox(content: control, base: rect.size, font: font)
         super.init()
         (control as? NSTextField)?.delegate = self
         guard let textView else { return }
-        textView.isRichText = false
+        if case .rich = style { textView.isRichText = true } else { textView.isRichText = false }
         textView.allowsUndo = false
         textView.string = text
+        textView.font = font
         textView.alignment = alignment
+        textView.textContainerInset = look.inset
         textView.textColor = look.color
-        textView.drawsBackground = look.background != nil
-        textView.backgroundColor = look.background ?? .clear
+        background = look.background
         textView.textContainer?.lineFragmentPadding = 0
         textView.delegate = self
     }
@@ -82,8 +92,38 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         textView?.string ?? (control as? NSTextField)?.stringValue ?? ""
     }
 
+    var rich: NSAttributedString {
+        get { textView.map { NSAttributedString(attributedString: $0.attributedString()) } ?? NSAttributedString(string: text) }
+        set { textView?.textStorage?.setAttributedString(newValue) }
+    }
+
+    var typing: TextAttributes {
+        get { textView?.typingAttributes ?? [:] }
+        set { textView?.typingAttributes = newValue }
+    }
+
+    var background: NSColor? {
+        get { textView?.drawsBackground == true ? textView?.backgroundColor : nil }
+        set {
+            textView?.drawsBackground = newValue != nil
+            textView?.backgroundColor = newValue ?? .clear
+        }
+    }
+
     private var textView: NSTextView? {
         (control as? NSScrollView)?.documentView as? NSTextView
+    }
+
+    func restyle(paragraphs: Bool, _ change: (TextAttributes) -> TextAttributes) {
+        guard let textView, let storage = textView.textStorage else { return }
+        let selected = textView.selectedRange()
+        let range = paragraphs ? (storage.string as NSString).paragraphRange(for: selected) : selected
+        if range.length > 0, textView.shouldChangeText(in: range, replacementString: nil) {
+            storage.restyle(range, change)
+            textView.didChangeText()
+        }
+        textView.typingAttributes = change(textView.typingAttributes)
+        onSelect?()
     }
 
     func show(in host: PageHosting) {
@@ -122,6 +162,10 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         _resize()
     }
 
+    func textViewDidChangeSelection(_ notification: Notification) {
+        onSelect?()
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         _end(.commit)
     }
@@ -131,13 +175,20 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
-        guard maxLength > 0, let text else { return true }
-        return (textView.string as NSString).replacingCharacters(in: range, with: text).count <= maxLength
+        guard let text else { return true }
+        let proposed = (textView.string as NSString).replacingCharacters(in: range, with: text)
+        guard maxLength <= 0 || proposed.count <= maxLength else { return false }
+        guard let filter else { return true }
+        guard let result = filter(textView.string, range, text) else { return false }
+        guard result.text != proposed else { return true }
+        textView.string = result.text
+        textView.setSelectedRange(NSRange(location: result.caret, length: 0))
+        return false
     }
 
     private func _resize() {
         guard let resize, let host else { return }
-        rect = resize(text)
+        rect = resize(rich, typing)
         box.base = rect.size
         host.host(box, over: rect, page: page)
     }
@@ -160,17 +211,69 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     }
 }
 
+private final class KeystrokeFormatter: Formatter {
+    private let filter: InlineEditor.Filter
+
+    init(_ filter: @escaping InlineEditor.Filter) {
+        self.filter = filter
+        super.init()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func string(for obj: Any?) -> String? {
+        obj as? String
+    }
+
+    override func getObjectValue(
+        _ obj: AutoreleasingUnsafeMutablePointer<AnyObject?>?,
+        for string: String,
+        errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?
+    ) -> Bool {
+        obj?.pointee = string as NSString
+        return true
+    }
+
+    override func isPartialStringValid(
+        _ partial: AutoreleasingUnsafeMutablePointer<NSString>,
+        proposedSelectedRange proposed: NSRangePointer?,
+        originalString original: String,
+        originalSelectedRange selection: NSRange,
+        errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?
+    ) -> Bool {
+        let old = original as NSString, new = partial.pointee
+        // replaced range is diff of both strings, bounded by selection so repeated chars stay put
+        var start = 0
+        while start < min(selection.location, old.length, new.length), old.character(at: start) == new.character(at: start) {
+            start += 1
+        }
+        var tail = 0
+        let maxTail = max(0, min(old.length - start, new.length - start, old.length - selection.upperBound))
+        while tail < maxTail, old.character(at: old.length - 1 - tail) == new.character(at: new.length - 1 - tail) {
+            tail += 1
+        }
+        let range = NSRange(location: start, length: old.length - start - tail)
+        let change = new.substring(with: NSRange(location: start, length: new.length - start - tail))
+        let filter = filter
+        guard let result = MainActor.assumeIsolated({ filter(original, range, change) }) else { return false }
+        guard result.text != new as String else { return true }
+        partial.pointee = result.text as NSString
+        proposed?.pointee = NSRange(location: result.caret, length: 0)
+        return false
+    }
+}
+
 final class ScaledBox: NSView {
     var base: CGSize
     private let content: NSView
     private let font: NSFont
-    private let inset: CGSize
 
-    init(content: NSView, base: CGSize, font: NSFont, inset: CGSize) {
+    init(content: NSView, base: CGSize, font: NSFont) {
         self.content = content
         self.base = base
         self.font = font
-        self.inset = inset
         super.init(frame: .zero)
         addSubview(content)
     }
@@ -187,16 +290,25 @@ final class ScaledBox: NSView {
         super.setFrameSize(size)
         content.frame = bounds
         let zoom = base.width * base.height > 0 ? sqrt(size.width * size.height / (base.width * base.height)) : 1
-        let scaled = NSFont(descriptor: font.fontDescriptor, size: max(1, font.pointSize * zoom)) ?? font
         switch content {
         case let control as NSControl:
-            control.font = scaled
+            control.font = NSFont(descriptor: font.fontDescriptor, size: max(1, font.pointSize * zoom)) ?? font
         case let scroll as NSScrollView:
-            let view = scroll.documentView as? NSTextView
-            view?.font = scaled
-            view?.textContainerInset = NSSize(width: inset.width * zoom, height: inset.height * zoom)
+            scroll.minMagnification = min(scroll.minMagnification, zoom)
+            scroll.maxMagnification = max(scroll.maxMagnification, zoom)
+            scroll.magnification = zoom
         default:
             break
         }
+    }
+}
+
+extension NSMutableAttributedString {
+    func restyle(_ range: NSRange, _ change: (TextAttributes) -> TextAttributes) {
+        beginEditing()
+        enumerateAttributes(in: range) { attrs, run, _ in
+            setAttributes(change(attrs), range: run)
+        }
+        endEditing()
     }
 }

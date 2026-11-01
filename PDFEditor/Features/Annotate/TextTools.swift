@@ -2,9 +2,9 @@ import AppKit
 import PDFKit
 
 @MainActor
-class InlineTool {
+class InlineTool: ObservableObject {
     let settings: AnnotateSettings
-    private var field: InlineEditor?
+    @Published private(set) var field: InlineEditor?
     private var endedAt: TimeInterval?
 
     init(settings: AnnotateSettings) {
@@ -34,14 +34,15 @@ class InlineTool {
 
     func open(_ hit: PageHit, editor: DocumentEditor) {}
 
-    func edit(_ inline: InlineEditor, editor: DocumentEditor, commit: @escaping (String, CGRect) -> Void) {
+    func edit(_ inline: InlineEditor, editor: DocumentEditor, commit: @escaping (InlineEditor) -> Void) {
         guard let host = editor.host else { return }
         inline.onEnd = { [weak self, unowned inline] _ in
             inline.close()
             self?.field = nil
             self?.endedAt = NSApp.currentEvent?.timestamp
-            commit(inline.text, inline.rect)
+            commit(inline)
         }
+        inline.onSelect = { [weak self] in self?.objectWillChange.send() }
         field = inline
         inline.show(in: host)
     }
@@ -51,6 +52,7 @@ class InlineTool {
 @MainActor
 final class TextBoxTool: InlineTool, AnnotatingTool {
     let kind: ToolKind
+    private weak var editing: PDFAnnotation?
 
     init(_ kind: ToolKind = .text, settings: AnnotateSettings) {
         self.kind = kind
@@ -69,52 +71,89 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         kind == .date ? .crosshair : .iBeam
     }
 
+    var format: ToolParams {
+        guard let field else { return settings[kind] }
+        var params = ToolParams(field.typing, base: settings[kind])
+        params.fill = field.background.map(RGBA.init) ?? .clear
+        return params
+    }
+
+    func format(_ next: ToolParams, editor: DocumentEditor) {
+        let old = format
+        guard let field else {
+            settings[kind] = next
+            return
+        }
+        field.restyle(paragraphs: next.alignment != old.alignment) { next.restyle($0, from: old) }
+        field.background = next.fill.ns
+        // new boxes also update tool defaults, existing ones only change themselves
+        guard let editing else {
+            settings[kind] = next
+            return
+        }
+        settings[kind].custom = next.custom
+        settings[kind].fillCustom = next.fillCustom
+        if next.fill != old.fill {
+            Properties.change(editing, editor: editor) { $0.fill = next.fill.visible ? next.fill : nil }
+        }
+    }
+
     override func open(_ hit: PageHit, editor: DocumentEditor) {
         let page = hit.page
         let params = settings[kind]
         let existing = page.annotations.last { $0.type == "FreeText" && $0.bounds.contains(hit.point) }
-        let text = existing?.contents ?? (kind == .date ? DatePresets.string(Date(), format: DatePresets.format) : "")
-        let font = existing?.textStyle.font ?? params.nsFont
-        let rect = existing?.bounds ?? FreeTextLayout.fit(
+        let typing = params.attributes
+        let text = existing?.richText
+            ?? NSAttributedString(string: kind == .date ? DatePresets.string(Date(), format: DatePresets.format) : "", attributes: typing)
+        let rect = existing.map { $0.bounds.turned($0.rotation) } ?? FreeTextLayout.fit(
             text,
-            font: font,
-            topLeft: CGPoint(x: hit.point.x, y: hit.point.y + font.pointSize / 2 + FreeTextLayout.inset),
+            typing: typing,
+            topLeft: CGPoint(x: hit.point.x, y: hit.point.y + params.fontSize / 2 + FreeTextLayout.inset),
             maxWidth: page.bounds(for: .cropBox).maxX - hit.point.x
         )
         let inline = InlineEditor(
-            style: .multiline,
-            text: text,
-            font: font,
+            style: .rich,
+            text: "",
+            font: params.nsFont,
             rect: rect,
             page: hit.index,
-            look: .freeText(
-                color: existing?.textStyle.color ?? params.color.ns,
-                background: (existing.map { $0.fill ?? .clear } ?? params.fill).ns
-            )
+            look: .freeText(color: params.color.ns, background: (existing.map { $0.fill ?? .clear } ?? params.fill).ns)
         )
+        inline.rich = text
+        inline.typing = text.length > 0 ? text.attributes(at: 0, effectiveRange: nil) : typing
         let maxWidth = page.bounds(for: .cropBox).maxX - rect.minX
-        inline.resize = { FreeTextLayout.fit($0, font: font, topLeft: CGPoint(x: rect.minX, y: rect.maxY), maxWidth: maxWidth) }
-        edit(inline, editor: editor) { [weak self, weak editor] text, rect in
+        inline.resize = { FreeTextLayout.fit($0, typing: $1, topLeft: CGPoint(x: rect.minX, y: rect.maxY), maxWidth: maxWidth) }
+        editing = existing
+        editor.redraw(page: hit.index)
+        edit(inline, editor: editor) { [weak self, weak editor] inline in
             guard let self, let editor else { return }
-            commit(text, rect: rect, on: page, existing: existing, editor: editor)
+            editing = nil
+            commit(inline.rich, rect: inline.rect, on: page, existing: existing, editor: editor)
+            editor.redraw(page: editor.document.index(for: page))
         }
     }
 
+    func hides(_ annotation: PDFAnnotation) -> Bool {
+        annotation === editing
+    }
+
     @discardableResult
-    func commit(_ text: String, rect: CGRect, on page: PDFPage, existing: PDFAnnotation?, editor: DocumentEditor) -> PDFAnnotation? {
+    func commit(
+        _ text: NSAttributedString,
+        rect: CGRect,
+        on page: PDFPage,
+        existing: PDFAnnotation?,
+        editor: DocumentEditor
+    ) -> PDFAnnotation? {
         let index = editor.document.index(for: page)
-        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let empty = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let existing else {
             guard !empty else { return nil }
             let params = settings[kind]
             let annotation = StyledAnnotation(.freeText, bounds: rect, author: settings.author)
-            annotation.contents = text
-            annotation.font = params.nsFont
-            annotation.fontColor = params.color.ns
+            annotation.richText = text
             annotation.stroke = params.color
             annotation.fill = params.fill
-            annotation.alignment = .left
-            annotation.setValue(FreeTextLayout.style(font: params.nsFont, color: params.color), forAnnotationKey: .defaultStyle)
             Annotate.add([annotation], to: page, index: index, name: kind.name, editor: editor)
             return annotation
         }
@@ -128,8 +167,8 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
             return nil
         }
         Properties.change(existing, editor: editor, name: String(localized: "Edit Text")) {
-            $0.contents = text
-            $0.bounds = rect
+            $0.richText = text
+            $0.bounds = rect.turned($0.rotation)
         }
         return existing
     }
@@ -167,9 +206,9 @@ final class NoteTool: InlineTool, AnnotatingTool {
             page: hit.index,
             look: .freeText(color: .black, background: Palette.noteBackground.ns)
         )
-        edit(inline, editor: editor) { [weak self, weak editor] text, _ in
+        edit(inline, editor: editor) { [weak self, weak editor] inline in
             guard let self, let editor else { return }
-            commit(text, at: point, on: page, existing: existing, editor: editor)
+            commit(inline.text, at: point, on: page, existing: existing, editor: editor)
         }
     }
 

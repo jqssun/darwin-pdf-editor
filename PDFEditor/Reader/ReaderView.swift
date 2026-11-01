@@ -30,6 +30,8 @@ struct ReaderView: View {
             model.open(document.data, name: name, document: document.pdf, undoManager: undoManager)
         }
         .focusedSceneObject(model)
+        .focusedSceneObject(model.editor)
+        .modifier(XFABinding(editor: model.editor))
         .alert(
             "Can't Open PDF",
             isPresented: Binding(

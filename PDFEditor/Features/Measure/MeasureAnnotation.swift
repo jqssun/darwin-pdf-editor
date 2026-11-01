@@ -4,7 +4,6 @@ import PDFKit
 private enum Keys {
     static let intent = PDFAnnotationKey(rawValue: "/IT")
     static let measure = PDFAnnotationKey(rawValue: "/Measure")
-    static let vertices = PDFAnnotationKey(rawValue: "/Vertices")
     static let copied = ["/IT", "/Measure", "/LL", "/LLE", "/LLO", "/Cap", "/Vertices"].map(PDFAnnotationKey.init)
 }
 
@@ -176,16 +175,6 @@ final class PolyMeasureAnnotation: MeasureAnnotation {
     static let lineWidth: CGFloat = 3
     static let fillAlpha: CGFloat = 0.2
 
-    var vertices: [CGPoint] {
-        get {
-            let numbers = (value(forAnnotationKey: Keys.vertices) as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.doubleValue }
-            return stride(from: 0, to: numbers.count - 1, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
-        }
-        set {
-            setValue(newValue.flatMap { [NSNumber(value: Double($0.x)), NSNumber(value: Double($0.y))] }, forAnnotationKey: Keys.vertices)
-        }
-    }
-
     var kind: Kind {
         type == "Polygon" ? .area : .perimeter
     }
@@ -196,15 +185,12 @@ final class PolyMeasureAnnotation: MeasureAnnotation {
 
     override var bounds: NSRect {
         didSet {
-            guard !fitting, !vertices.isEmpty, oldValue.width > 0, oldValue.height > 0, oldValue != bounds else { return }
-            let (sx, sy) = (bounds.width / oldValue.width, bounds.height / oldValue.height)
-            vertices = vertices.map { CGPoint(x: bounds.minX + ($0.x - oldValue.minX) * sx, y: bounds.minY + ($0.y - oldValue.minY) * sy) }
-            _remeasure()
+            if oldValue != bounds { _remeasure() }
         }
     }
 
     convenience init(kind: Kind, vertices: [CGPoint]) {
-        self.init(bounds: .zero, forType: PDFAnnotationSubtype(rawValue: kind == .area ? "/Polygon" : "/PolyLine"), withProperties: nil)
+        self.init(bounds: .zero, forType: kind == .area ? .polygon : .polyLine, withProperties: nil)
         color = kind.tint
         if kind == .area {
             interiorColor = kind.tint

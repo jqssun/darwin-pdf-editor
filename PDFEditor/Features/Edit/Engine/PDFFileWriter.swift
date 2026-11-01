@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct PDFFileWriter {
@@ -34,7 +35,19 @@ struct PDFFileWriter {
         }
     }
 
-    func data(root: PDFValue) -> Data {
+    mutating func page(box: CGRect, resources: [String: PDFValue], content: Data) -> Data {
+        let stream = add(.stream([:], content))
+        let pages = add(.null)
+        let page = add(.dict([
+            "Type": .name("Page"), "Parent": pages, "Resources": .dict(resources), "Contents": stream,
+            "MediaBox": .array([box.minX, box.minY, box.maxX, box.maxY].map { .real($0) })
+        ]))
+        set(pages, to: .dict(["Type": .name("Pages"), "Kids": .array([page]), "Count": .int(1)]))
+        let root = add(.dict(["Type": .name("Catalog"), "Pages": pages]))
+        return data(root: root)
+    }
+
+    func data(root: PDFValue, trailer: [String: PDFValue] = [:]) -> Data {
         var out = Data("%PDF-1.7\n%".utf8)
         out.append(contentsOf: [0xE2, 0xE3, 0xCF, 0xD3, 0x0A])
         var offsets: [Int] = []
@@ -51,7 +64,7 @@ struct PDFFileWriter {
         }
         out.append(contentsOf: Array(table.utf8))
         out.append(contentsOf: Array("trailer\n".utf8))
-        PDFValue.dict(["Size": .int(objects.count + 1), "Root": root]).write(to: &out)
+        PDFValue.dict(trailer.merging(["Size": .int(objects.count + 1), "Root": root]) { $1 }).write(to: &out)
         out.append(contentsOf: Array("\nstartxref\n\(start)\n%%EOF\n".utf8))
         return out
     }

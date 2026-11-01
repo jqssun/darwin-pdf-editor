@@ -13,28 +13,56 @@ enum ContentEditing {
         var builder = PageBuilder(content)
         if let block { builder.remove(block.glyphs) }
         if !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let layout = try _form(text, width: width, into: &builder)
-            let baseline = block?.lines.first?.baseline ?? (top ?? 0) - (layout.height - layout.baseline)
-            let matrix = CGAffineTransform(translationX: left, y: baseline - layout.baseline)
+            let vertical = block?.vertical ?? false
+            let layout = try _form(text, width: width, vertical: vertical, into: &builder)
+            let orient = CGAffineTransform(rotationAngle: vertical ? .pi / 2 : 0)
+            let anchor = layout.anchor.applying(orient)
+            let baseline = block?.lines.first?.baseline ?? (top ?? 0) - (layout.height - layout.anchor.y)
+            let skew = block?.skew ?? 0
+            let matrix = orient
+                .concatenating(CGAffineTransform(translationX: left - anchor.x, y: baseline - anchor.y))
+                .concatenating(CGAffineTransform(a: 1, b: 0, c: skew, d: 1, tx: -skew * baseline, ty: 0))
                 .concatenating(CGAffineTransform(rotationAngle: angle))
-            builder.appended = Data("q\n\(_cm(matrix))/\(layout.name) Do\nQ\n".utf8)
+            builder.appended = _draw(layout.name, ctm: matrix)
         }
         return try builder.build()
     }
 
-    static func size(of text: NSAttributedString, width: CGFloat?) -> CGSize {
+    static func text(_ text: NSAttributedString, centeredAt point: CGPoint, width: CGFloat?, angle: CGFloat, in content: PageContent) throws
+        -> Data
+    {
+        let size = size(of: text, width: width)
+        let local = point.applying(CGAffineTransform(rotationAngle: -angle))
+        return try self.text(
+            text,
+            replacing: nil,
+            in: content,
+            left: local.x - size.width / 2,
+            top: local.y + size.height / 2,
+            width: width,
+            angle: angle
+        )
+    }
+
+    static func without(_ glyphs: [ContentGlyph], in content: PageContent) throws -> Data {
+        var builder = PageBuilder(content)
+        builder.remove(glyphs)
+        return try builder.build()
+    }
+
+    static func size(of text: NSAttributedString, width: CGFloat?, vertical: Bool = false) -> CGSize {
         let setter = CTFramesetterCreateWithAttributedString(text)
+        let open = CGFloat.greatestFiniteMagnitude
         let fit = CTFramesetterSuggestFrameSizeWithConstraints(
             setter,
             CFRange(),
-            nil,
-            CGSize(
-                width: width ?? .greatestFiniteMagnitude,
-                height: .greatestFiniteMagnitude
-            ),
+            _progression(vertical),
+            vertical ? CGSize(width: open, height: width ?? open) : CGSize(width: width ?? open, height: open),
             nil
         )
-        return CGSize(width: width ?? ceil(fit.width) + 1, height: ceil(fit.height) + 2)
+        return vertical
+            ? CGSize(width: ceil(fit.width) + 2, height: width ?? ceil(fit.height) + 1)
+            : CGSize(width: width ?? ceil(fit.width) + 1, height: ceil(fit.height) + 2)
     }
 
     static func delete(_ image: ContentImage, in content: PageContent) throws -> Data {
@@ -67,6 +95,47 @@ enum ContentEditing {
         return try builder.build()
     }
 
+    static func crop(_ image: ContentImage, placed ctm: CGAffineTransform, to area: CGRect, in content: PageContent) throws -> Data {
+        var builder = PageBuilder(content)
+        builder.dropped.insert(image.key)
+        let unit = area.applying(ctm.inverted()).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !unit.isEmpty, let part = ImageCodec.cropped(image, in: content, to: unit, into: &builder) else {
+            throw PDFFileReader.Unsupported()
+        }
+        let name = builder.xobject(part.object, prefix: "Im")
+        let kept = CGAffineTransform(a: part.unit.width, b: 0, c: 0, d: part.unit.height, tx: part.unit.minX, ty: part.unit.minY)
+        builder.appended = _draw(name, ctm: kept.concatenating(ctm))
+        return try builder.build()
+    }
+
+    static func clip(_ images: [ContentImage], in content: PageContent) -> Data {
+        var writer = PDFFileWriter()
+        var objects: [String: PDFValue] = [:]
+        var body = Data()
+        for (index, image) in images.enumerated() {
+            objects["Im\(index)"] = writer.copy(image.ref, from: content.reader)
+            body.append(_draw("Im\(index)", ctm: image.ctm))
+        }
+        return writer.page(box: content.cropBox, resources: ["XObject": .dict(objects)], content: body)
+    }
+
+    static func paste(_ clip: PageContent, by offset: CGPoint, in content: PageContent) throws -> Data {
+        var builder = PageBuilder(content)
+        let shift = CGAffineTransform(translationX: offset.x, y: offset.y)
+        for image in clip.images {
+            let name = builder.xobject(builder.copy(image.ref, from: clip.reader), prefix: "Im")
+            builder.appended.append(_draw(name, ctm: image.ctm.concatenating(shift)))
+        }
+        return try builder.build()
+    }
+
+    static func clamped(_ frame: CGRect, in box: CGRect) -> CGRect {
+        var out = frame.width > box.width || frame.height > box.height ? fitted(frame.size, in: box) : frame
+        out.origin.x = min(max(out.minX, box.minX), box.maxX - out.width)
+        out.origin.y = min(max(out.minY, box.minY), box.maxY - out.height)
+        return out
+    }
+
     static func fitted(_ size: CGSize, in rect: CGRect) -> CGRect {
         let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
         let fit = CGSize(width: size.width * scale, height: size.height * scale)
@@ -95,12 +164,34 @@ enum ContentEditing {
         [m.a, m.b, m.c, m.d, m.tx, m.ty].map { PDFValue.format($0) }.joined(separator: " ") + " cm\n"
     }
 
-    private static func _form(_ text: NSAttributedString, width: CGFloat?, into builder: inout PageBuilder) throws
-        -> (name: String, height: CGFloat, baseline: CGFloat)
+    private static func _progression(_ vertical: Bool) -> CFDictionary? {
+        vertical ? [kCTFrameProgressionAttributeName: CTFrameProgression.rightToLeft.rawValue] as CFDictionary : nil
+    }
+
+    private static func _form(_ text: NSAttributedString, width: CGFloat?, vertical: Bool, into builder: inout PageBuilder) throws
+        -> (name: String, height: CGFloat, anchor: CGPoint)
     {
-        let size = size(of: text, width: width)
-        let setter = CTFramesetterCreateWithAttributedString(text)
-        let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: CGRect(origin: .zero, size: size), transform: nil), nil)
+        let string = NSMutableAttributedString(attributedString: text)
+        let whole = NSRange(location: 0, length: string.length)
+        if vertical {
+            string.addAttribute(.verticalGlyphForm, value: true, range: whole)
+            // coretext adds font leading between vertical lines on top of fixed line height
+            string.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
+                guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle, style.minimumLineHeight > 0,
+                      let font = string.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
+                style.minimumLineHeight = max(1, style.minimumLineHeight - font.leading)
+                style.maximumLineHeight = max(1, style.maximumLineHeight - font.leading)
+                string.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+        }
+        let size = size(of: string, width: width, vertical: vertical)
+        let setter = CTFramesetterCreateWithAttributedString(string)
+        let frame = CTFramesetterCreateFrame(
+            setter,
+            CFRange(),
+            CGPath(rect: CGRect(origin: .zero, size: size), transform: nil),
+            _progression(vertical)
+        )
         var origin = CGPoint.zero
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &origin)
         let data = NSMutableData()
@@ -126,6 +217,10 @@ enum ContentEditing {
             "Type": .name("XObject"), "Subtype": .name("Form"), "Filter": .name("FlateDecode"),
             "BBox": .array([.int(0), .int(0), .real(size.width), .real(size.height)]), "Resources": resources
         ], PDFFileReader.deflate(body))
-        return (builder.xobject(form, prefix: "Form"), size.height, origin.y)
+        return (
+            builder.xobject(form, prefix: "Form"),
+            size.height,
+            vertical ? CGPoint(x: origin.x, y: size.height) : CGPoint(x: 0, y: origin.y)
+        )
     }
 }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// focus ring over a non-text widget
+/// focus ring over non text widget
 final class FocusRing: NSView {
     var onKey: ((NSEvent) -> Bool)?
 

@@ -8,16 +8,18 @@ final class PDFFile: PageRendering, @unchecked Sendable {
     let isLocked: Bool
 
     private let data: Data
+    private let password: String
     private var document: CGPDFDocument
     private let queue = DispatchQueue(label: "pdfeditor.pdf")
     private let thumbnailPool = BitmapBufferPool()
     private let detailPool = BitmapBufferPool()
 
-    init?(data: Data) {
+    init?(data: Data, password: String = "") {
         let signpost = OSSignposter.reader.beginInterval("DocumentOpen", id: OSSignposter.reader.makeSignpostID())
         defer { OSSignposter.reader.endInterval("DocumentOpen", signpost) }
-        guard let document = Self._open(data) else { return nil }
+        guard let document = Self._open(data, password: password) else { return nil }
         self.data = data
+        self.password = password
         self.document = document
         pageCount = document.numberOfPages
         let locked = document.isEncrypted && !document.isUnlocked
@@ -52,14 +54,18 @@ final class PDFFile: PageRendering, @unchecked Sendable {
 
     func reopen() {
         queue.async { [self] in
-            if let fresh = Self._open(data) {
+            if let fresh = Self._open(data, password: password) {
                 document = fresh
             }
         }
     }
 
-    private static func _open(_ data: Data) -> CGPDFDocument? {
-        CGDataProvider(data: data as CFData).flatMap(CGPDFDocument.init)
+    private static func _open(_ data: Data, password: String) -> CGPDFDocument? {
+        let document = CGDataProvider(data: data as CFData).flatMap(CGPDFDocument.init)
+        if let document, document.isEncrypted, !document.isUnlocked {
+            _ = document.unlockWithPassword(password)
+        }
+        return document
     }
 
     private static func rasterize(page: CGPDFPage, request: RenderRequest, pool: BitmapBufferPool) -> CGImage? {

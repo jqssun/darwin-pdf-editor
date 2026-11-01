@@ -5,23 +5,23 @@ struct AnnotationStyle: Equatable {
     var bounds: CGRect
     var color: RGBA?
     var fill: RGBA?
-    var fontColor: RGBA?
-    var font: NSFont?
+    var text: NSAttributedString?
     var contents: String?
     var width: CGFloat?
     var dash: [CGFloat]
     var opacity: CGFloat
     var start: PDFLineStyle
     var end: PDFLineStyle
+    var cloud: Double?
+    var margin: CGFloat
+    var hatch: Hatch?
 
     init(_ annotation: PDFAnnotation) {
         bounds = annotation.bounds
         color = annotation.stroke
         fill = annotation.fill
         if annotation.type == "FreeText" {
-            let style = annotation.textStyle
-            font = style.font
-            fontColor = RGBA(style.color)
+            text = annotation.richText
         }
         contents = annotation.contents
         width = annotation.border?.lineWidth
@@ -29,6 +29,9 @@ struct AnnotationStyle: Equatable {
         opacity = annotation.opacity
         start = annotation.startLineStyle
         end = annotation.endLineStyle
+        cloud = annotation.cloud
+        margin = annotation.margin
+        hatch = annotation.hatch
     }
 
     func restore(_ annotation: PDFAnnotation) {
@@ -36,16 +39,15 @@ struct AnnotationStyle: Equatable {
         if now.bounds != bounds { annotation.bounds = bounds }
         if now.color != color { annotation.stroke = color }
         if now.fill != fill { annotation.fill = fill }
-        if now.fontColor != fontColor || now.font != font, let font, let fontColor {
-            annotation.font = font
-            annotation.fontColor = fontColor.ns
-            annotation.setValue(FreeTextLayout.style(font: font, color: fontColor), forAnnotationKey: .defaultStyle)
-        }
+        if now.text != text, let text { annotation.richText = text }
         if now.contents != contents { annotation.contents = contents }
         if now.width != width || now.dash != dash, let width { annotation.border = PDFBorder(width: width, dash: dash) }
         if now.opacity != opacity { annotation.opacity = opacity }
         if now.start != start { annotation.startLineStyle = start }
         if now.end != end { annotation.endLineStyle = end }
+        if now.cloud != cloud { annotation.cloud = cloud }
+        if now.margin != margin { annotation.margin = margin }
+        if now.hatch != hatch { annotation.hatch = hatch }
     }
 }
 
@@ -60,6 +62,8 @@ extension ToolKind {
         case "FreeText": self = .text
         case "Square": self = .rect
         case "Circle": self = .ellipse
+        case "Polygon" where !MeasureAnnotation.isMeasurement(annotation): self = .polygon
+        case "PolyLine" where !MeasureAnnotation.isMeasurement(annotation): self = .polyline
         case "Line": self = annotation.startLineStyle == .none && annotation.endLineStyle == .none ? .line : .arrow
         case "Text": self = .note
         default: return nil
@@ -70,33 +74,35 @@ extension ToolKind {
 extension ToolParams {
     init(_ annotation: PDFAnnotation, kind: ToolKind, base: ToolParams) {
         self = base
-        let text = annotation.textStyle
-        color = kind == .text ? RGBA(text.color) : annotation.stroke ?? .clear
+        if kind == .text {
+            let text = annotation.richText
+            self = ToolParams(text.length > 0 ? text.attributes(at: 0, effectiveRange: nil) : annotation.textAttributes, base: base)
+        } else {
+            color = annotation.stroke ?? .clear
+        }
         fill = annotation.fill ?? .clear
         width = annotation.border.map { Double($0.lineWidth) } ?? base.width
         opacity = annotation.opacity
-        border = BorderStyle(dash: annotation.dash)
-        if kind == .text {
-            font = text.font.fontName
-            fontSize = text.font.pointSize
-        }
+        border = annotation.cloud == nil ? BorderStyle(dash: annotation.dash) : .cloud
+        hatch = annotation.hatch
     }
 
     func apply(to annotation: PDFAnnotation, kind: ToolKind) {
         var style = AnnotationStyle(annotation)
-        if kind == .text {
-            style.fontColor = color
+        if kind == .text, let current = style.text {
+            let old = ToolParams(annotation, kind: kind, base: self)
+            let text = NSMutableAttributedString(attributedString: current)
+            text.restyle(NSRange(location: 0, length: text.length)) { restyle($0, from: old) }
+            style.text = text
             style.color = color
-            style.font = nsFont
             style.fill = fill.visible ? fill : nil
-            if let contents = annotation.contents {
-                style.bounds = FreeTextLayout.fit(
-                    contents,
-                    font: nsFont,
-                    topLeft: CGPoint(x: style.bounds.minX, y: style.bounds.maxY),
-                    maxWidth: (annotation.page?.bounds(for: .cropBox).maxX ?? style.bounds.maxX) - style.bounds.minX
-                )
-            }
+            let upright = style.bounds.turned(annotation.rotation)
+            style.bounds = FreeTextLayout.fit(
+                text,
+                typing: restyle(annotation.textAttributes, from: old),
+                topLeft: CGPoint(x: upright.minX, y: upright.maxY),
+                maxWidth: (annotation.page?.bounds(for: .cropBox).maxX ?? upright.maxX) - upright.minX
+            ).turned(annotation.rotation)
         } else {
             style.color = color
         }
@@ -109,6 +115,19 @@ extension ToolParams {
         if kind.hasBorder {
             style.dash = border.dash
             style.width = width
+        }
+        if kind.hasCloud {
+            style.cloud = cloud.map { style.cloud ?? $0 }
+        }
+        if kind.hasHatch {
+            style.hatch = hatch
+        }
+        if kind.isVertex {
+            style.bounds = Cloud.frame(annotation.vertices, width: width, intensity: style.cloud)
+        } else if kind.hasCloud {
+            let inner = style.bounds.insetBy(dx: style.margin, dy: style.margin)
+            style.margin = Cloud.margin(width: width, intensity: style.cloud, ellipse: kind == .ellipse)
+            style.bounds = inner.insetBy(dx: -style.margin, dy: -style.margin)
         }
         if kind.hasOpacity {
             style.opacity = opacity

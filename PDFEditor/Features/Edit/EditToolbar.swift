@@ -91,12 +91,15 @@ private struct ImageControls: View {
     let tool: ContentImageTool
 
     var body: some View {
-        if tool.selected == nil {
+        if let crop = tool.crop {
+            CropControls(crop: crop, editor: session.editor)
+        } else if tool.selected == nil {
             Text("Select an area on a page for a new image to be inserted.")
                 .foregroundStyle(.secondary)
         } else {
             Button { tool.rotate(left: true) } label: { Label("Rotate Left", systemImage: "rotate.left") }
             Button { tool.rotate(left: false) } label: { Label("Rotate Right", systemImage: "rotate.right") }
+            Button { tool.startCrop() } label: { Label("Crop", systemImage: "crop") }
             Button { tool.replace() } label: { Label("Replace", systemImage: "photo.badge.arrow.down") }
             Button(role: .destructive) { tool.delete() } label: { Label("Delete", systemImage: "trash") }
         }

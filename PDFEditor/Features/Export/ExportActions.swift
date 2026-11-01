@@ -44,7 +44,7 @@ struct ExportActions {
     }
 
     func reduceFileSize() {
-        guard let data = document?.fileData else { return }
+        guard let document, DigitalSigning.confirmBreaking(document), let data = document.fileData else { return }
         var sheet: NSWindow?
         let view = ReduceSizeView(model: ReduceModel(source: data)) { reduced in
             sheet.map(Sheet.close)
@@ -60,7 +60,7 @@ struct ExportActions {
     }
 
     func setPassword() {
-        guard let document else { return }
+        guard let document, DigitalSigning.confirmBreaking(document) else { return }
         let alert = NSAlert()
         alert.messageText = String(localized: "Set Password")
         alert.informativeText = String(localized: "Please type the password below.")
@@ -138,15 +138,8 @@ struct ExportActions {
     }
 
     private func _unlock(_ document: PDFDocument, name: String) async -> Bool {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "“\(name)” is password protected.")
-        alert.informativeText = String(localized: "Enter password to unlock it.")
-        let field = NSSecureTextField(frame: CGRect(x: 0, y: 0, width: 220, height: 22))
-        alert.accessoryView = field
-        alert.addButton(withTitle: String(localized: "OK"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        alert.window.initialFirstResponder = field
-        return await _run(alert) == .alertFirstButtonReturn && document.unlock(withPassword: field.stringValue)
+        guard let password = await PasswordPrompt.ask(name, in: window) else { return false }
+        return document.unlock(withPassword: password)
     }
 
     private func _destination(_ panel: NSSavePanel, name: String) async -> URL? {

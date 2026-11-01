@@ -24,10 +24,10 @@ enum Redactor {
             if text, last.map({ _order(image.key) < $0 }) ?? true { continue }
             guard let burned = _burn(image, areas: areas, style: style, content: content, builder: &builder) else { continue }
             builder.images[image.key] = burned
-            boxes += areas.map { $0.intersection(image.frame) }.filter { !$0.isNull && !$0.isEmpty }.map(_corners)
+            boxes += areas.map { $0.intersection(image.frame) }.filter { !$0.isNull && !$0.isEmpty }.map(\.corners)
         }
         guard !builder.isEmpty else { return nil }
-        if vector { boxes += areas.map(_corners) }
+        if vector { boxes += areas.map(\.corners) }
         if style == .blackout { builder.appended = blackout(boxes) }
         return try builder.build()
     }
@@ -48,14 +48,14 @@ enum Redactor {
             guard let first = run.first else { return }
             let turn = CGAffineTransform(rotationAngle: -first.angle)
             let box = run.flatMap(\.quad).map { $0.applying(turn) }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-            out.append(_corners(box).map { $0.applying(turn.inverted()) })
+            out.append(box.corners.map { $0.applying(turn.inverted()) })
             run = []
         }
         for glyph in glyphs {
-            if let last = run.last {
-                let end = CGPoint(x: last.origin.x + cos(last.angle) * last.advance, y: last.origin.y + sin(last.angle) * last.advance)
-                if abs(last.angle - glyph.angle) > 0.01 || hypot(end.x - glyph.origin.x, end.y - glyph.origin.y) > last
-                    .size * 0.6 { flush() }
+            if let last = run.last,
+               abs(last.flow - glyph.flow) > 0.01 || hypot(last.end.x - glyph.origin.x, last.end.y - glyph.origin.y) > last.size * 0.6
+            {
+                flush()
             }
             run.append(glyph)
         }
@@ -70,15 +70,6 @@ enum Redactor {
 
     private static func _order(_ key: OpKey) -> Int {
         key.usage.first ?? key.op
-    }
-
-    private static func _corners(_ rect: CGRect) -> [CGPoint] {
-        [
-            CGPoint(x: rect.minX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.maxY),
-            CGPoint(x: rect.minX, y: rect.maxY)
-        ]
     }
 
     private static func _remove(_ paint: ContentPaint, areas: [CGRect], content: PageContent, builder: inout PageBuilder) {
@@ -97,9 +88,9 @@ enum Redactor {
             builder.dropped.formUnion(paint.ops)
         default:
             let back = paint.ctm.inverted()
-            var clip = _path(_corners(content.mediaBox.insetBy(dx: -1, dy: -1)).map { $0.applying(back) })
+            var clip = _path(content.mediaBox.insetBy(dx: -1, dy: -1).corners.map { $0.applying(back) })
             for area in areas {
-                clip += _path(_corners(area).map { $0.applying(back) })
+                clip += _path(area.corners.map { $0.applying(back) })
             }
             builder.replaced[first] = Data("q \(clip)W* n\n".utf8) + content.bytes(first)
             builder.replaced[last] = (builder.replaced[last] ?? content.bytes(last)) + Data("\nQ".utf8)
@@ -122,7 +113,7 @@ enum Redactor {
         let toPixels = image.ctm.inverted().concatenating(CGAffineTransform(scaleX: CGFloat(canvas.width), y: CGFloat(canvas.height)))
         canvas.setFillColor(CGColor(gray: image.isMask || style == .erase ? 1 : 0, alpha: 1))
         for area in areas where _overlaps(area, image.frame) {
-            let points = _corners(area).map { $0.applying(toPixels) }
+            let points = area.corners.map { $0.applying(toPixels) }
             canvas.beginPath()
             canvas.addLines(between: points)
             canvas.closePath()
