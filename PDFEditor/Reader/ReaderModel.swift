@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import CoreGraphics
 import os
-import UniformTypeIdentifiers
+import PDFKit
 
 @MainActor
 final class ReaderModel: ObservableObject {
@@ -18,10 +18,13 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var isIndexing = false
     @Published var lastError: String?
     @Published private(set) var scrollToken = 0
+    @Published private(set) var editor: DocumentEditor?
     var viewportSize: CGSize = .zero
     private var pendingReveal: Int?
 
     private(set) var file: PDFFile?
+    private var editorChanges: Set<AnyCancellable> = []
+    private var source: Data?
     private(set) var documentGeneration = 0
     private(set) var cache = RenderStore()
     private var pageSizes: [CGSize] = []
@@ -30,30 +33,29 @@ final class ReaderModel: ObservableObject {
     private var openTask: Task<Void, Never>?
     private var indexTask: Task<Void, Never>?
     private var extractionCancellation: ExtractionCancellation?
-    private let scope = SecurityScope()
     private let search = SearchIndex()
     private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-    private let documentLoader: @Sendable (URL) async -> PDFFile?
-    private let textLoader: @Sendable (URL, @escaping @Sendable () -> Bool) async -> [String]
+    private let documentLoader: @Sendable (Data) async -> PDFFile?
+    private let textLoader: @Sendable (Data, @escaping @Sendable () -> Bool) async -> [String]
 
     convenience init() {
         self.init(
-            documentLoader: { url in
+            documentLoader: { data in
                 await Task.detached(priority: .userInitiated) {
-                    PDFFile(url: url)
+                    PDFFile(data: data)
                 }.value
             },
-            textLoader: { url, isCancelled in
+            textLoader: { data, isCancelled in
                 await Task.detached(priority: .utility) {
-                    PDFText.pages(at: url, isCancelled: isCancelled)
+                    PDFText.pages(of: data, isCancelled: isCancelled)
                 }.value
             }
         )
     }
 
     init(
-        documentLoader: @escaping @Sendable (URL) async -> PDFFile?,
-        textLoader: @escaping @Sendable (URL, @escaping @Sendable () -> Bool) async -> [String]
+        documentLoader: @escaping @Sendable (Data) async -> PDFFile?,
+        textLoader: @escaping @Sendable (Data, @escaping @Sendable () -> Bool) async -> [String]
     ) {
         self.documentLoader = documentLoader
         self.textLoader = textLoader
@@ -79,22 +81,27 @@ final class ReaderModel: ObservableObject {
         return "\(fileName) · \(page) · \(percent)\(indexing)"
     }
 
-    func openPanel() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        open(url: url)
-    }
-
     @discardableResult
-    func open(url: URL) -> Task<Void, Never> {
-        let scoped = url.startAccessingSecurityScopedResource()
+    func open(_ data: Data, name: String, document: PDFDocument? = nil, undoManager: UndoManager? = nil) -> Task<Void, Never> {
         let loader = documentLoader
         openTask?.cancel()
         let task = Task { @MainActor in
-            await self.finishOpen(url: url, scoped: scoped, loader: loader)
+            let opened = await loader(data)
+            guard !Task.isCancelled else { return }
+            guard let opened, let pdf = document ?? PDFDocument(data: data) else {
+                self.lastError = String(localized: "This file could not be opened as a PDF.")
+                return
+            }
+            guard !opened.isLocked else {
+                self.lastError = String(localized: "This PDF is password protected.")
+                return
+            }
+            await self.adopt(
+                opened,
+                source: data,
+                name: name,
+                editor: DocumentEditor(document: pdf, undoManager: undoManager ?? UndoManager())
+            )
         }
         openTask = task
         return task
@@ -132,6 +139,12 @@ final class ReaderModel: ObservableObject {
             .compactMap(\.self)
             .filter { abs($0 - zoom) * widest <= 45 }
             .min { abs($0 - zoom) < abs($1 - zoom) }
+    }
+
+    func fitPage() {
+        if let fit = fitPageZoom {
+            setZoom(fit)
+        }
     }
 
     func fitWidth() {
@@ -176,44 +189,8 @@ final class ReaderModel: ObservableObject {
         beginIndexing(generation: generation)
     }
 
-    private func finishOpen(
-        url: URL,
-        scoped: Bool,
-        loader: @Sendable (URL) async -> PDFFile?
-    ) async {
-        if Task.isCancelled {
-            stopScope(url, scoped)
-            return
-        }
-        let opened = await loader(url)
-        if Task.isCancelled {
-            stopScope(url, scoped)
-            return
-        }
-        guard let opened else {
-            stopScope(url, scoped)
-            lastError = "This file could not be opened as a PDF."
-            return
-        }
-        if Task.isCancelled {
-            stopScope(url, scoped)
-            return
-        }
-        if opened.isLocked {
-            stopScope(url, scoped)
-            lastError = "This PDF is password protected."
-            return
-        }
-        if Task.isCancelled {
-            stopScope(url, scoped)
-            return
-        }
-        scope.exchange(to: scoped ? url : nil)
-        await adopt(opened)
-    }
-
     private func beginIndexing(generation: Int) {
-        guard let url = file?.url else { return }
+        guard let source else { return }
         isIndexing = true
         extractionCancellation?.cancel()
         let cancellation = ExtractionCancellation()
@@ -222,7 +199,7 @@ final class ReaderModel: ObservableObject {
         indexTask = Task {
             let signpost = OSSignposter.reader.beginInterval("TextIndexing", id: OSSignposter.reader.makeSignpostID())
             defer { OSSignposter.reader.endInterval("TextIndexing", signpost) }
-            let pages = await loader(url) { cancellation.isCancelled }
+            let pages = await loader(source) { cancellation.isCancelled }
             guard !cancellation.isCancelled, !Task.isCancelled, self.documentGeneration == generation else { return }
             let installed = await self.search.replace(with: pages, documentGeneration: generation)
             guard installed,
@@ -250,7 +227,7 @@ final class ReaderModel: ObservableObject {
         }
     }
 
-    private func adopt(_ opened: PDFFile) async {
+    private func adopt(_ opened: PDFFile, source: Data, name: String, editor: DocumentEditor) async {
         indexTask?.cancel()
         extractionCancellation?.cancel()
         indexTask = nil
@@ -258,7 +235,16 @@ final class ReaderModel: ObservableObject {
         documentGeneration += 1
         let generation = documentGeneration
         file = opened
-        fileName = opened.url.deletingPathExtension().lastPathComponent
+        self.source = source
+        self.editor = editor
+        editorChanges = []
+        editor.navigation
+            .sink { [weak self] page in self?.reveal(page: page) }
+            .store(in: &editorChanges)
+        editor.contentChanged
+            .sink { [weak self] in self?.reloadContent() }
+            .store(in: &editorChanges)
+        fileName = name
         pageCount = opened.pageCount
         currentPage = 0
         pendingReveal = 0
@@ -287,16 +273,35 @@ final class ReaderModel: ObservableObject {
         }
     }
 
+    private func reloadContent() {
+        guard let data = editor?.document.dataRepresentation(), let reloaded = PDFFile(data: data) else { return }
+        indexTask?.cancel()
+        extractionCancellation?.cancel()
+        indexTask = nil
+        extractionCancellation = nil
+        documentGeneration += 1
+        let generation = documentGeneration
+        file = reloaded
+        source = data
+        pageCount = reloaded.pageCount
+        hits = []
+        indexReady = false
+        isIndexing = false
+        let fresh = RenderStore()
+        cache = fresh
+        scheduler?.cancelAll()
+        scheduler = ViewportScheduler(renderer: reloaded, cache: fresh)
+        pageSizes = reloaded.pageSizes
+        relayout()
+        Task {
+            await search.prepare(forDocumentGeneration: generation)
+        }
+    }
+
     private func relayout() {
         let layout = PageLayout.layout(pageSizes: pageSizes, zoom: zoom)
         frames = layout.frames
         contentSize = layout.content
-    }
-
-    private func stopScope(_ url: URL, _ scoped: Bool) {
-        if scoped {
-            url.stopAccessingSecurityScopedResource()
-        }
     }
 }
 
@@ -314,28 +319,5 @@ private final class ExtractionCancellation: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return cancelled
-    }
-}
-
-private final class SecurityScope: @unchecked Sendable {
-    private let lock = NSLock()
-    private var url: URL?
-
-    func exchange(to next: URL?) {
-        lock.lock()
-        let previous = url
-        url = next
-        lock.unlock()
-        if let previous {
-            previous.stopAccessingSecurityScopedResource()
-        }
-    }
-
-    deinit {
-        lock.lock()
-        let current = url
-        url = nil
-        lock.unlock()
-        current?.stopAccessingSecurityScopedResource()
     }
 }

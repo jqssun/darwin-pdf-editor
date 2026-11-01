@@ -7,17 +7,18 @@ import XCTest
 final class ReaderModelTests: XCTestCase {
     func testRapidOpensAdoptOnlyTheLatestDocument() async throws {
         let urlA = try makePDF(name: "doc-a", pages: ["alpha", "alpha-two"])
+        let dataA = try Data(contentsOf: urlA)
         let urlB = try makePDF(name: "doc-b", pages: ["beta"])
         defer {
             try? FileManager.default.removeItem(at: urlA.deletingLastPathComponent())
             try? FileManager.default.removeItem(at: urlB.deletingLastPathComponent())
         }
-        let fileA = try XCTUnwrap(PDFFile(url: urlA))
-        let fileB = try XCTUnwrap(PDFFile(url: urlB))
+        let fileA = try XCTUnwrap(PDFFile(data: Data(contentsOf: urlA)))
+        let fileB = try XCTUnwrap(PDFFile(data: Data(contentsOf: urlB)))
         let gate = AsyncGate()
         let model = ReaderModel(
-            documentLoader: { url in
-                if url == urlA {
+            documentLoader: { data in
+                if data == dataA {
                     await gate.wait()
                     return fileA
                 }
@@ -26,8 +27,8 @@ final class ReaderModelTests: XCTestCase {
             textLoader: { _, _ in [] }
         )
 
-        let openingA = model.open(url: urlA)
-        let openingB = model.open(url: urlB)
+        let openingA = try model.open(Data(contentsOf: urlA), name: urlA.deletingPathExtension().lastPathComponent)
+        let openingB = try model.open(Data(contentsOf: urlB), name: urlB.deletingPathExtension().lastPathComponent)
         await openingB.value
 
         XCTAssertTrue(model.file === fileB)
@@ -49,20 +50,20 @@ final class ReaderModelTests: XCTestCase {
     func testAdoptionDoesNotExtractTextOrReportIndexing() async throws {
         let url = try makePDF(name: "quiet", pages: ["hello world"])
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let file = try XCTUnwrap(PDFFile(url: url))
+        let file = try XCTUnwrap(PDFFile(data: Data(contentsOf: url)))
         let log = CallLog()
         let gate = AsyncGate()
         defer { gate.resume() }
         let model = ReaderModel(
             documentLoader: { _ in file },
-            textLoader: { url, _ in
-                log.add(url)
+            textLoader: { data, _ in
+                log.add(data)
                 await gate.wait()
                 return ["hello world"]
             }
         )
 
-        await model.open(url: url).value
+        try await model.open(Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent).value
         let sawExtraction = await becameTrue(within: 0.4) { log.count > 0 }
 
         XCTAssertFalse(sawExtraction)
@@ -76,17 +77,17 @@ final class ReaderModelTests: XCTestCase {
     func testEmptyQueryDoesNotExtractText() async throws {
         let url = try makePDF(name: "blank-query", pages: ["hello world"])
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let file = try XCTUnwrap(PDFFile(url: url))
+        let file = try XCTUnwrap(PDFFile(data: Data(contentsOf: url)))
         let log = CallLog()
         let model = ReaderModel(
             documentLoader: { _ in file },
-            textLoader: { url, _ in
-                log.add(url)
+            textLoader: { data, _ in
+                log.add(data)
                 return ["hello world"]
             }
         )
 
-        await model.open(url: url).value
+        try await model.open(Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent).value
         model.query = "   \n"
         model.runSearch()
         let sawExtraction = await becameTrue(within: 0.4) { log.count > 0 }
@@ -101,19 +102,19 @@ final class ReaderModelTests: XCTestCase {
     func testFirstNonEmptySearchIndexesAndLaterSearchesReuseIt() async throws {
         let url = try makePDF(name: "searchable", pages: ["hello world"])
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let file = try XCTUnwrap(PDFFile(url: url))
+        let file = try XCTUnwrap(PDFFile(data: Data(contentsOf: url)))
         let log = CallLog()
         let gate = AsyncGate()
         defer { gate.resume() }
         let model = ReaderModel(
             documentLoader: { _ in file },
-            textLoader: { url, _ in
-                log.add(url)
+            textLoader: { data, _ in
+                log.add(data)
                 await gate.wait()
                 return ["hello world"]
             }
         )
-        await model.open(url: url).value
+        try await model.open(Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent).value
         XCTAssertEqual(log.count, 0)
 
         model.query = "hello"
@@ -142,36 +143,38 @@ final class ReaderModelTests: XCTestCase {
 
     func testStaleTextLoaderCannotMutateTheReplacementDocument() async throws {
         let urlA = try makePDF(name: "alpha-doc", pages: ["alpha-only-marker"])
+        let dataA = try Data(contentsOf: urlA)
         let urlB = try makePDF(name: "beta-doc", pages: ["beta-only-marker"])
+        let dataB = try Data(contentsOf: urlB)
         defer {
             try? FileManager.default.removeItem(at: urlA.deletingLastPathComponent())
             try? FileManager.default.removeItem(at: urlB.deletingLastPathComponent())
         }
-        let fileA = try XCTUnwrap(PDFFile(url: urlA))
-        let fileB = try XCTUnwrap(PDFFile(url: urlB))
+        let fileA = try XCTUnwrap(PDFFile(data: Data(contentsOf: urlA)))
+        let fileB = try XCTUnwrap(PDFFile(data: Data(contentsOf: urlB)))
         let log = CallLog()
         let gate = AsyncGate()
         defer { gate.resume() }
         let model = ReaderModel(
-            documentLoader: { url in url == urlA ? fileA : fileB },
-            textLoader: { url, _ in
-                log.add(url)
-                if url == urlA {
+            documentLoader: { data in data == dataA ? fileA : fileB },
+            textLoader: { data, _ in
+                log.add(data)
+                if data == dataA {
                     await gate.wait()
                 }
-                return url == urlA ? ["alpha-only-marker"] : ["beta-only-marker"]
+                return data == dataA ? ["alpha-only-marker"] : ["beta-only-marker"]
             }
         )
 
-        await model.open(url: urlA).value
+        try await model.open(Data(contentsOf: urlA), name: urlA.deletingPathExtension().lastPathComponent).value
         model.query = "alpha-only-marker"
         model.runSearch()
-        let startedA = await becameTrue(within: 1) { log.count(of: urlA) == 1 }
+        let startedA = await becameTrue(within: 1) { log.count(of: dataA) == 1 }
         XCTAssertTrue(startedA)
 
-        await model.open(url: urlB).value
+        try await model.open(Data(contentsOf: urlB), name: urlB.deletingPathExtension().lastPathComponent).value
         XCTAssertTrue(model.file === fileB)
-        XCTAssertEqual(log.count(of: urlB), 0)
+        XCTAssertEqual(log.count(of: dataB), 0)
         XCTAssertFalse(model.isIndexing)
         XCTAssertFalse(model.indexReady)
 
@@ -187,13 +190,13 @@ final class ReaderModelTests: XCTestCase {
         model.runSearch()
         await waitUntil { model.indexReady && !model.isIndexing }
         XCTAssertTrue(model.hits.isEmpty)
-        XCTAssertEqual(log.count(of: urlB), 1)
-        XCTAssertEqual(log.count(of: urlA), 1)
+        XCTAssertEqual(log.count(of: dataB), 1)
+        XCTAssertEqual(log.count(of: dataA), 1)
 
         model.query = "beta-only-marker"
         model.runSearch()
         await waitUntil { model.hits.map(\.page) == [0] }
-        XCTAssertEqual(log.count(of: urlB), 1)
+        XCTAssertEqual(log.count(of: dataB), 1)
     }
 
     func testProductionOpenDoesNotParseTextUntilSearch() async throws {
@@ -201,7 +204,7 @@ final class ReaderModelTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let model = ReaderModel()
 
-        await model.open(url: url).value
+        try await model.open(Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent).value
 
         XCTAssertEqual(model.pageCount, 1)
         XCTAssertFalse(model.isIndexing)
@@ -219,23 +222,23 @@ final class ReaderModelTests: XCTestCase {
 
     func testFailedOpenDoesNotReplaceTheCurrentDocument() async throws {
         let urlA = try makePDF(name: "kept", pages: ["keep me"])
-        let urlB = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString).pdf")
+        let dataA = try Data(contentsOf: urlA)
         defer { try? FileManager.default.removeItem(at: urlA.deletingLastPathComponent()) }
-        let fileA = try XCTUnwrap(PDFFile(url: urlA))
+        let fileA = try XCTUnwrap(PDFFile(data: Data(contentsOf: urlA)))
         let log = CallLog()
         let model = ReaderModel(
-            documentLoader: { url in
-                url == urlA ? fileA : nil
+            documentLoader: { data in
+                data == dataA ? fileA : nil
             },
-            textLoader: { url, _ in
-                log.add(url)
+            textLoader: { data, _ in
+                log.add(data)
                 return ["keep me"]
             }
         )
 
-        await model.open(url: urlA).value
+        try await model.open(Data(contentsOf: urlA), name: urlA.deletingPathExtension().lastPathComponent).value
         let generation = model.documentGeneration
-        await model.open(url: urlB).value
+        await model.open(Data("not a pdf".utf8), name: "missing").value
 
         XCTAssertTrue(model.file === fileA)
         XCTAssertEqual(model.documentGeneration, generation)
@@ -281,7 +284,7 @@ final class ReaderModelTests: XCTestCase {
                     string: text,
                     attributes: [
                         .font: font,
-                        .foregroundColor: NSColor.black,
+                        .foregroundColor: NSColor.black
                     ]
                 ))
                 context.textPosition = CGPoint(x: 36, y: 120)
@@ -326,23 +329,23 @@ private final class AsyncGate: @unchecked Sendable {
 
 private final class CallLog: @unchecked Sendable {
     private let lock = NSLock()
-    private var urls: [URL] = []
+    private var items: [Data] = []
 
-    func add(_ url: URL) {
+    func add(_ data: Data) {
         lock.lock()
-        urls.append(url)
+        items.append(data)
         lock.unlock()
     }
 
     var count: Int {
         lock.lock()
         defer { lock.unlock() }
-        return urls.count
+        return items.count
     }
 
-    func count(of url: URL) -> Int {
+    func count(of data: Data) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        return urls.filter { $0 == url }.count
+        return items.count(where: { $0 == data })
     }
 }

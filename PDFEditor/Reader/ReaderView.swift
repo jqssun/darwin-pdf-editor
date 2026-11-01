@@ -1,16 +1,24 @@
 import SwiftUI
 
 struct ReaderView: View {
-    @ObservedObject var model: ReaderModel
+    @ObservedObject var document: PDFFileDocument
+    let name: String
+    @StateObject private var model = ReaderModel()
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         NavigationSplitView {
-            sidebar
+            SidebarView(model: model)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240)
         } detail: {
             VStack(spacing: 0) {
+                if let editor = model.editor {
+                    ModeToolbar(editor: editor)
+                        .environmentObject(model)
+                }
                 if model.file == nil {
-                    empty
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     DocumentScrollRepresentable(model: model)
                 }
@@ -18,6 +26,10 @@ struct ReaderView: View {
             }
         }
         .toolbar { toolbar }
+        .task {
+            model.open(document.data, name: name, document: document.pdf, undoManager: undoManager)
+        }
+        .focusedSceneObject(model)
         .alert(
             "Can't Open PDF",
             isPresented: Binding(
@@ -36,57 +48,6 @@ struct ReaderView: View {
         }
     }
 
-    private var sidebar: some View {
-        List {
-            if model.file != nil {
-                Section(model.fileName) {
-                    LabeledContent("Pages", value: "\(model.pageCount)")
-                }
-            }
-            if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Section("Results") {
-                    if model.hits.isEmpty {
-                        if model.isIndexing {
-                            Text("Indexing…")
-                                .foregroundStyle(.secondary)
-                        } else if model.indexReady {
-                            Text("No matches")
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        ForEach(model.hits) { hit in
-                            Button {
-                                model.reveal(page: hit.page)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Page \(hit.page + 1)")
-                                    Text(hit.snippet)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private var empty: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "doc.richtext")
-                .font(.system(size: 42, weight: .light))
-                .foregroundStyle(.secondary)
-            Text("Open a PDF")
-                .font(.title2)
-            Button("Open…") { model.openPanel() }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
     private var status: some View {
         Text(model.statusLine)
             .font(.caption)
@@ -98,14 +59,7 @@ struct ReaderView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem {
-            Button {
-                model.openPanel()
-            } label: {
-                Label("Open", systemImage: "folder")
-            }
-        }
-        ToolbarItemGroup {
+        ToolbarItemGroup(placement: .navigation) {
             Button {
                 model.zoomOut()
             } label: {
@@ -121,9 +75,13 @@ struct ReaderView: View {
                 Image(systemName: "plus.magnifyingglass")
             }
             .help("Zoom In")
-            Button("Fit Width") { model.fitWidth() }
         }
-        ToolbarItem {
+        ToolbarItem(placement: .principal) {
+            if let editor = model.editor {
+                ModePicker(editor: editor)
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
             TextField("Find", text: $model.query)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 200)

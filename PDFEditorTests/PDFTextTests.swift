@@ -8,7 +8,7 @@ final class PDFTextTests: XCTestCase {
         let url = try makePDF(pages: ["", "", ""])
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let pages = PDFText.pages(at: url) { false }
+        let pages = try PDFText.pages(of: Data(contentsOf: url)) { false }
 
         XCTAssertEqual(normalized(pages), ["", "", ""])
     }
@@ -17,7 +17,7 @@ final class PDFTextTests: XCTestCase {
         let url = try makePDF(pages: ["alpha", "beta", "gamma", "delta"])
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let pages = PDFText.pages(at: url) { true }
+        let pages = try PDFText.pages(of: Data(contentsOf: url)) { true }
 
         XCTAssertEqual(pages, [])
     }
@@ -27,7 +27,7 @@ final class PDFTextTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let calls = CallCount()
 
-        let pages = PDFText.pages(at: url) {
+        let pages = try PDFText.pages(of: Data(contentsOf: url)) {
             calls.next() > 2
         }
 
@@ -73,7 +73,7 @@ final class PDFTextTests: XCTestCase {
                     string: text,
                     attributes: [
                         .font: font,
-                        .foregroundColor: NSColor.black,
+                        .foregroundColor: NSColor.black
                     ]
                 ))
                 context.textPosition = CGPoint(x: 36, y: 120)

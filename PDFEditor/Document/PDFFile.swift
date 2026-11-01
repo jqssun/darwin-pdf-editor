@@ -3,21 +3,21 @@ import Foundation
 import os
 
 final class PDFFile: PageRendering, @unchecked Sendable {
-    let url: URL
     let pageCount: Int
     let pageSizes: [CGSize]
     let isLocked: Bool
 
+    private let data: Data
     private var document: CGPDFDocument
     private let queue = DispatchQueue(label: "pdfeditor.pdf")
     private let thumbnailPool = BitmapBufferPool()
     private let detailPool = BitmapBufferPool()
 
-    init?(url: URL) {
+    init?(data: Data) {
         let signpost = OSSignposter.reader.beginInterval("DocumentOpen", id: OSSignposter.reader.makeSignpostID())
         defer { OSSignposter.reader.endInterval("DocumentOpen", signpost) }
-        guard let document = CGPDFDocument(url as CFURL) else { return nil }
-        self.url = url
+        guard let document = Self._open(data) else { return nil }
+        self.data = data
         self.document = document
         pageCount = document.numberOfPages
         let locked = document.isEncrypted && !document.isUnlocked
@@ -33,7 +33,7 @@ final class PDFFile: PageRendering, @unchecked Sendable {
                 sizes.append(.zero)
                 continue
             }
-            sizes.append(Self.displaySize(of: page))
+            sizes.append(page.displaySize)
         }
         pageSizes = sizes
     }
@@ -52,17 +52,14 @@ final class PDFFile: PageRendering, @unchecked Sendable {
 
     func reopen() {
         queue.async { [self] in
-            if let fresh = CGPDFDocument(url as CFURL) {
+            if let fresh = Self._open(data) {
                 document = fresh
             }
         }
     }
 
-    private static func displaySize(of page: CGPDFPage) -> CGSize {
-        let box = page.getBoxRect(.cropBox)
-        let turns = ((page.rotationAngle % 360) + 360) % 360
-        let swapped = turns == 90 || turns == 270
-        return swapped ? CGSize(width: box.height, height: box.width) : box.size
+    private static func _open(_ data: Data) -> CGPDFDocument? {
+        CGDataProvider(data: data as CFData).flatMap(CGPDFDocument.init)
     }
 
     private static func rasterize(page: CGPDFPage, request: RenderRequest, pool: BitmapBufferPool) -> CGImage? {
@@ -77,20 +74,28 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         context.interpolationQuality = .high
         context.setAllowsAntialiasing(true)
 
-        let box = displaySize(of: page)
+        let box = page.displaySize
         context.saveGState()
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -request.rect.minX, y: request.rect.maxY - request.pageSize.height)
         context.scaleBy(x: request.pageSize.width / box.width, y: request.pageSize.height / box.height)
-        context.concatenate(page.getDrawingTransform(
-            .cropBox,
-            rect: CGRect(origin: .zero, size: box),
-            rotate: 0,
-            preserveAspectRatio: true
-        ))
+        context.concatenate(page.displayTransform)
         context.clip(to: page.getBoxRect(.cropBox))
         context.drawPDFPage(page)
         context.restoreGState()
         return lease.finish()
+    }
+}
+
+extension CGPDFPage {
+    var displaySize: CGSize {
+        let box = getBoxRect(.cropBox)
+        let turns = ((rotationAngle % 360) + 360) % 360
+        return turns == 90 || turns == 270 ? CGSize(width: box.height, height: box.width) : box.size
+    }
+
+    /// page space to display space
+    var displayTransform: CGAffineTransform {
+        getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: displaySize), rotate: 0, preserveAspectRatio: true)
     }
 }

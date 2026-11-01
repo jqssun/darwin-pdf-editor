@@ -45,7 +45,7 @@ final class PageLayoutTests: XCTestCase {
     }
 
     func testRenderScalesZoomedPageUpToBitmapPixels() throws {
-        let file = try XCTUnwrap(PDFFile(url: makeSplitPDF()))
+        let file = try XCTUnwrap(PDFFile(data: Data(contentsOf: makeSplitPDF())))
         let pageSize = CGSize(width: 300, height: 300)
         let whole = try XCTUnwrap(file.render(request(CGRect(origin: .zero, size: pageSize), pageSize: pageSize), isCancelled: { false }))
         XCTAssertEqual(whole.width, 300)

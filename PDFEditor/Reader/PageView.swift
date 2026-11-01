@@ -8,6 +8,7 @@ final class PageView: NSView {
     }
 
     private(set) var detailKey: RenderKey?
+    let overlay = AnnotationOverlay()
     private let detail = BitmapView()
     private var detailRect: CGRect = .zero
     private var zoom: CGFloat = 1
@@ -17,6 +18,7 @@ final class PageView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         addSubview(detail)
+        addSubview(overlay)
     }
 
     required init?(coder: NSCoder) {
@@ -43,6 +45,8 @@ final class PageView: NSView {
     func place(_ rect: CGRect, zoom: CGFloat) {
         frame = rect
         self.zoom = zoom
+        overlay.frame = bounds
+        overlay.zoom = zoom
         _layoutDetail()
     }
 
@@ -71,6 +75,7 @@ final class PageView: NSView {
     func reset() {
         thumbnail = nil
         detail.image = nil
+        overlay.page = nil
         detailKey = nil
         detailRect = .zero
     }

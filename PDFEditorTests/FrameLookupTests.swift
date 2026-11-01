@@ -4,7 +4,7 @@ import XCTest
 
 final class FrameLookupTests: XCTestCase {
     func testIntersectingFramesMatchesLinearFilteringForVariableHeightDocuments() {
-        let frames = makeFrames(count: 4_000)
+        let frames = makeFrames(count: 4000)
         let lastY = frames.last?.rect.maxY ?? 0
         var regions = boundaryRegions(frames: frames, lastY: lastY)
         regions.append(contentsOf: sampledRegions())
@@ -17,7 +17,7 @@ final class FrameLookupTests: XCTestCase {
     }
 
     func testFrameIndexMatchesLinearLookupAtPagesGapsAndDocumentBoundaries() {
-        let frames = makeFrames(count: 4_000)
+        let frames = makeFrames(count: 4000)
         var probes: [CGFloat] = [-100, -0.001, 0, 16, 16.001]
         for index in stride(from: 0, to: frames.count, by: 97) {
             let frame = frames[index].rect
@@ -38,15 +38,15 @@ final class FrameLookupTests: XCTestCase {
         return [
             CGRect.null,
             CGRect.zero,
-            CGRect(x: 0, y: -1_000, width: 500, height: 100),
+            CGRect(x: 0, y: -1000, width: 500, height: 100),
             CGRect(x: 0, y: lastY + 100, width: 500, height: 100),
-            CGRect(x: 0, y: 0, width: 10_000, height: lastY + 100),
+            CGRect(x: 0, y: 0, width: 10000, height: lastY + 100),
             CGRect(x: 100, y: page20.maxY, width: 100, height: 0),
             CGRect(x: 100, y: page20.minY, width: 100, height: -20),
             CGRect(x: 500, y: page20.minY, width: -100, height: 20),
             CGRect(x: 10.125, y: page40.minY - 0.5, width: 175.75, height: 1.25),
-            CGRect(x: 0, y: page40.maxY, width: 1_000, height: 0.001),
-            CGRect(x: 0, y: page40.maxY - 0.001, width: 1_000, height: 0.001),
+            CGRect(x: 0, y: page40.maxY, width: 1000, height: 0.001),
+            CGRect(x: 0, y: page40.maxY - 0.001, width: 1000, height: 0.001)
         ]
     }
 

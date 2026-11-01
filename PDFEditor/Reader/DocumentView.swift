@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SwiftUI
 
@@ -104,7 +105,7 @@ final class DocumentScrollView: NSScrollView {
     }
 }
 
-final class DocumentView: NSView {
+final class DocumentView: NSView, NSMenuItemValidation {
     private struct ZoomAnimation {
         let start: CFTimeInterval
         let from: CGFloat
@@ -132,9 +133,19 @@ final class DocumentView: NSView {
     private var anchor: CGPoint?
     private var isRelayouting = false
     private var reportScheduled = false
+    private var editorChanges: Set<AnyCancellable> = []
+    private var hosted: [(view: NSView, page: Int, rect: CGRect)] = []
 
     override var isFlipped: Bool {
         true
+    }
+
+    override var acceptsFirstResponder: Bool {
+        true
+    }
+
+    override var undoManager: UndoManager? {
+        model?.editor?.undoManager
     }
 
     override init(frame frameRect: NSRect) {
@@ -149,7 +160,44 @@ final class DocumentView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        window?.makeFirstResponder(self)
         viewportChanged()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let editor = model?.editor, let hit = _hit(event) else { return }
+        editor.tool.begin(hit, editor: editor)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        autoscroll(with: event)
+        guard let editor = model?.editor, let hit = _hit(event) else { return }
+        editor.tool.drag(hit, editor: editor)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let editor = model?.editor, let hit = _hit(event) else { return }
+        editor.tool.end(hit, editor: editor)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let editor = model?.editor, editor.tool.key(event, editor: editor) { return }
+        super.keyDown(with: event)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: model?.editor?.tool.cursor ?? .arrow)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let text = model?.editor?.selectTool.selection?.string else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(copy(_:)) else { return true }
+        return model?.editor?.selectTool.selection != nil
     }
 
     override func viewDidChangeBackingProperties() {
@@ -163,6 +211,19 @@ final class DocumentView: NSView {
         var changed = false
         if generation != model.documentGeneration {
             generation = model.documentGeneration
+            editorChanges = []
+            if let editor = model.editor {
+                editor.host = self
+                editor.pageChanged
+                    .sink { [weak self] index in self?.pages[index]?.overlay.needsDisplay = true }
+                    .store(in: &editorChanges)
+                editor.$tool
+                    .sink { [weak self] _ in
+                        guard let self else { return }
+                        window?.invalidateCursorRects(for: self)
+                    }
+                    .store(in: &editorChanges)
+            }
             pages.values.forEach(_recycle)
             pages = [:]
             pendingDetails = [:]
@@ -444,6 +505,9 @@ final class DocumentView: NSView {
         for (index, page) in pages where frames.indices.contains(index) {
             page.place(frames[index].rect, zoom: zoom)
         }
+        for item in hosted {
+            _place(item.view, page: item.page, rect: item.rect)
+        }
         let current = _zoomMillis
         model.cache.details.removeAll { key in
             guard case let .detail(_, zoomMillis, _, _) = key else { return false }
@@ -457,6 +521,21 @@ final class DocumentView: NSView {
         let index = PageLayout.frameIndex(containingY: point.y, frames: frames) ?? frames.count - 1
         let rect = frames[index].rect
         return (index, CGPoint(x: (point.x - rect.minX) / zoom, y: (point.y - rect.minY) / zoom))
+    }
+
+    private func _hit(_ event: NSEvent) -> PageHit? {
+        guard let document = model?.editor?.document, !frames.isEmpty else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        let frame = frames[PageLayout.frameIndex(containingY: point.y, frames: frames) ?? frames.count - 1]
+        guard let page = document.page(at: frame.index) else { return nil }
+        let local = CGPoint(x: point.x - frame.rect.minX, y: point.y - frame.rect.minY)
+        return PageHit(
+            page: page,
+            index: frame.index,
+            point: PageGeometry(page: page, zoom: zoom).pagePoint(local),
+            zoom: zoom,
+            event: event
+        )
     }
 
     private func _updatePages(_ shown: [PageFrame], cache: RenderStore) {
@@ -477,9 +556,17 @@ final class DocumentView: NSView {
             let page = spare.popLast() ?? PageView()
             page.place(frame.rect, zoom: zoom)
             page.thumbnail = cache.image(for: .thumbnail(page: frame.index))
-            addSubview(page)
+            page.overlay.page = model?.editor?.document.page(at: frame.index)
+            page.overlay.editor = model?.editor
+            addSubview(page, positioned: .below, relativeTo: nil)
             pages[frame.index] = page
         }
+    }
+
+    private func _place(_ view: NSView, page: Int, rect: CGRect) {
+        guard frames.indices.contains(page), let pdf = model?.editor?.document.page(at: page) else { return }
+        let origin = frames[page].rect.origin
+        view.frame = PageGeometry(page: pdf, zoom: zoom).viewRect(rect).offsetBy(dx: origin.x, dy: origin.y)
     }
 
     private func _recycle(_ page: PageView) {
@@ -520,6 +607,26 @@ final class DocumentView: NSView {
         bounds.origin.y = frames[page].rect.minY - PageLayout.margin
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
+    }
+}
+
+extension DocumentView: PageHosting {
+    func host(_ view: NSView, over rect: CGRect, page: Int) {
+        hosted.removeAll { $0.view === view }
+        hosted.append((view, page, rect))
+        if view.superview !== self {
+            addSubview(view)
+        }
+        _place(view, page: page, rect: rect)
+    }
+
+    func unhost(_ view: NSView) {
+        hosted.removeAll { $0.view === view }
+        let focused = (window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+        view.removeFromSuperview()
+        if focused {
+            window?.makeFirstResponder(self)
+        }
     }
 }
 

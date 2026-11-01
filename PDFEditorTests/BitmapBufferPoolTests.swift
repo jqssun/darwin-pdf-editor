@@ -90,7 +90,7 @@ final class BitmapBufferPoolTests: XCTestCase {
         XCTAssertEqual(try pixel(in: second.image), secondColor)
     }
 
-    func testLeaseWithoutAnImageReturnsItsBuffer() throws {
+    func testLeaseWithoutAnImageReturnsItsBuffer() {
         let pool = BitmapBufferPool()
         let address: UInt
         do {
@@ -274,7 +274,7 @@ final class BitmapBufferPoolTests: XCTestCase {
         context.fill(box)
         context.endPDFPage()
         context.closePDF()
-        let file = try XCTUnwrap(PDFFile(url: url))
+        let file = try XCTUnwrap(PDFFile(data: Data(contentsOf: url)))
         try body(file)
     }
 }

@@ -236,7 +236,7 @@ final class DocumentDrawingTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-\(UUID().uuidString).pdf")
         try makeTopRedPDF(at: url, size: CGSize(width: 595, height: 842), pages: pages)
         let model = ReaderModel()
-        await model.open(url: url).value
+        try await model.open(Data(contentsOf: url), name: "drawing").value
 
         let host = NSHostingView(rootView: DocumentScrollRepresentable(model: model))
         host.frame = NSRect(x: 0, y: 0, width: 800, height: 700)
