@@ -1,0 +1,405 @@
+import CoreGraphics
+import Foundation
+
+enum RedactStyle: Int {
+    case blackout = 1
+    case erase = 2
+}
+
+enum Redactor {
+    static func redact(_ doc: Doc, areas: [Page: [CGRect]], style: RedactStyle, text: Bool) -> Int {
+        let pages = doc.pages
+        var drawn = Dictionary(uniqueKeysWithValues: pages.map { ($0, _drawn($0)) })
+        let streams = Dictionary(uniqueKeysWithValues: pages.map { ($0, _streams($0)) })
+        var users: [Int: Int] = [:]
+        for num in drawn.values.flatMap(\.self) {
+            users[num, default: 0] += 1
+        }
+        let held = _held(doc)
+        let sharing = Dictionary(uniqueKeysWithValues: areas.keys.map { page in
+            let own = streams[page] ?? [], used = drawn[page] ?? []
+            return (
+                page,
+                pages.filter { $0 != page && !(own.isDisjoint(with: streams[$0] ?? []) && used.isDisjoint(with: drawn[$0] ?? [])) }
+            )
+        })
+        var hit: Set<Page> = []
+        var removed: Set<Int> = []
+        func run(_ page: Page, _ rects: [CGRect], _ kind: RedactStyle, _ text: Bool) -> [CGRect]? {
+            let exclusive = (drawn[page] ?? []).filter { users[$0] == 1 && !held.contains($0) }
+            let gone = _annotations(on: page, areas: rects)
+            removed.formUnion(gone)
+            guard let content = try? PageContent(page: page),
+                  let regions = try? _redact(content, areas: rects, style: kind, text: text, exclusive: exclusive)
+            else { return gone.isEmpty ? nil : [] }
+            let now = _drawn(page)
+            for num in drawn[page] ?? [] {
+                users[num, default: 1] -= 1
+            }
+            for num in now {
+                users[num, default: 0] += 1
+            }
+            drawn[page] = now
+            return regions
+        }
+        var spread: [Page: [CGRect]] = [:]
+        for (page, rects) in areas.sorted(by: { ($0.key.index ?? 0) < ($1.key.index ?? 0) }) {
+            guard let regions = run(page, rects, style, text) else { continue }
+            hit.insert(page)
+            let near = [-1, 1].compactMap { step in page.index.flatMap { doc.page(at: $0 + step) } }
+            for other in Set((sharing[page] ?? []) + near) where other != page {
+                let hidden = regions.filter { !$0.intersects(other.cropBox) }
+                if !hidden.isEmpty { spread[other, default: []] += hidden }
+            }
+        }
+        for (page, rects) in spread.sorted(by: { ($0.key.index ?? 0) < ($1.key.index ?? 0) }) {
+            if run(page, rects, .erase, false) != nil { hit.insert(page) }
+        }
+        doc.prune(removed)
+        if !hit.isEmpty { doc.store.rewrite = true }
+        return hit.count(where: { areas[$0] != nil })
+    }
+
+    @discardableResult
+    static func redact(_ content: PageContent, areas: [CGRect], style: RedactStyle, text: Bool = false) throws -> Bool {
+        try _redact(content, areas: areas, style: style, text: text, exclusive: []) != nil
+    }
+
+    private static func _redact(
+        _ content: PageContent,
+        areas: [CGRect],
+        style: RedactStyle,
+        text: Bool,
+        exclusive: Set<Int>
+    ) throws -> [CGRect]? {
+        var builder = PageBuilder(content)
+        builder.exclusive = exclusive
+        builder.clean = true
+        let hits = content.glyphs.filter { glyph in
+            areas.contains { text ? $0.contains(CGPoint(x: glyph.bounds.midX, y: glyph.bounds.midY)) : _overlaps($0, glyph.bounds) }
+        }
+        builder.remove(hits)
+        var boxes = runs(hits)
+        var vector = false
+        for paint in content.paints where areas.contains(where: { _overlaps($0, paint.bounds) }) {
+            vector = true
+            _remove(paint, areas: areas, content: content, builder: &builder)
+        }
+        let hidden = runs(hits.filter(\.invisible))
+        let last = hits.filter { !$0.invisible }.map { _order($0.key.op) }.max()
+        for image in content.images {
+            let above = !text || last.map { _order(image.key) >= $0 } == true
+            let open = above ? areas.filter { _overlaps($0, image.frame) } : []
+            let under = text ? hidden.filter { _overlaps(CGRect(bounding: $0), image.frame) } : []
+            guard !open.isEmpty || !under.isEmpty else { continue }
+            if let burned = _burn(image, regions: open.map(\.corners) + under, style: style, content: content, builder: &builder) {
+                builder.images[image.key] = burned
+            } else {
+                builder.dropped.insert(image.key)
+            }
+            boxes += open.map { $0.intersection(image.frame) }.filter { !$0.isNull && !$0.isEmpty }.map(\.corners)
+        }
+        guard !builder.isEmpty else { return nil }
+        if vector { boxes += areas.map(\.corners) }
+        if style == .blackout { builder.appended = blackout(boxes) }
+        try builder.build()
+        builder.store.rewrite = true
+        return text ? boxes.map { CGRect(bounding: $0) } : areas
+    }
+
+    static func blackout(_ boxes: [[CGPoint]]) -> Data {
+        var out = "q\n0 g\n"
+        for box in boxes {
+            out += _path(box) + "\n"
+        }
+        out += "f\nQ\n"
+        return Data(out.utf8)
+    }
+
+    static func runs(_ glyphs: [ContentGlyph]) -> [[CGPoint]] {
+        var out: [[CGPoint]] = []
+        var run: [ContentGlyph] = []
+        func flush() {
+            guard let first = run.first else { return }
+            let turn = CGAffineTransform(rotationAngle: -first.angle)
+            let box = CGRect(bounding: run.flatMap(\.quad).map { $0.applying(turn) })
+            out.append(box.corners.map { $0.applying(turn.inverted()) })
+            run = []
+        }
+        for glyph in glyphs {
+            if let last = run.last,
+               abs(last.flow - glyph.flow) > 0.01 || last.end.distance(to: glyph.origin) > last.size * 0.6
+            {
+                flush()
+            }
+            run.append(glyph)
+        }
+        flush()
+        return out
+    }
+
+    private static func _overlaps(_ area: CGRect, _ bounds: CGRect) -> Bool {
+        let common = area.intersection(bounds)
+        return !common.isNull && (common.width > 0.01 || bounds.width < 0.01) && (common.height > 0.01 || bounds.height < 0.01)
+    }
+
+    private static func _order(_ key: OpKey) -> Int {
+        key.usage.first ?? key.op
+    }
+
+    private static func _remove(_ paint: ContentPaint, areas: [CGRect], content: PageContent, builder: inout PageBuilder) {
+        guard let first = paint.ops.first else { return }
+        switch paint.kind {
+        case .inlineImage:
+            builder.dropped.insert(first)
+        case _ where paint.clips:
+            if let last = paint.ops.last { builder.replaced[last] = Data("n".utf8) }
+        case .shading:
+            _clip(paint, from: first, areas: areas.filter { _overlaps($0, paint.bounds) }, content: content, builder: &builder)
+        case .path:
+            let parts = paint.parts.isEmpty ? [(ops: Array(paint.ops.dropLast()), bounds: paint.bounds)] : paint.parts
+            let covered = parts.filter { part in areas.contains { $0.contains(part.bounds) } }
+            let kept = parts.filter { part in !areas.contains { $0.contains(part.bounds) } }
+            guard let start = kept.first?.ops.first else { return builder.dropped.formUnion(paint.ops) }
+            for part in covered {
+                builder.dropped.formUnion(part.ops)
+            }
+            let open = areas.filter { area in kept.contains { _overlaps(area, $0.bounds) } }
+            if !open.isEmpty { _clip(paint, from: start, areas: open, content: content, builder: &builder) }
+        }
+    }
+
+    private static func _clip(_ paint: ContentPaint, from start: OpKey, areas: [CGRect], content: PageContent, builder: inout PageBuilder) {
+        guard let last = paint.ops.last, !areas.isEmpty else { return }
+        let back = paint.ctm.inverted()
+        let outer = _path(content.mediaBox.insetBy(dx: -1, dy: -1).corners.map { $0.applying(back) })
+        let clips = areas.map { outer + _path($0.corners.map { $0.applying(back) }) + "W* n\n" }.joined()
+        builder.replaced[start] = Data("q \(clips)".utf8) + (builder.replaced[start] ?? content.bytes(start))
+        builder.replaced[last] = (builder.replaced[last] ?? content.bytes(last)) + Data("\nQ".utf8)
+    }
+
+    private static func _path(_ points: [CGPoint]) -> String {
+        let steps = points.enumerated().map { "\(PDFValue.format($1.x)) \(PDFValue.format($1.y)) \($0 == 0 ? "m" : "l")" }
+        return steps.joined(separator: " ") + " h "
+    }
+
+    private static func _burn(
+        _ image: ContentImage,
+        regions: [[CGPoint]],
+        style: RedactStyle,
+        content: PageContent,
+        builder: inout PageBuilder
+    ) -> PDFValue? {
+        guard let canvas = ImageCodec.render(image.ref, store: content.store, mask: image.isMask) else { return nil }
+        let toPixels = image.ctm.inverted().concatenating(CGAffineTransform(scaleX: CGFloat(canvas.width), y: CGFloat(canvas.height)))
+        canvas.setFillColor(CGColor(gray: image.isMask || style == .erase ? 1 : 0, alpha: 1))
+        for region in regions {
+            canvas.beginPath()
+            canvas.addLines(between: region.map { $0.applying(toPixels) })
+            canvas.closePath()
+            canvas.fillPath()
+        }
+        guard let burned = image.isMask ? ImageCodec.mask(canvas, into: &builder) : ImageCodec.xobject(canvas, into: &builder)
+        else { return nil }
+        ImageCodec.keep(image.ref, in: burned, store: builder.store)
+        return burned
+    }
+
+    private static func _streams(_ page: Page) -> Set<Int> {
+        let raw = page.dict["Contents"]
+        return Set([raw?.ref].compactMap(\.self) + page.store.array(raw).compactMap(\.ref))
+    }
+
+    private static func _drawn(_ page: Page) -> Set<Int> {
+        var out: Set<Int> = []
+        if let data = try? PageContent.data(of: page.dict["Contents"], in: page.store) {
+            _scan(data, resources: page.resources, store: page.store, into: &out, depth: 0)
+        }
+        return out
+    }
+
+    private static func _held(_ doc: Doc) -> Set<Int> {
+        let store = doc.store
+        var out: Set<Int> = []
+        for annot in doc.pages.flatMap(\.annots) {
+            for entry in store.dict(annot.dict["AP"]).values {
+                let forms = if case .stream = store.resolve(entry) { [entry] } else { Array(store.dict(entry).values) }
+                for form in forms where form.ref.map({ out.insert($0).inserted }) == true {
+                    _form(form, resources: [:], store: store, into: &out, depth: 0)
+                }
+            }
+        }
+        return out
+    }
+
+    private static func _scan(_ data: Data, resources: [String: PDFValue], store: PDFStore, into out: inout Set<Int>, depth: Int) {
+        guard depth < 8, let ops = try? ContentStream.ops(data) else { return }
+        let objects = store.dict(resources["XObject"])
+        for op in ops where op.name == "Do" {
+            guard let ref = op.operands.first?.name.flatMap({ objects[$0] }), let num = ref.ref, out.insert(num).inserted else { continue }
+            _form(ref, resources: resources, store: store, into: &out, depth: depth + 1)
+        }
+    }
+
+    private static func _form(_ ref: PDFValue, resources: [String: PDFValue], store: PDFStore, into out: inout Set<Int>, depth: Int) {
+        let form = store.resolve(ref)
+        guard store.resolve(form["Subtype"]).name == "Form", let data = try? store.decoded(form) else { return }
+        let own = store.dict(form["Resources"])
+        _scan(data, resources: own.isEmpty ? resources : own, store: store, into: &out, depth: depth)
+    }
+
+    private static func _annotations(on page: Page, areas: [CGRect]) -> Set<Int> {
+        let doc = page.doc
+        let annots = page.annots
+        var gone: Set<Int> = []
+        for annot in annots where annot.subtype != "Popup" && areas.contains(where: { _overlaps($0, annot.rect) }) {
+            guard annot.subtype != "Widget" || areas.contains(where: { $0.insetBy(dx: -0.5, dy: -0.5).contains(annot.rect) }) else {
+                _clear(doc.field(of: annot))
+                continue
+            }
+            gone.insert(annot.num)
+            if annot.subtype == "Widget" { gone.formUnion(_unlink(annot)) }
+        }
+        var queue = Array(gone)
+        while let num = queue.popLast() {
+            let linked = annots.filter { annot in
+                !gone.contains(annot.num) && (annot.dict["IRT"]?.ref == num || annot.dict["Parent"]?.ref == num && annot.subtype == "Popup")
+            }
+            for annot in linked {
+                gone.insert(annot.num)
+                queue.append(annot.num)
+            }
+        }
+        for annot in annots where gone.contains(annot.num) {
+            page.remove(annot)
+        }
+        return gone
+    }
+
+    private static func _clear(_ field: Field) {
+        field.value = nil
+        field.named.set("RV", nil)
+        field.selected = []
+        for widget in field.widgets {
+            if widget.states.contains("Off") {
+                widget.state = "Off"
+            } else if field.type != "Btn" {
+                widget["AP"] = nil
+            }
+        }
+    }
+
+    private static func _unlink(_ widget: Annot) -> Set<Int> {
+        let doc = widget.doc, store = widget.store
+        var gone: Set<Int> = []
+        var node = widget.num
+        while let parent = store.dict(store.ref(node))["Parent"]?.ref {
+            let kids = store.array(store.dict(store.ref(parent))["Kids"]).filter { $0.ref != node }
+            store.update(store.ref(parent)) { $0["Kids"] = .array(kids) }
+            guard kids.isEmpty else { break }
+            gone.insert(parent)
+            node = parent
+        }
+        guard doc.acroForm != nil else { return gone }
+        let dropped = gone.union([widget.num])
+        doc.updateForm { form in
+            form["Fields"] = .array(store.array(form["Fields"]).filter { !dropped.contains($0.ref ?? -1) })
+            if form["CO"] != nil { form["CO"] = .array(store.array(form["CO"]).filter { !dropped.contains($0.ref ?? -1) }) }
+        }
+        return gone
+    }
+}
+
+extension Doc {
+    func prune(_ removed: Set<Int>) {
+        guard !removed.isEmpty else { return }
+        let keys = Set(removed.compactMap { store.resolve(store.dict(store.ref($0))["StructParent"]).int })
+        var seen: Set<Int> = []
+        var queue = ["Root", "Info"].compactMap { store.trailer[$0]?.ref }
+        while let num = queue.popLast() {
+            guard !removed.contains(num), seen.insert(num).inserted, let value = store.object(num) else { continue }
+            value.refs(into: &queue)
+            if let scrubbed = _scrub(value, removed) { store.set(num, scrubbed) }
+        }
+        let root = store.catalog["StructTreeRoot"]
+        guard !keys.isEmpty, let tree = store.dict(root)["ParentTree"] else { return }
+        if tree.ref != nil {
+            _trim(tree, keys: keys, depth: 0)
+        } else if let trimmed = _trim(tree, keys: keys, depth: 0).value, let root {
+            store.update(root) { $0["ParentTree"] = trimmed }
+        }
+    }
+
+    private func _gone(_ value: PDFValue, _ removed: Set<Int>) -> Bool {
+        if let num = value.ref, removed.contains(num) { return true }
+        let info = store.dict(value)
+        return store.resolve(info["Type"]).name == "OBJR" && info["Obj"]?.ref.map(removed.contains) == true
+    }
+
+    private func _scrub(_ value: PDFValue, _ removed: Set<Int>) -> PDFValue? {
+        switch value {
+        case let .array(items):
+            var changed = false
+            var out: [PDFValue] = []
+            for item in items {
+                if _gone(item, removed) {
+                    changed = true
+                } else if let next = _scrub(item, removed) {
+                    out.append(next)
+                    changed = true
+                } else {
+                    out.append(item)
+                }
+            }
+            return changed ? .array(out) : nil
+        case let .dict(entries):
+            return _scrub(entries, removed).map(PDFValue.dict)
+        case let .stream(entries, data):
+            return _scrub(entries, removed).map { .stream($0, data) }
+        default:
+            return nil
+        }
+    }
+
+    private func _scrub(_ entries: [String: PDFValue], _ removed: Set<Int>) -> [String: PDFValue]? {
+        var out = entries
+        var changed = false
+        for (key, item) in entries where key != "Nums" && key != "Names" {
+            if _gone(item, removed) {
+                out[key] = nil
+                if key == "IRT" { out["RT"] = nil }
+                changed = true
+            } else if let next = _scrub(item, removed) {
+                out[key] = next
+                changed = true
+            }
+        }
+        return changed ? out : nil
+    }
+
+    @discardableResult
+    private func _trim(_ node: PDFValue, keys: Set<Int>, depth: Int) -> (value: PDFValue?, range: ClosedRange<Int>?) {
+        guard depth < 32 else { return (nil, nil) }
+        var info = store.dict(node)
+        var range: ClosedRange<Int>?
+        let widen = { (key: ClosedRange<Int>) in range = range.map { min($0.lowerBound, key.lowerBound) ... max(
+            $0.upperBound,
+            key.upperBound
+        ) } ?? key }
+        let items = store.array(info["Nums"])
+        var kept: [PDFValue] = []
+        for pair in stride(from: 0, to: items.count - 1, by: 2) {
+            guard let key = store.resolve(items[pair]).int, !keys.contains(key) else { continue }
+            kept += [items[pair], items[pair + 1]]
+            widen(key ... key)
+        }
+        for kid in store.array(info["Kids"]) {
+            if let inner = _trim(kid, keys: keys, depth: depth + 1).range { widen(inner) }
+        }
+        if info["Nums"] != nil { info["Nums"] = .array(kept) }
+        if info["Limits"] != nil { info["Limits"] = range.map { .array([.int($0.lowerBound), .int($0.upperBound)]) } }
+        guard info != store.dict(node) else { return (nil, range) }
+        if let num = node.ref { store.set(num, .dict(info)) }
+        return (.dict(info), range)
+    }
+}

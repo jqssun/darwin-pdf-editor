@@ -33,8 +33,9 @@ enum ReduceQuality: Int, CaseIterable, Identifiable {
 enum FileSizeReducer {
     static let jpegQuality = 0.5
 
-    static func reduce(_ data: Data, to quality: ReduceQuality) -> Data? {
+    static func reduce(_ data: Data, password: String = "", to quality: ReduceQuality) -> Data? {
         guard let document = PDFDocument(data: data) else { return nil }
+        document.unlock(withPassword: password)
         var options: [PDFDocumentWriteOption: Any] = [:]
         if quality != .lossless, let filter = _filter(dpi: quality.dpi) {
             options[PDFDocumentWriteOption(rawValue: "QuartzFilter")] = filter
@@ -43,7 +44,6 @@ enum FileSizeReducer {
         return out
     }
 
-    /// quartz downsamples images
     private static func _filter(dpi: Int) -> QuartzFilter? {
         QuartzFilter(properties: [
             "Domains": ["Applications": true],

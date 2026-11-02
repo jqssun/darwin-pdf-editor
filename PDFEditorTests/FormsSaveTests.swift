@@ -1,6 +1,5 @@
 import AppKit
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 enum ListFixture {
@@ -19,72 +18,54 @@ enum ListFixture {
 
 @MainActor
 final class FormsSaveTests: XCTestCase {
-    private func field(_ name: String, _ editor: DocumentEditor) throws -> FormField {
-        let widget = try XCTUnwrap(FormField.widgets(in: editor.document).first { $0.fieldName == name })
-        return try XCTUnwrap(FormField(widget, in: editor.document))
+    private func field(_ name: String, _ editor: DocumentEditor) throws -> Field {
+        try FormsFixture.field(name, editor.doc)
     }
 
-    private func editor(_ data: Data) throws -> DocumentEditor {
-        let undo = UndoManager()
-        undo.groupsByEvent = false
-        return try DocumentEditor(document: XCTUnwrap(SourcedDocument(data: data)), undoManager: undo)
-    }
-
-    private func saved(_ editor: DocumentEditor) throws -> (Data, DocumentEditor) {
-        let data = try XCTUnwrap(editor.document.fileData)
-        return try (data, self.editor(data))
-    }
-
-    private func object(_ data: Data, containing marker: String) throws -> [String: PDFValue] {
-        let reader = try PDFFileReader(data: data)
-        return try XCTUnwrap(reader.objects.values.compactMap(\.dict).first { dict in
-            dict.values.contains { reader.resolve($0).text == marker }
-        })
+    private func saved(_ editor: DocumentEditor) throws -> (Doc, DocumentEditor) {
+        let data = try editor.doc.saved()
+        return try (Doc(data: data), FormsFixture.editor(data))
     }
 
     func testRadioGroupStateSurvivesSaveAndReopen() throws {
-        let editor = try editor(FormsFixture.form())
-        let page = try XCTUnwrap(editor.document.page(at: 0))
-        let filler = FormFiller()
+        let editor = try FormsFixture.editor(FormsFixture.form())
+        let page = try XCTUnwrap(editor.doc.page(at: 0))
+        let filler = editor.formFiller
         XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 137, y: 607)), editor: editor))
         XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 107, y: 657)), editor: editor))
 
-        let (data, back) = try saved(editor)
-        XCTAssertEqual(try field("choice", back).value, "B")
+        let (doc, back) = try saved(editor)
+        XCTAssertEqual(try field("choice", back).string, "B")
         XCTAssertEqual(try field("choice", back).states, [false, true])
-        XCTAssertEqual(try field("agree", back).value, "Yes")
-        let reader = try PDFFileReader(data: data)
-        let parent = try object(data, containing: "choice")
-        XCTAssertEqual(parent["V"], .name("B"))
-        let kids = try XCTUnwrap(reader.resolve(parent["Kids"]).array).map { reader.dict($0) }
-        XCTAssertEqual(kids.map { reader.dict(reader.dict($0["AP"])["N"]).keys.sorted() }, [["A", "Off"], ["B", "Off"]])
-        XCTAssertEqual(kids.map { $0["AS"] }, [.name("Off"), .name("B")])
-        XCTAssertEqual(kids.map { $0["V"] }, [nil, nil])
+        XCTAssertEqual(try field("agree", back).string, "Yes")
+        let parent = try FormsFixture.field("choice", doc)
+        XCTAssertEqual(parent.dict["V"], .name("B"))
+        XCTAssertEqual(parent.widgets.map(\.states), [["A", "Off"], ["B", "Off"]])
+        XCTAssertEqual(parent.widgets.map(\.state), ["Off", "B"])
+        XCTAssertEqual(parent.widgets.map { $0.dict["V"] }, [nil, nil])
 
         XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 107, y: 607)), editor: editor))
         let (_, again) = try saved(editor)
         XCTAssertEqual(try field("choice", again).states, [true, false])
-        try filler.set(field("choice", again), to: "B", editor: again)
+        try again.formFiller.set(field("choice", again), to: "B", editor: again)
         let (_, third) = try saved(again)
-        XCTAssertEqual(try field("choice", third).value, "B")
+        XCTAssertEqual(try field("choice", third).string, "B")
     }
 
     func testMultiSelectionSavesValueArrayAndReopens() throws {
-        let editor = try editor(ListFixture.form())
-        let filler = FormFiller()
+        let editor = try FormsFixture.editor(ListFixture.form())
         let fruits = try field("fruits", editor)
         XCTAssertTrue(fruits.isMultiSelect)
-        filler.set(fruits, selection: [2, 0], editor: editor)
+        editor.formFiller.set(fruits, selection: [2, 0], editor: editor)
         XCTAssertEqual(fruits.selection, [0, 2])
 
-        let (data, back) = try saved(editor)
+        let (doc, back) = try saved(editor)
         XCTAssertEqual(try field("fruits", back).selection, [0, 2])
-        let dict = try object(data, containing: "fruits")
+        let dict = try FormsFixture.field("fruits", doc).dict
         XCTAssertEqual(dict["V"], .array([.string(Data("Apple".utf8)), .string(Data("Cherry".utf8))]))
         XCTAssertEqual(dict["I"], .array([.int(0), .int(2)]))
-        let reader = try PDFFileReader(data: data)
-        let appearance = try String(decoding: reader.decoded(reader.dict(dict["AP"])["N"]), as: UTF8.self)
-        XCTAssertEqual(appearance.components(separatedBy: "0.6 0.757 0.855 sc").count - 1, 2, appearance)
+        let appearance = try String(decoding: doc.store.decoded(doc.store.dict(dict["AP"])["N"]), as: UTF8.self)
+        XCTAssertEqual(appearance.components(separatedBy: "0.6 0.757 0.855 rg").count - 1, 2, appearance)
 
         editor.undoManager.undo()
         XCTAssertEqual(try field("fruits", editor).selection, [])

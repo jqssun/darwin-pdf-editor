@@ -7,22 +7,19 @@ enum ImageCodec {
     static let quality = 0.7
     private static let limit = 6000
 
-    static func render(_ ref: PDFValue, reader: PDFFileReader, mask: Bool) -> CGContext? {
-        let info = reader.dict(ref)
-        guard var width = reader.resolve(info["Width"]).int, var height = reader.resolve(info["Height"]).int, width > 0, height > 0
+    static func render(_ ref: PDFValue, store: PDFObjects, mask: Bool) -> CGContext? {
+        let info = store.dict(ref)
+        guard var width = store.resolve(info["Width"]).int, var height = store.resolve(info["Height"]).int, width > 0, height > 0
         else { return nil }
         let shrink = Double(limit) / Double(max(width, height))
         if shrink < 1 {
             width = max(1, Int(Double(width) * shrink))
             height = max(1, Int(Double(height) * shrink))
         }
-        var writer = PDFFileWriter()
-        let image = writer.copy(ref, from: reader)
-        let data = writer.page(
-            box: CGRect(x: 0, y: 0, width: width, height: height),
-            resources: ["XObject": .dict(["Im": image])],
+        let data = PDFStore.page(
+            CGRect(x: 0, y: 0, width: width, height: height),
             content: Data("\(mask ? "0 g " : "")\(width) 0 0 \(height) 0 0 cm /Im Do".utf8)
-        )
+        ) { ["XObject": .dict(["Im": $0.copy(ref, from: store)])] }
         guard let pdf = CGPDFDocument.open(data)?.page(at: 1), let context = canvas(width: width, height: height)
         else { return nil }
         if mask {
@@ -53,7 +50,7 @@ enum ImageCodec {
     }
 
     static func picture(_ image: ContentImage, in content: PageContent) -> CGImage? {
-        render(image.ref, reader: content.reader, mask: image.isMask)?.makeImage()
+        render(image.ref, store: content.store, mask: image.isMask)?.makeImage()
     }
 
     static func cropped(_ image: ContentImage, in content: PageContent, to unit: CGRect, into builder: inout PageBuilder)
@@ -64,6 +61,7 @@ enum ImageCodec {
         let pixels = full.pixels(of: unit)
         guard !pixels.isEmpty, let part = full.cropping(to: pixels), let context = canvas(part),
               let object = image.isMask ? mask(context, into: &builder) : xobject(context, into: &builder) else { return nil }
+        keep(image.ref, in: object, store: builder.store)
         let kept = CGRect(
             x: pixels.minX / size.width,
             y: 1 - pixels.maxY / size.height,
@@ -71,6 +69,11 @@ enum ImageCodec {
             height: pixels.height / size.height
         )
         return (object, kept)
+    }
+
+    static func keep(_ original: PDFValue, in made: PDFValue, store: PDFStore) {
+        guard let oc = store.dict(original)["OC"] else { return }
+        store.update(made) { $0["OC"] = oc }
     }
 
     static func xobject(_ image: CGImage, into builder: inout PageBuilder) -> PDFValue? {

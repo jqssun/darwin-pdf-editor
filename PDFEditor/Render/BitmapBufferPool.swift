@@ -75,7 +75,6 @@ final class BitmapBufferPool: @unchecked Sendable {
             )
         }
 
-        /// provider keeps lease alive
         func finish() -> CGImage? {
             stateLock.lock()
             guard storage != nil, !didFinish else {
@@ -167,7 +166,6 @@ final class BitmapBufferPool: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// smallest that fits
     private func bestBufferIndex(for byteCount: Int) -> Int? {
         var bestFit: Int?
         var bestUndersized: Int?

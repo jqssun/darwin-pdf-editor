@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 struct PrintLayout {
     let rotated: Bool
@@ -34,13 +33,7 @@ enum PrintSettings {
     }
 
     @MainActor
-    static func operation(for document: PDFDocument, name: String) -> NSPrintOperation? {
-        guard let copy = document.dataRepresentation().flatMap(PDFDocument.init(data:)) else { return nil }
-        for index in 0 ..< copy.pageCount {
-            for annotation in copy.page(at: index)?.annotations ?? [] where !annotation.shouldPrint {
-                annotation.shouldDisplay = false
-            }
-        }
+    static func operation(for editor: DocumentEditor, name: String) -> NSPrintOperation {
         let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo()
         info.topMargin = 0
         info.bottomMargin = 0
@@ -48,7 +41,7 @@ enum PrintSettings {
         info.rightMargin = 0
         info.isHorizontallyCentered = false
         info.isVerticallyCentered = false
-        let operation = NSPrintOperation(view: PrintView(document: copy), printInfo: info)
+        let operation = NSPrintOperation(view: PrintView(drawing: PageDrawing(editor: editor)), printInfo: info)
         operation.jobTitle = name
         operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsPreview])
         operation.printPanel.addAccessoryController(PrintScaleController())
@@ -57,11 +50,11 @@ enum PrintSettings {
 }
 
 final class PrintView: NSView {
-    private let document: PDFDocument
+    private let drawing: PageDrawing
     private var index = 0
 
-    init(document: PDFDocument) {
-        self.document = document
+    init(drawing: PageDrawing) {
+        self.drawing = drawing
         super.init(frame: .zero)
     }
 
@@ -71,7 +64,7 @@ final class PrintView: NSView {
 
     override func knowsPageRange(_ range: NSRangePointer) -> Bool {
         setFrameSize(NSPrintOperation.current?.printInfo.paperSize ?? .zero)
-        range.pointee = NSRange(location: 1, length: document.pageCount)
+        range.pointee = NSRange(location: 1, length: drawing.doc.pageCount)
         return true
     }
 
@@ -81,12 +74,12 @@ final class PrintView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let page = document.page(at: index), let context = NSGraphicsContext.current?.cgContext else { return }
+        guard let page = drawing.doc.page(at: index), let context = NSGraphicsContext.current?.cgContext else { return }
         let area = NSPrintOperation.current?.printInfo.imageablePageBounds ?? bounds
         let layout = PrintLayout(page: page.displaySize, area: area, scale: PrintSettings.custom ? PrintSettings.percent / 100 : nil)
         context.saveGState()
         context.concatenate(layout.transform)
-        page.draw(with: .cropBox, to: context)
+        drawing.draw(page, printing: true, in: context)
         context.restoreGState()
     }
 }

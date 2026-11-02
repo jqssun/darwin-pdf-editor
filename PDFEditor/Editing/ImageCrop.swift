@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 import SwiftUI
 
 @MainActor
@@ -27,12 +26,12 @@ final class ImageCrop: ObservableObject {
     private var beeps = true
     private var closed = false
 
-    init(_ frame: CGRect, on page: PDFPage, index: Int, editor: DocumentEditor) {
+    init(_ frame: CGRect, on page: Page, index: Int, editor: DocumentEditor) {
         self.index = index
         image = frame
         area = frame
         initial = frame
-        bounds = page.bounds(for: .cropBox)
+        bounds = page.cropBox
         let undo = editor.undoManager
         undo.beginUndoGrouping()
         undo.registerUndo(withTarget: self) { [weak editor] crop in
@@ -146,7 +145,6 @@ final class ImageCrop: ObservableObject {
         FrameHandle.draw(around: area, zoom: zoom, in: context)
     }
 
-    /// area wider than page stays put on that axis
     private static func _shift(_ delta: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
         low <= high ? min(max(delta, low), high) : 0
     }

@@ -1,10 +1,8 @@
 import AppKit
 import ImageIO
-import PDFKit
 import UniformTypeIdentifiers
 
 enum ImagePDF {
-    /// one page per image
     static func make(_ sources: [CGImageSource]) -> Data? {
         guard let canvas = PDFCanvas() else { return nil }
         for source in sources {
@@ -27,7 +25,7 @@ enum ImagePDF {
     }
 
     static func make(from pasteboard: NSPasteboard) -> Data? {
-        if let pdf = pasteboard.data(forType: .pdf), PDFDocument(data: pdf) != nil {
+        if let pdf = pasteboard.data(forType: .pdf), (try? PDFFileReader(data: pdf)) != nil {
             return pdf
         }
         let files = pasteboard.readObjects(

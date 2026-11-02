@@ -1,6 +1,5 @@
 import AppKit
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 @MainActor
@@ -25,16 +24,16 @@ final class MeasureToolTests: XCTestCase {
         XCTAssertEqual(tool.vertices, [CGPoint(x: 100, y: 100)])
         click(tool, page, 300, 100, editor)
         click(tool, page, 300, 300, editor)
-        XCTAssertTrue(page.annotations.isEmpty)
+        XCTAssertTrue(page.annots.isEmpty)
         click(tool, page, 110, 104, editor)
 
-        let area = try XCTUnwrap(page.annotations.first as? PolyMeasureAnnotation)
-        XCTAssertEqual(area.kind, .area)
+        let area = try XCTUnwrap(page.annots.first)
+        XCTAssertEqual(MeasureKind(area), .area)
         XCTAssertEqual(area.vertices, [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100), CGPoint(x: 300, y: 300)])
         XCTAssertEqual(area.contents, millimeters.area(20000))
         XCTAssertEqual(tool.placed, 0)
         editor.undoManager.undo()
-        XCTAssertTrue(page.annotations.isEmpty)
+        XCTAssertTrue(page.annots.isEmpty)
         XCTAssertFalse(editor.undoManager.canUndo)
     }
 
@@ -45,49 +44,39 @@ final class MeasureToolTests: XCTestCase {
         tool.drag(hit(page, 300, 104), editor: editor)
         tool.end(hit(page, 300, 104), editor: editor)
 
-        let line = try XCTUnwrap(page.annotations.first as? DistanceAnnotation)
-        XCTAssertEqual(line.from, CGPoint(x: 100, y: 100))
-        XCTAssertEqual(line.to, CGPoint(x: 300, y: 100))
+        let line = try XCTUnwrap(page.annots.first)
+        XCTAssertEqual(MeasureKind(line), .distance)
+        XCTAssertEqual(line.line?.start, CGPoint(x: 100, y: 100))
+        XCTAssertEqual(line.line?.end, CGPoint(x: 300, y: 100))
         XCTAssertEqual(line.contents, "71")
-        XCTAssertTrue(line.bounds.contains(CGPoint(x: 200, y: 100)))
+        XCTAssertTrue(line.rect.contains(CGPoint(x: 200, y: 100)))
 
         tool.begin(hit(page, 100, 200), editor: editor)
         tool.end(hit(page, 110, 200), editor: editor)
-        XCTAssertEqual(page.annotations.count, 1)
+        XCTAssertEqual(page.annots.count, 1)
     }
 
-    private func makeSession(pages: Int = 1, format: MeasureFormat? = nil) throws -> (DocumentEditor, MeasureSession, PDFPage) {
-        let document = try XCTUnwrap(PDFDocument(data: makePDF()))
-        for index in 1 ..< pages {
-            try document.insert(XCTUnwrap(PDFDocument(data: makePDF())?.page(at: 0)), at: index)
-        }
+    private func makeSession() throws -> (DocumentEditor, MeasureSession, Page) {
+        let doc = try Doc(data: makePDF())
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
-        let editor = DocumentEditor(document: document, undoManager: undoManager)
+        let editor = DocumentEditor(doc: doc, undoManager: undoManager)
         let session = editor.session(MeasureSession.self)
-        session.change(format ?? millimeters, name: "Setup")
+        session.change(millimeters, name: "Setup")
         undoManager.removeAllActions()
-        return try (editor, session, XCTUnwrap(document.page(at: 0)))
+        return try (editor, session, XCTUnwrap(doc.page(at: 0)))
     }
 
-    private func click(
-        _ tool: PageTool,
-        _ page: PDFPage,
-        _ x: CGFloat,
-        _ y: CGFloat,
-        _ editor: DocumentEditor,
-        zoom: CGFloat = 1,
-        index: Int = 0
-    ) {
-        tool.begin(hit(page, x, y, zoom: zoom, index: index), editor: editor)
-        tool.end(hit(page, x, y, zoom: zoom, index: index), editor: editor)
+    private func click(_ tool: PageTool, _ page: Page, _ x: CGFloat, _ y: CGFloat, _ editor: DocumentEditor) {
+        tool.begin(hit(page, x, y), editor: editor)
+        tool.end(hit(page, x, y), editor: editor)
     }
 
-    private func hit(_ page: PDFPage, _ x: CGFloat, _ y: CGFloat, zoom: CGFloat = 1, index: Int = 0, option: Bool = false) -> PageHit {
+    private func hit(_ page: Page, _ x: CGFloat, _ y: CGFloat) -> PageHit {
         let event = NSEvent.mouseEvent(
             with: .leftMouseDown,
             location: .zero,
-            modifierFlags: option ? [.option] : [],
+            modifierFlags: [],
             timestamp: 0,
             windowNumber: 0,
             context: nil,
@@ -95,11 +84,7 @@ final class MeasureToolTests: XCTestCase {
             clickCount: 1,
             pressure: 1
         )!
-        return PageHit(page: page, index: index, point: CGPoint(x: x, y: y), zoom: zoom, event: event)
-    }
-
-    private func value(_ annotation: PDFAnnotation, _ key: String) -> Any? {
-        annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: key))
+        return PageHit(page: page, index: 0, point: CGPoint(x: x, y: y), zoom: 1, event: event)
     }
 
     private func makePDF() -> Data {

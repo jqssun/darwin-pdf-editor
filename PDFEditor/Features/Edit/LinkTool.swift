@@ -2,22 +2,22 @@ import AppKit
 import PDFKit
 
 enum LinkEditing {
-    static let unspecified = CGPoint(x: kPDFDestinationUnspecifiedValue, y: kPDFDestinationUnspecifiedValue)
-
-    static func make(_ bounds: CGRect, pasteboard: NSPasteboard) -> PDFAnnotation {
-        let link = PDFAnnotation(bounds: bounds, forType: .link, withProperties: nil)
-        link.setValue(4, forAnnotationKey: .flags)
-        let border = PDFBorder()
-        border.style = .solid
-        border.lineWidth = 0
-        link.border = border
-        let defaults = UserDefaults.standard
+    static func make(_ rect: CGRect, lines: [CGRect] = [], in doc: Doc, pasteboard: NSPasteboard) -> Annot {
+        let link = Annot.make("Link", rect: rect, in: doc)
+        link["Border"] = .array([.int(0), .int(0), .int(0)])
+        if lines.count > 1 { link.quads = lines.map(Quad.init) }
         let pasted = pasteboard.string(forType: .string).flatMap(URL.init(string:))
-            .flatMap { ["http", "https"].contains($0.scheme) ? $0 : nil }
-        if let url = pasted ?? (defaults.integer(forKey: EditSettings.linkType) == 2 ? URL(string: "https://") : nil) {
-            link.action = PDFActionURL(url: url)
-        }
+            .flatMap { ["http", "https"].contains($0.scheme) ? $0.absoluteString : nil }
+        if let pasted { link["A"] = uri(pasted) }
         return link
+    }
+
+    static func uri(_ url: String) -> PDFValue {
+        .dict(["S": .name("URI"), "URI": .string(Data(url.utf8))])
+    }
+
+    static func goTo(_ destination: PDFValue) -> PDFValue {
+        .dict(["S": .name("GoTo"), "D": destination])
     }
 }
 
@@ -26,11 +26,11 @@ final class LinkTool: PageTool {
     private enum Gesture {
         case area(start: CGPoint, end: CGPoint)
         case text
-        case frame(FrameDrag)
+        case frame(FrameDrag, AnnotationShape)
     }
 
     unowned let session: EditSession
-    private(set) var selected: PDFAnnotation?
+    private(set) var selected: Annot?
     private(set) var selectedIndex = 0
     private(set) var picking = false
     private let text = TextSelectTool()
@@ -49,20 +49,22 @@ final class LinkTool: PageTool {
         gesturePage = hit.index
         if picking {
             picking = false
-            _setAction(PDFActionGoTo(destination: PDFDestination(page: hit.page, at: hit.point)), type: 1)
+            _setAction(LinkEditing.goTo(editor.doc.destination(page: hit.index, point: hit.point)), type: 1)
             return
         }
-        if let selected, selected.page == hit.page, let handle = FrameHandle.at(hit.point, around: selected.bounds, zoom: hit.zoom) {
-            gesture = .frame(FrameDrag(selected.bounds, start: hit.point, handle: handle))
+        if let selected, selected.page == hit.page, let handle = FrameHandle.at(hit.point, around: selected.rect, zoom: hit.zoom) {
+            gesture = .frame(FrameDrag(selected.rect, start: hit.point, handle: handle), AnnotationShape(selected))
+            editor.begin()
             return
         }
-        if let link = hit.page.annotations.last(where: { $0.type == "Link" && $0.bounds.insetBy(dx: -2, dy: -2).contains(hit.point) }) {
+        if let link = hit.annotation(where: { $0.subtype == "Link" }) {
             select(link, on: hit.index)
-            gesture = .frame(FrameDrag(link.bounds, start: hit.point))
+            gesture = .frame(FrameDrag(link.rect, start: hit.point), AnnotationShape(link))
+            editor.begin()
             return
         }
         deselect()
-        if EditSession.isText(at: hit) {
+        if session.isText(at: hit) {
             gesture = .text
             text.begin(hit, editor: editor)
         } else {
@@ -76,8 +78,8 @@ final class LinkTool: PageTool {
             gesture = .area(start: start, end: hit.point)
         case .text:
             text.drag(hit, editor: editor)
-        case let .frame(drag):
-            selected?.bounds = drag.frame(at: hit.point)
+        case let .frame(drag, shape):
+            if let selected { shape.apply(to: selected, bounds: drag.frame(at: hit.point)) }
         default:
             return
         }
@@ -95,20 +97,13 @@ final class LinkTool: PageTool {
             if rect.width >= 3, rect.height >= 3 { create(rect, on: gesturePage) }
         case .text:
             text.end(hit, editor: editor)
-            guard let selection = text.selection, let page = selection.pages.first else { return }
-            let rect = selection.lineRects(on: page).reduce(CGRect.null) { $0.union($1) }
+            guard let selection = text.selection, let index = selection.indices.min() else { return }
+            let lines = selection.lineRects(at: index)
+            let rect = lines.reduce(CGRect.null) { $0.union($1) }
             text.deactivate(editor: editor)
-            if !rect.isNull { create(rect, on: editor.document.index(for: page)) }
-        case let .frame(drag):
-            let original = drag.original
-            guard let link = selected, link.bounds != original else { return }
-            let final = link.bounds
-            editor.perform(
-                drag.name,
-                on: selectedIndex,
-                change: { _ in link.bounds = final },
-                revert: { _ in link.bounds = original }
-            )
+            if !rect.isNull { create(rect, lines: lines, on: index) }
+        case let .frame(drag, _):
+            if selected?.rect != drag.original { editor.commit(drag.name) } else { editor.cancel() }
         case nil:
             break
         }
@@ -128,31 +123,33 @@ final class LinkTool: PageTool {
     }
 
     func deactivate(editor: DocumentEditor) {
+        if case .frame = gesture { editor.cancel() }
+        gesture = nil
         picking = false
         deselect()
         text.deactivate(editor: editor)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         text.draw(on: page, zoom: zoom, in: context)
-        let links = page.annotations.filter { $0.type == "Link" && $0 !== selected }.map(\.bounds)
+        let links = page.annots.filter { $0.subtype == "Link" && $0 != selected }.map(\.rect)
         EditSession.outline(links, zoom: zoom, alpha: 0.6, in: context)
-        if case let .area(start, end) = gesture, session.editor.document.index(for: page) == gesturePage {
+        if case let .area(start, end) = gesture, page.index == gesturePage {
             EditSession.outline([CGRect(corners: start, end)], zoom: zoom, in: context)
         }
         if let selected, selected.page == page {
-            FrameHandle.draw(around: selected.bounds, zoom: zoom, in: context)
+            FrameHandle.draw(around: selected.rect, zoom: zoom, in: context)
         }
     }
 
-    func create(_ rect: CGRect, on index: Int) {
-        guard let page = session.editor.document.page(at: index) else { return }
-        let link = LinkEditing.make(rect, pasteboard: session.pasteboard)
+    func create(_ rect: CGRect, lines: [CGRect] = [], on index: Int) {
+        guard let page = session.editor.doc.page(at: index) else { return }
+        let link = LinkEditing.make(rect, lines: lines, in: session.editor.doc, pasteboard: session.pasteboard)
         session.editor.add([link], to: page, name: String(localized: "Add Link"))
         select(link, on: index)
     }
 
-    func select(_ link: PDFAnnotation, on index: Int) {
+    func select(_ link: Annot, on index: Int) {
         let previous = selectedIndex
         selected = link
         selectedIndex = index
@@ -169,27 +166,33 @@ final class LinkTool: PageTool {
     }
 
     func delete() {
-        guard let link = selected, let page = link.page else { return }
+        guard let link = selected else { return }
         deselect()
-        session.editor.remove([link], from: page, name: String(localized: "Delete"))
+        session.editor.remove([link], name: String(localized: "Delete"))
     }
 
     var url: String? {
-        (selected?.action as? PDFActionURL)?.url?.absoluteString
+        guard let selected else { return nil }
+        let action = selected.dict["A"], store = selected.store
+        guard store.lookup(action, "S").name == "URI", let raw = store.lookup(action, "URI").data else { return nil }
+        return String(decoding: raw, as: UTF8.self)
     }
 
     var target: Int? {
-        (selected?.action as? PDFActionGoTo).flatMap(\.destination.page).map { session.editor.document.index(for: $0) }
+        guard let selected else { return nil }
+        let action = selected.dict["A"], store = selected.store
+        let goTo = store.lookup(action, "S").name == "GoTo" ? store.lookup(action, "D") : nil
+        return selected.doc.destination(goTo ?? selected.dict["Dest"])?.page
     }
 
     func link(to url: String) {
         guard let value = URL(string: url.trimmingCharacters(in: .whitespaces)) else { return NSSound.beep() }
-        _setAction(PDFActionURL(url: value), type: 2)
+        _setAction(LinkEditing.uri(value.absoluteString), type: 2)
     }
 
     func link(toPage index: Int) {
-        guard let page = session.editor.document.page(at: index) else { return NSSound.beep() }
-        _setAction(PDFActionGoTo(destination: PDFDestination(page: page, at: LinkEditing.unspecified)), type: 1)
+        guard session.editor.doc.pages.indices.contains(index) else { return NSSound.beep() }
+        _setAction(LinkEditing.goTo(session.editor.doc.destination(page: index, point: nil)), type: 1)
     }
 
     func pickDestination() {
@@ -197,16 +200,13 @@ final class LinkTool: PageTool {
         session.changed()
     }
 
-    private func _setAction(_ action: PDFAction, type: Int) {
+    private func _setAction(_ action: PDFValue, type: Int) {
         UserDefaults.standard.set(type, forKey: EditSettings.linkType)
         guard let link = selected else { return }
-        let old = link.action
-        session.editor.perform(
-            String(localized: "Edit Link"),
-            on: selectedIndex,
-            change: { _ in link.action = action },
-            revert: { _ in link.action = old }
-        )
+        session.editor.perform(String(localized: "Edit Link")) {
+            link["A"] = action
+            link["Dest"] = nil
+        }
         session.changed()
     }
 }

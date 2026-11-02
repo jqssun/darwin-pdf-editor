@@ -4,8 +4,8 @@ import Foundation
 enum PageRaster {
     static let maxPixels: CGFloat = 50_000_000
 
-    static func open(_ data: Data, page index: Int = 0) -> CGPDFPage? {
-        CGPDFDocument.open(data)?.page(at: index + 1)
+    static func open(_ data: Data) -> CGPDFPage? {
+        CGPDFDocument.open(data)?.page(at: 1)
     }
 
     static func render(_ page: CGPDFPage, dpi: CGFloat, gray: Bool = true) -> CGImage? {
@@ -20,20 +20,6 @@ enum PageRaster {
         context.clip(to: page.getBoxRect(.cropBox))
         context.drawPDFPage(page)
         return context.makeImage()
-    }
-}
-
-enum PageWriter {
-    /// redraws page content
-    static func page(from page: CGPDFPage, media: CGRect? = nil, original: Bool = true, draw: (CGContext) -> Void = { _ in }) -> Data? {
-        PDFCanvas.page(media ?? page.getBoxRect(.mediaBox), crop: media ?? page.getBoxRect(.cropBox)) { context in
-            if original {
-                context.saveGState()
-                context.drawPDFPage(page)
-                context.restoreGState()
-            }
-            draw(context)
-        }
     }
 }
 

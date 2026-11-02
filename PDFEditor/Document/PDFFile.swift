@@ -17,7 +17,7 @@ final class PDFFile: PageRendering, @unchecked Sendable {
     init?(data: Data, password: String = "") {
         let signpost = OSSignposter.reader.beginInterval("DocumentOpen", id: OSSignposter.reader.makeSignpostID())
         defer { OSSignposter.reader.endInterval("DocumentOpen", signpost) }
-        guard let document = Self._open(data, password: password) else { return nil }
+        guard let document = CGPDFDocument.open(data, password: password) else { return nil }
         self.data = data
         self.password = password
         self.document = document
@@ -54,18 +54,10 @@ final class PDFFile: PageRendering, @unchecked Sendable {
 
     func reopen() {
         queue.async { [self] in
-            if let fresh = Self._open(data, password: password) {
+            if let fresh = CGPDFDocument.open(data, password: password) {
                 document = fresh
             }
         }
-    }
-
-    private static func _open(_ data: Data, password: String) -> CGPDFDocument? {
-        let document = CGPDFDocument.open(data)
-        if let document, document.isEncrypted, !document.isUnlocked {
-            _ = document.unlockWithPassword(password)
-        }
-        return document
     }
 
     private static func rasterize(page: CGPDFPage, request: RenderRequest, pool: BitmapBufferPool) -> CGImage? {
@@ -100,7 +92,6 @@ extension CGPDFPage {
         return turns == 90 || turns == 270 ? CGSize(width: box.height, height: box.width) : box.size
     }
 
-    /// page space to display space
     var displayTransform: CGAffineTransform {
         getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: displaySize), rotate: 0, preserveAspectRatio: true)
     }

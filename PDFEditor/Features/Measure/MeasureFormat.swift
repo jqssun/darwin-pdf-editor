@@ -104,7 +104,6 @@ struct Fraction: Equatable {
 
 enum MeasureScale: Equatable {
     case oneToN(Double)
-    /// inches
     case imperial(paper: Double, real: Double, factor: Double)
     case measured(Double)
 
@@ -313,32 +312,42 @@ extension MeasureFormat {
         "in": 1, "\"": 1, "ft": 12, "'": 12, "yd": 36, "mi": 63360
     ]
 
-    var measure: [String: Any] {
-        let inchesPerUnit = Measurement(value: 1, unit: unit.length).converted(to: .inches).value
-        let digits = unit == .millimeters ? 1 : 100
-        let last: [String: Any] = style == .fractional && !unit.isMetric
-            ? ["/U": "in", "/C": unit == .feet ? 12 : 1, "/F": "/F", "/D": precision]
-            : ["/U": unit.symbol, "/C": 1, "/D": digits]
-        let distance: [[String: Any]] = unit == .feet && style == .fractional ? [["/U": "ft", "/C": 1], last] : [last]
-        return [
-            "/Type": "/Measure",
-            "/Subtype": "/RL",
-            "/R": scaleText,
-            "/X": [["/U": unit.symbol, "/C": factor / 72 / inchesPerUnit]],
-            "/D": distance,
-            "/A": [["/U": "sq \(unit.symbol)", "/C": 1, "/D": digits]]
-        ]
+    var measure: PDFValue {
+        let perUnit = Measurement(value: 1, unit: unit.length).converted(to: .inches).value
+        let rounding: [String: PDFValue] = unit == .millimeters ? ["F": .name("R")] : ["D": .int(100)]
+        let last = style == .fractional && !unit.isMetric
+            ? Self._number("in", unit == .feet ? 12 : 1, ["F": .name("F"), "D": .int(precision)])
+            : Self._number(unit.symbol, 1, rounding)
+        let distance = unit == .feet && style == .fractional ? [Self._number("ft", 1), last] : [last]
+        return .dict([
+            "Type": .name("Measure"),
+            "Subtype": .name("RL"),
+            "R": .text(scaleText),
+            "X": .array([Self._number(unit.symbol, factor / 72 / perUnit)]),
+            "D": .array(distance),
+            "A": .array([Self._number("sq \(unit.symbol)", 1, rounding)])
+        ])
     }
 
-    static func recovered(from measure: [String: Any]) -> (scale: MeasureScale, unit: MeasureUnit?)? {
-        guard let x = (measure["/X"] as? [Any])?.first as? [String: Any], let cx = _double(x["/C"]) else { return nil }
-        let d = (measure["/D"] as? [Any])?.first as? [String: Any]
-        let label = (d?["/U"] ?? x["/U"]) as? String ?? ""
-        guard let inches = inchesPerLabel[label.trimmingCharacters(in: .whitespaces)] else { return nil }
-        let factor = cx * (d.flatMap { _double($0["/C"]) } ?? 1) * inches * 72
+    init?(_ measure: PDFValue, in store: PDFObjects) {
+        let info = store.dict(measure)
+        let x = store.dict(store.array(info["X"]).first)
+        let d = store.array(info["D"]).map { store.dict($0) }
+        let label = store.resolve(d.first?["U"] ?? x["U"]).text?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard let cx = store.resolve(x["C"]).number, let inches = Self.inchesPerLabel[label] else { return nil }
+        let factor = cx * (d.first.flatMap { store.resolve($0["C"]).number } ?? 1) * inches * 72
         guard factor > 0 else { return nil }
-        let unit = MeasureUnit(symbol: label)
-        return (_scale(ratio: measure["/R"] as? String ?? "", factor: factor), unit)
+        self = .lastUsed
+        unit = MeasureUnit(symbol: label) ?? unit
+        scale = Self._scale(ratio: store.resolve(info["R"]).text ?? "", factor: factor)
+        if !unit.isMetric, let last = d.last {
+            style = store.resolve(last["F"]).name == "F" ? .fractional : .decimal
+            if style == .fractional, let den = store.resolve(last["D"]).int, Self.precisions.contains(den) { precision = den }
+        }
+    }
+
+    private static func _number(_ label: String, _ factor: Double, _ extra: [String: PDFValue] = [:]) -> PDFValue {
+        .dict(extra.merging(["U": .text(label), "C": .real(factor)]) { $1 })
     }
 
     private static func _scale(ratio: String, factor: Double) -> MeasureScale {
@@ -351,9 +360,5 @@ extension MeasureFormat {
             if MeasureFormat(scale: imperial, unit: .feet, style: .fractional, precision: 32).scaleText == ratio { return imperial }
         }
         return .measured(factor)
-    }
-
-    private static func _double(_ value: Any?) -> Double? {
-        (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
     }
 }

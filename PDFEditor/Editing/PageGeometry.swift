@@ -1,12 +1,10 @@
 import CoreGraphics
-import PDFKit
 
-/// page space
 struct PageGeometry {
     let toView: CGAffineTransform
 
-    init(page: PDFPage, zoom: CGFloat) {
-        toView = page.transform(for: .cropBox)
+    init(page: Page, zoom: CGFloat) {
+        toView = page.transform
             .concatenating(CGAffineTransform(a: zoom, b: 0, c: 0, d: -zoom, tx: 0, ty: page.displaySize.height * zoom))
     }
 
@@ -24,12 +22,6 @@ struct PageGeometry {
 
     func pageRect(_ rect: CGRect) -> CGRect {
         rect.applying(toView.inverted())
-    }
-}
-
-extension PDFPage {
-    var displaySize: CGSize {
-        bounds(for: .cropBox).applying(transform(for: .cropBox)).size
     }
 }
 

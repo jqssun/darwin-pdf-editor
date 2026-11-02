@@ -89,35 +89,39 @@ enum TextRecognizer {
 }
 
 enum TextLayer {
-    static func write(_ words: [RecognizedWord], on page: CGPDFPage) -> Data? {
-        let size = page.displaySize
+    static func apply(_ words: [RecognizedWord], to page: Page) throws {
+        let size = page.displaySize, back = page.transform.inverted()
         let font = CTFontCreateWithName("Helvetica" as CFString, 1, nil)
         let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font)
-        return PageWriter.page(from: page) { context in
-            context.concatenate(page.displayTransform.inverted())
-            context.setTextDrawingMode(.invisible)
-            for word in words {
-                let box = CGRect(
-                    x: word.box.minX * size.width,
-                    y: word.box.minY * size.height,
-                    width: word.box.width * size.width,
-                    height: word.box.height * size.height
-                )
-                let line = CTLineCreateWithAttributedString(NSAttributedString(string: word.text, attributes: [
-                    NSAttributedString.Key(kCTFontAttributeName as String): font,
-                    NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
-                ]))
-                let width = CTLineGetTypographicBounds(line, nil, nil, nil)
-                guard width > 0, box.width > 0, box.height > 0 else { continue }
-                let scaleY = box.height / (ascent + descent)
-                context.saveGState()
-                context.translateBy(x: box.minX, y: box.minY + descent * scaleY)
-                context.scaleBy(x: box.width / width, y: scaleY)
-                context.textMatrix = .identity
-                context.textPosition = .zero
-                CTLineDraw(line, context)
-                context.restoreGState()
+        do {
+            try page.overlay { context in
+                context.concatenate(back)
+                context.setTextDrawingMode(.invisible)
+                for word in words {
+                    let box = CGRect(
+                        x: word.box.minX * size.width,
+                        y: word.box.minY * size.height,
+                        width: word.box.width * size.width,
+                        height: word.box.height * size.height
+                    )
+                    let line = CTLineCreateWithAttributedString(NSAttributedString(string: word.text, attributes: [
+                        NSAttributedString.Key(kCTFontAttributeName as String): font,
+                        NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+                    ]))
+                    let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+                    guard width > 0, box.width > 0, box.height > 0 else { continue }
+                    let scaleY = box.height / (ascent + descent)
+                    context.saveGState()
+                    context.translateBy(x: box.minX, y: box.minY + descent * scaleY)
+                    context.scaleBy(x: box.width / width, y: scaleY)
+                    context.textMatrix = .identity
+                    context.textPosition = .zero
+                    CTLineDraw(line, context)
+                    context.restoreGState()
+                }
             }
+        } catch {
+            throw ScanError.render
         }
     }
 }

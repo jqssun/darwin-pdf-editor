@@ -1,5 +1,4 @@
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 enum XFAFixture {
@@ -67,19 +66,14 @@ enum XFAFixture {
 
 @MainActor
 final class FormsXFATests: XCTestCase {
-    private func editor(_ data: Data) throws -> DocumentEditor {
-        try DocumentEditor(document: XCTUnwrap(SourcedDocument(data: data)), undoManager: UndoManager())
-    }
-
-    private func field(_ name: String, _ editor: DocumentEditor) throws -> FormField {
-        let widget = try XCTUnwrap(FormField.widgets(in: editor.document).first { $0.fieldName == name })
-        return try XCTUnwrap(FormField(widget, in: editor.document))
+    private func field(_ name: String, _ editor: DocumentEditor) throws -> Field {
+        try FormsFixture.field(name, editor.doc)
     }
 
     private func data(_ file: Data) throws -> XMLElement {
-        let reader = try PDFFileReader(data: file)
-        let xfa = try XCTUnwrap(reader.resolve(reader.dict(reader.dict(reader.trailer["Root"])["AcroForm"])["XFA"]).array)
-        let packet = try reader.decoded(xfa[5])
+        let doc = try Doc(data: file)
+        let xfa = try XCTUnwrap(doc.store.resolve(doc.store.dict(doc.acroForm)["XFA"]).array)
+        let packet = try doc.store.decoded(xfa[5])
         return try XCTUnwrap(XMLDocument(data: packet).rootElement()?.elements(
             forLocalName: "data",
             uri: "http://www.xfa.org/schema/xfa-data/1.0/"
@@ -91,8 +85,8 @@ final class FormsXFATests: XCTestCase {
     }
 
     func testHybridFormWritesAcroFormValuesIntoDatasets() throws {
-        let editor = try editor(XFAFixture.form())
-        let filler = FormFiller()
+        let editor = try FormsFixture.editor(XFAFixture.form())
+        let filler = editor.formFiller
         try filler.set(field("form1[0].Page1[0].Name[0]", editor), to: "Jane", editor: editor)
         try filler.set(field("form1[0].Page1[0].Amount[0]", editor), to: " 12.50 ", editor: editor)
         try filler.set(field("form1[0].Page1[0].Agree[0]", editor), to: "1", editor: editor)
@@ -100,7 +94,7 @@ final class FormsXFATests: XCTestCase {
         try filler.set(field("form1[0].Page1[0].Many[0]", editor), selection: [0, 2], editor: editor)
         try filler.set(field("form1[0].#subform[0].Loose[0]", editor), to: "free", editor: editor)
 
-        let saved = try XCTUnwrap(editor.document.fileData)
+        let saved = try editor.doc.saved()
         let root = try data(saved)
         XCTAssertEqual(value(root, "form1/Page1/Name"), "Jane")
         XCTAssertEqual(value(root, "form1/Page1/Amount"), "12.5")
@@ -110,16 +104,16 @@ final class FormsXFATests: XCTestCase {
         XCTAssertEqual(value(root, "form1/Loose"), "free")
         XCTAssertTrue(try root.nodes(forXPath: ".//Skip").isEmpty)
 
-        let back = try self.editor(saved)
-        XCTAssertEqual(try field("form1[0].Page1[0].Choice[0]", back).value, "2")
-        try FormFiller().set(field("form1[0].Page1[0].Agree[0]", back), to: FormField.off, editor: back)
-        XCTAssertEqual(try value(data(XCTUnwrap(back.document.fileData)), "form1/Page1/Agree"), "0")
+        let back = try FormsFixture.editor(saved)
+        XCTAssertEqual(try field("form1[0].Page1[0].Choice[0]", back).string, "2")
+        try back.formFiller.set(field("form1[0].Page1[0].Agree[0]", back), to: Field.off, editor: back)
+        XCTAssertEqual(try value(data(back.doc.saved()), "form1/Page1/Agree"), "0")
     }
 
     func testDynamicFormKeepsDatasetsAndWarns() throws {
-        let editor = try editor(XFAFixture.form(render: "required"))
-        try FormFiller().set(field("form1[0].Page1[0].Name[0]", editor), to: "Jane", editor: editor)
-        XCTAssertEqual(try value(data(XCTUnwrap(editor.document.fileData)), "form1/Page1/Name"), "old")
-        XCTAssertEqual(XFAForm.open(editor.document).notice, .dynamic)
+        let editor = try FormsFixture.editor(XFAFixture.form(render: "required"))
+        try editor.formFiller.set(field("form1[0].Page1[0].Name[0]", editor), to: "Jane", editor: editor)
+        XCTAssertEqual(try value(data(editor.doc.saved()), "form1/Page1/Name"), "old")
+        XCTAssertEqual(editor.formFiller.notice, .dynamic)
     }
 }

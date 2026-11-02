@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 import SwiftUI
 
 @MainActor
@@ -24,7 +23,7 @@ class VertexTool: PageTool, ObservableObject {
         }
     }
 
-    private(set) var page: PDFPage?
+    private(set) var page: Page?
     private(set) var index = 0
     private(set) var dragging = false
     private var before: [CGPoint] = []
@@ -61,7 +60,7 @@ class VertexTool: PageTool, ObservableObject {
         return point.aligned(to: anchor, within: 20 / hit.zoom)
     }
 
-    func finish(_ vertices: [CGPoint], on page: PDFPage, at index: Int, editor: DocumentEditor) {}
+    func finish(_ vertices: [CGPoint], on page: Page, at index: Int, editor: DocumentEditor) {}
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         ignoring = false
@@ -151,7 +150,7 @@ class VertexTool: PageTool, ObservableObject {
         }
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, vertices.count == 1, let start = vertices.first else { return }
         let arm = 15 / zoom
         context.saveGState()

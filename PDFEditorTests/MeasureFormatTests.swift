@@ -43,10 +43,10 @@ final class MeasureFormatTests: XCTestCase {
 
     func testShoelaceAreaAndOpenPerimeter() {
         let triangle = [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100), CGPoint(x: 300, y: 300)]
-        XCTAssertEqual(PolyMeasureAnnotation.area(triangle), 20000)
-        XCTAssertEqual(PolyMeasureAnnotation.area(triangle.reversed()), 20000)
-        XCTAssertEqual(PolyMeasureAnnotation.perimeter(triangle), 400)
-        XCTAssertEqual(PolyMeasureAnnotation.perimeter(triangle + [triangle[0]]), 400 + 200 * 2.squareRoot(), accuracy: 1e-9)
+        XCTAssertEqual(MeasureArt.area(triangle), 20000)
+        XCTAssertEqual(MeasureArt.area(triangle.reversed()), 20000)
+        XCTAssertEqual(MeasureArt.perimeter(triangle), 400)
+        XCTAssertEqual(MeasureArt.perimeter(triangle + [triangle[0]]), 400 + 200 * 2.squareRoot(), accuracy: 1e-9)
     }
 
     func testParsingLengths() throws {

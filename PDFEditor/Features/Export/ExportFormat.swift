@@ -67,10 +67,6 @@ struct ExportError: LocalizedError {
         )
     }
 
-    static var cannotFlatten: Self {
-        Self(errorDescription: String(localized: "This document cannot be flattened"))
-    }
-
     static var noSummary: Self {
         Self(
             errorDescription: String(
@@ -81,6 +77,10 @@ struct ExportError: LocalizedError {
 
     static var mergeFailed: Self {
         Self(errorDescription: String(localized: "Documents merge failed"))
+    }
+
+    static var pendingSignature: Self {
+        Self(errorDescription: String(localized: "Save the document first to apply its pending digital signature."))
     }
 
     static var incorrectPassword: Self {

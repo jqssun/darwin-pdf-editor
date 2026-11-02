@@ -1,4 +1,3 @@
-import PDFKit
 import SwiftUI
 
 struct ScanToolbar: View {
@@ -65,7 +64,7 @@ struct ScanOptions: View {
     private func _apply(_ tool: ScanTool) -> some View {
         Button(tool.action) { sheet = tool }
             .sheet(item: $sheet) { tool in
-                ScanPagesSheet(tool: tool, session: session, count: editor.document.pageCount, current: model.currentPage) { pages in
+                ScanPagesSheet(tool: tool, session: session, count: editor.doc.pageCount, current: model.currentPage) { pages in
                     session.run(tool, on: pages)
                 }
             }
@@ -73,7 +72,7 @@ struct ScanOptions: View {
 
     private var _status: LocalizedStringKey {
         let number = model.currentPage + 1
-        guard let page = editor.document.page(at: model.currentPage) else { return "" }
+        guard let page = editor.doc.page(at: model.currentPage) else { return "" }
         return session.recognizer.hasText(page) ? "Page \(number) already has selectable text." : "There is no selectable text on page \(number)."
     }
 }

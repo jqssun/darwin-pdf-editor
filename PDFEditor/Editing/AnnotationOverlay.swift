@@ -1,9 +1,8 @@
 import AppKit
 import CoreImage
-import PDFKit
 
 final class AnnotationOverlay: NSView {
-    var page: PDFPage? {
+    var page: Page? {
         didSet { needsDisplay = true }
     }
 
@@ -15,7 +14,6 @@ final class AnnotationOverlay: NSView {
         }
     }
 
-    /// sibling below overlay
     let blend = BlendOverlay()
 
     override var needsDisplay: Bool {
@@ -49,14 +47,23 @@ final class AnnotationOverlay: NSView {
         editor?.tool.draw(on: page, zoom: zoom, in: context)
     }
 
-    func draw(_ page: PDFPage, multiplied: Bool, in context: CGContext) {
+    func draw(_ page: Page, multiplied: Bool, in context: CGContext) {
+        guard let editor else { return }
         context.concatenate(PageGeometry(page: page, zoom: zoom).toView)
-        if !multiplied { editor?.tool.drawUnder(on: page, zoom: zoom, in: context) }
-        for annotation in page.annotations + (editor?.tool.previews(on: page) ?? [])
-            where annotation.shouldDisplay && annotation.type != "Popup" && annotation.multiplies == multiplied
-            && editor?.tool.hides(annotation) != true
+        if !multiplied { editor.tool.drawUnder(on: page, zoom: zoom, in: context) }
+        let previews = editor.tool.previews(on: page)
+        let dirty = editor.dirty
+        for annot in page.annots + previews
+            where annot.isVisible && AnnotationArt.multiplies(annot) == multiplied && !editor.tool.hides(annot)
         {
-            annotation.draw(with: .cropBox, in: context)
+            context.saveGState()
+            let live = previews.contains(annot) || dirty.contains(annot.num)
+            if let draw = live ? AnnotationArt.drawer(for: annot) : nil {
+                draw(context)
+            } else if !editor.renderer.draw(annot, in: context) {
+                AnnotationArt.drawer(for: annot)?(context)
+            }
+            context.restoreGState()
         }
     }
 }

@@ -1,27 +1,9 @@
 import AppKit
 @preconcurrency import JavaScriptCore
 import OSLog
-import PDFKit
 
 @MainActor
 final class FormScripts {
-    struct Changes {
-        fileprivate(set) var pages: Set<Int> = []
-        fileprivate var steps: [(redo: () -> Void, undo: () -> Void)] = []
-
-        var isEmpty: Bool {
-            steps.isEmpty
-        }
-
-        func redo() {
-            steps.forEach { $0.redo() }
-        }
-
-        func undo() {
-            steps.reversed().forEach { $0.undo() }
-        }
-    }
-
     struct Alert: Equatable {
         let message: String
         let title: String
@@ -49,25 +31,23 @@ final class FormScripts {
     var present: @MainActor (Alert) -> Int = FormScripts._present
     var println: @MainActor (String) -> Void = { FormScripts.logger.info("\($0, privacy: .public)") }
     var calculate = true
-    let document: PDFDocument
+    let doc: Doc
     let context: JSContext
     var actions: FormActions
     private var bridge: JSValue?
-    private weak var editor: DocumentEditor?
-    private var changes: Changes?
-    private var touched: Set<Int> = []
-    private var stored: Set<String> = []
-    private var index: (fields: [String: FormField], names: [String])?
+    private(set) weak var editor: DocumentEditor?
+    private var index: (fields: [String: Field], names: [String])?
+    private var running = false
     private var pending = false
     private var calculating = false
     private var source: String?
     private var current: String?
     private var alerts = 0
 
-    init?(document: PDFDocument) {
-        let actions = FormActions(document: document)
+    init?(doc: Doc) {
+        let actions = FormActions(doc: doc)
         guard !actions.isEmpty, let context = JSContext() else { return nil }
-        self.document = document
+        self.doc = doc
         self.actions = actions
         self.context = context
         Self._limit(context)
@@ -76,12 +56,11 @@ final class FormScripts {
             MainActor.assumeIsolated { self?.println(message) }
         }
         _install()
-        _ = _entry(nil) {
+        _entry(nil) {
             for script in actions.document {
                 var event = Event(name: "Open", type: "Doc")
                 _run(script, &event)
             }
-            stored = _formatted
         }
     }
 
@@ -89,18 +68,18 @@ final class FormScripts {
         _index().names
     }
 
-    func field(_ name: String) -> FormField? {
+    func field(_ name: String) -> Field? {
         _index().fields[name]
     }
 
-    func group(_ name: String) -> [FormField] {
+    func group(_ name: String) -> [Field] {
         if let field = field(name) { return [field] }
         let prefix = name + "."
         return names.filter { $0.hasPrefix(prefix) }.compactMap(field)
     }
 
-    func keystrokes(_ field: FormField) -> InlineEditor.Filter? {
-        guard let script = actions.script("K", field: field.name) else { return nil }
+    func keystrokes(_ field: Field) -> InlineEditor.Filter? {
+        guard let script = actions.script("K", field: field) else { return nil }
         return { [weak self] text, range, change in
             guard let self else { return Self._replace(text, range, change) }
             var event = Event(
@@ -111,7 +90,7 @@ final class FormScripts {
                 selStart: range.location,
                 selEnd: range.upperBound
             )
-            _ = _entry(editor) { _run(script, &event) }
+            _entry(editor) { _run(script, &event) }
             guard event.rc else { return nil }
             let length = (text as NSString).length
             let start = min(max(event.selStart, 0), length)
@@ -119,19 +98,19 @@ final class FormScripts {
         }
     }
 
-    func commit(_ field: FormField, value: String, editor: DocumentEditor) -> Changes {
+    func commit(_ field: Field, value: String, editor: DocumentEditor) {
         _entry(editor) {
             source = field.name
-            if value != field.value { assign(field, value) }
+            if value != field.string { assign(field, value) }
         }
     }
 
-    func check(_ field: FormField, states: [Bool], editor: DocumentEditor) -> Changes {
+    func check(_ field: Field, states: [Bool], editor: DocumentEditor) {
         _entry(editor) {
             source = field.name
             guard states != field.states else { return }
-            if let script = actions.script("V", field: field.name) {
-                let value = zip(field.widgets, states).first { $0.1 }?.0.buttonWidgetStateString ?? FormField.off
+            if let script = actions.script("V", field: field) {
+                let value = zip(field.widgets, states).first { $0.1 }?.0.onState ?? Field.off
                 var event = Event(name: "Validate", target: field.name, value: value)
                 _run(script, &event)
                 guard event.rc else { return }
@@ -140,40 +119,38 @@ final class FormScripts {
         }
     }
 
-    func refresh(editor: DocumentEditor) -> Changes {
-        _entry(editor) {
-            pending = true
-            stored = _formatted
-        }
+    func recalculate(editor: DocumentEditor) {
+        _entry(editor) { pending = true }
     }
 
-    func focus(_ widget: PDFAnnotation, editor: DocumentEditor) {
-        _ = _widget("Fo", "Focus", widget, editor)
+    func focus(_ widget: Annot, editor: DocumentEditor) {
+        _widget("Fo", "Focus", widget, editor)
     }
 
-    func blur(_ widget: PDFAnnotation, editor: DocumentEditor) {
-        _ = _widget("Bl", "Blur", widget, editor)
+    func blur(_ widget: Annot, editor: DocumentEditor) {
+        _widget("Bl", "Blur", widget, editor)
     }
 
-    func mouseDown(_ widget: PDFAnnotation, editor: DocumentEditor) -> Changes {
+    func mouseDown(_ widget: Annot, editor: DocumentEditor) {
         _widget("D", "Mouse Down", widget, editor)
     }
 
-    func mouseUp(_ widget: PDFAnnotation, editor: DocumentEditor) -> Changes {
+    func mouseUp(_ widget: Annot, editor: DocumentEditor) {
         _widget(actions.script("A", widget: widget) == nil ? "U" : "A", "Mouse Up", widget, editor)
     }
 
-    func record(_ pages: [Int], redo: @escaping () -> Void, undo: @escaping () -> Void) {
-        redo()
-        touched.formUnion(pages)
-        changes?.pages.formUnion(pages)
-        changes?.steps.append((redo, undo))
+    func display(_ field: Field) -> String? {
+        guard let script = actions.script("F", field: field) else { return nil }
+        let value = field.string
+        var event = Event(name: "Format", target: field.name, value: value)
+        _run(script, &event)
+        return event.rc && event.value != value ? event.value : nil
     }
 
-    func assign(_ field: FormField, _ value: String) {
+    func assign(_ field: Field, _ value: String) {
         var value = value
         for (trigger, name) in [("K", "Keystroke"), ("V", "Validate")] {
-            guard let script = actions.script(trigger, field: field.name) else { continue }
+            guard let script = actions.script(trigger, field: field) else { continue }
             var event = Event(name: name, target: field.name, value: value, willCommit: true)
             _run(script, &event)
             guard event.rc else { return }
@@ -182,19 +159,17 @@ final class FormScripts {
         store(field, value)
     }
 
-    func store(_ field: FormField, _ value: String) {
+    func store(_ field: Field, _ value: String) {
         guard !field.isButton else { return store(field, states: field.states(for: value)) }
-        let old = field.value
-        guard value != old else { return }
-        record(field.pages, redo: { field.apply(value) }, undo: { field.apply(old) })
-        _stored(field)
+        guard value != field.string else { return }
+        field.fill(value)
+        pending = true
     }
 
-    func store(_ field: FormField, states: [Bool]) {
-        let before = field.states
-        guard states != before else { return }
-        record(field.pages, redo: { field.restore(states) }, undo: { field.restore(before) })
-        _stored(field)
+    func store(_ field: Field, states: [Bool]) {
+        guard states != field.states else { return }
+        field.set(states: states)
+        pending = true
     }
 
     func calculateNow() {
@@ -203,7 +178,7 @@ final class FormScripts {
     }
 
     func navigate(to page: Int) {
-        guard page >= 0, page < document.pageCount else { return }
+        guard doc.pages.indices.contains(page) else { return }
         editor?.navigation.send(page)
     }
 
@@ -219,41 +194,34 @@ final class FormScripts {
         }
     }
 
-    private func _entry(_ editor: DocumentEditor?, _ body: () -> Void) -> Changes {
+    private func _entry(_ editor: DocumentEditor?, _ body: () -> Void) {
         if let editor { self.editor = editor }
-        guard changes == nil else {
-            body()
-            return Changes()
+        guard !running else { return body() }
+        running = true
+        defer {
+            running = false
+            source = nil
         }
-        changes = Changes()
         index = nil
         alerts = 0
-        body()
-        _calculate()
-        _format()
-        let out = changes ?? Changes()
-        changes = nil
-        source = nil
-        if let editor = self.editor { touched.forEach(editor.redraw) }
-        touched = []
-        return out
-    }
-
-    private func _widget(_ trigger: String, _ name: String, _ widget: PDFAnnotation, _ editor: DocumentEditor) -> Changes {
-        guard let script = actions.script(trigger, widget: widget) else { return Changes() }
-        return _entry(editor) {
-            var event = Event(name: name, target: widget.fieldName, value: widget.fieldName.flatMap(field)?.value ?? "")
-            _run(script, &event)
+        guard let editor = self.editor else {
+            body()
+            return _calculate()
+        }
+        editor.fill {
+            body()
+            _calculate()
         }
     }
 
-    private var _formatted: Set<String> {
-        Set(actions.fields.filter { $0.value["F"] != nil }.keys)
-    }
-
-    private func _stored(_ field: FormField) {
-        stored.insert(field.name)
-        pending = true
+    private func _widget(_ trigger: String, _ name: String, _ widget: Annot, _ editor: DocumentEditor) {
+        self.editor = editor
+        guard let script = actions.script(trigger, widget: widget) else { return }
+        let field = widget.field
+        _entry(editor) {
+            var event = Event(name: name, target: field.name, value: field.string)
+            _run(script, &event)
+        }
     }
 
     private func _calculate() {
@@ -265,27 +233,11 @@ final class FormScripts {
         }
         for _ in 0 ..< 8 where pending {
             pending = false
-            for name in actions.order {
-                guard let script = actions.script("C", field: name), let field = field(name) else { continue }
-                var event = Event(name: "Calculate", target: name, source: source, value: field.value)
+            for field in actions.order {
+                guard let script = actions.script("C", field: field) else { continue }
+                var event = Event(name: "Calculate", target: field.name, source: source, value: field.string)
                 _run(script, &event)
-                if event.rc, event.value != field.value { assign(field, event.value) }
-            }
-        }
-    }
-
-    private func _format() {
-        let names = stored
-        stored = []
-        for name in names {
-            guard let script = actions.script("F", field: name), let field = field(name) else { continue }
-            let value = field.value
-            var event = Event(name: "Format", target: name, value: value)
-            _run(script, &event)
-            let shown = event.rc && event.value != value ? FormWidget.Shown(value: value, text: event.value) : nil
-            for widget in field.widgets.compactMap({ $0 as? FormWidget }) where widget.shown != shown {
-                let old = widget.shown
-                record(field.pages, redo: { widget.shown = shown }, undo: { widget.shown = old })
+                if event.rc, event.value != field.string { assign(field, event.value) }
             }
         }
     }
@@ -321,19 +273,10 @@ final class FormScripts {
         name.flatMap { bridge?.invokeMethod("field", withArguments: [$0]) } ?? NSNull()
     }
 
-    private func _index() -> (fields: [String: FormField], names: [String]) {
+    private func _index() -> (fields: [String: Field], names: [String]) {
         if let index { return index }
-        var widgets: [String: [PDFAnnotation]] = [:]
-        var names: [String] = []
-        for widget in FormField.widgets(in: document) {
-            guard let name = widget.fieldName, !name.isEmpty else { continue }
-            if widgets[name] == nil { names.append(name) }
-            widgets[name, default: []].append(widget)
-        }
-        let fields = Dictionary(uniqueKeysWithValues: widgets.compactMap { name, list in
-            list[0].fieldKind.map { (name, FormField(name: name, kind: $0, widgets: list)) }
-        })
-        let built = (fields, names)
+        let fields = doc.fields.filter { $0.kind != nil && !$0.name.isEmpty }
+        let built = (Dictionary(fields.map { ($0.name, $0) }) { first, _ in first }, fields.map(\.name))
         index = built
         return built
     }
@@ -397,7 +340,6 @@ final class FormScripts {
         global.deleteProperty("__bridge")
     }
 
-    /// alert waits use no cpu time
     private func _alert(_ alert: Alert) -> Int {
         alerts += 1
         return alerts > Self.alertLimit ? 1 : present(alert)
@@ -415,7 +357,6 @@ final class FormScripts {
     private typealias _Terminate = @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool
     private typealias _SetLimit = @convention(c) (JSContextGroupRef?, Double, _Terminate?, UnsafeMutableRawPointer?) -> Void
 
-    /// cpu time based
     private static func _limit(_ context: JSContext) {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else { return }
         unsafeBitCast(symbol, to: _SetLimit.self)(JSContextGetGroup(context.jsGlobalContextRef), limit, { _, _ in true }, nil)
@@ -436,13 +377,5 @@ final class FormScripts {
         buttons.forEach { panel.addButton(withTitle: $0.0) }
         let index = panel.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
         return buttons.indices.contains(index) ? buttons[index].1 : 1
-    }
-}
-
-extension FormField {
-    init(name: String, kind: FieldKind, widgets: [PDFAnnotation]) {
-        self.name = name
-        self.kind = kind
-        self.widgets = widgets
     }
 }

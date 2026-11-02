@@ -19,10 +19,10 @@ final class ExportTests: XCTestCase {
     }
 
     func testRotatedPageImageSwapsAxes() throws {
-        let document = try XCTUnwrap(PDFDocument(data: makePDF(pages: [""], size: CGSize(width: 100, height: 200))))
-        try XCTUnwrap(document.page(at: 0)).rotation = 90
+        let page = try XCTUnwrap(Doc(data: makePDF(pages: [""], size: CGSize(width: 100, height: 200))).page(at: 0))
+        page.setRotation(90)
 
-        let size = try Exporter.pixelSize(of: XCTUnwrap(document.page(at: 0)))
+        let size = PageDrawing.pixels(of: page, scale: Exporter.dpi / 72)
         XCTAssertEqual(size.width, 834)
         XCTAssertEqual(size.height, 417)
     }
@@ -34,7 +34,7 @@ final class ExportTests: XCTestCase {
     }
 
     func testSetPasswordEncryptsDocument() throws {
-        let locked = try XCTUnwrap(Exporter.encrypted(makePDF(pages: ["alpha", "beta"]), password: "secret"))
+        let locked = try Exporter.encrypted(makePDF(pages: ["alpha", "beta"]), password: "secret")
 
         let document = try XCTUnwrap(PDFDocument(data: locked))
         XCTAssertTrue(document.isEncrypted)
@@ -45,10 +45,9 @@ final class ExportTests: XCTestCase {
     }
 
     func testMergeConcatenatesPagesInOrder() throws {
-        let first = try XCTUnwrap(PDFDocument(data: makePDF(pages: ["a1", "a2"])))
-        let second = try XCTUnwrap(PDFDocument(data: makePDF(pages: ["b1", "b2", "b3"])))
+        let sources: [(data: Data, password: String)] = [(makePDF(pages: ["a1", "a2"]), ""), (makePDF(pages: ["b1", "b2", "b3"]), "")]
 
-        let merged = try XCTUnwrap(PDFDocument(data: XCTUnwrap(Exporter.merged([first, second]))))
+        let merged = try XCTUnwrap(PDFDocument(data: Exporter.merged(sources)))
 
         XCTAssertEqual(merged.pageCount, 5)
         XCTAssertEqual((0 ..< 5).map { merged.page(at: $0)?.string }, ["a1", "a2", "b1", "b2", "b3"])
@@ -81,38 +80,5 @@ final class ExportTests: XCTestCase {
         }
         context.closePDF()
         return data as Data
-    }
-
-    private func render(_ page: PDFPage) throws -> CGImage {
-        let size = page.displaySize
-        let context = try XCTUnwrap(CGContext(
-            data: nil,
-            width: Int(size.width),
-            height: Int(size.height),
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ))
-        context.setFillColor(.white)
-        context.fill(CGRect(origin: .zero, size: size))
-        page.draw(with: .cropBox, to: context)
-        return try XCTUnwrap(context.makeImage())
-    }
-
-    private func rgb(of image: CGImage, at point: CGPoint) throws -> (red: Int, green: Int, blue: Int) {
-        let context = try XCTUnwrap(CGContext(
-            data: nil,
-            width: image.width,
-            height: image.height,
-            bitsPerComponent: 8,
-            bytesPerRow: image.width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
-        let offset = Int(point.y) * image.width * 4 + Int(point.x) * 4
-        return (Int(bytes[offset]), Int(bytes[offset + 1]), Int(bytes[offset + 2]))
     }
 }

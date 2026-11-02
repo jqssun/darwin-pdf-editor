@@ -1,17 +1,16 @@
 import AppKit
-import PDFKit
 
 struct PageHit {
-    let page: PDFPage
+    let page: Page
     let index: Int
     let point: CGPoint
     let zoom: CGFloat
     let event: NSEvent
 
-    func annotation(where match: (PDFAnnotation) -> Bool) -> PDFAnnotation? {
+    func annotation(where match: (Annot) -> Bool) -> Annot? {
         let slack = 4 / zoom
-        return page.annotations.reversed().first {
-            $0.shouldDisplay && match($0) && $0.bounds.insetBy(dx: -slack, dy: -slack).contains(point)
+        return page.annots.reversed().first {
+            $0.isVisible && match($0) && $0.rect.insetBy(dx: -slack, dy: -slack).contains(point)
         }
     }
 }
@@ -61,23 +60,23 @@ protocol PageTool: AnyObject {
     func begin(_ hit: PageHit, editor: DocumentEditor)
     func drag(_ hit: PageHit, editor: DocumentEditor)
     func end(_ hit: PageHit, editor: DocumentEditor)
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext)
-    func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext)
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext)
+    func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext)
     func command(_ selector: Selector, editor: DocumentEditor) -> Bool
     func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu?
     func can(_ command: PageCommand, editor: DocumentEditor) -> Bool
     func perform(_ command: PageCommand, editor: DocumentEditor)
-    func hides(_ annotation: PDFAnnotation) -> Bool
-    func previews(on page: PDFPage) -> [PDFAnnotation]
-    func accessory(for page: PDFPage, current: NSView?) -> NSView?
+    func hides(_ annotation: Annot) -> Bool
+    func previews(on page: Page) -> [Annot]
+    func accessory(for page: Page, current: NSView?) -> NSView?
     func pressure(_ event: NSEvent)
     func deactivate(editor: DocumentEditor)
 }
 
 extension PageTool {
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {}
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {}
 
-    func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext) {}
+    func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {}
 
     func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
         false
@@ -93,15 +92,15 @@ extension PageTool {
 
     func perform(_ command: PageCommand, editor: DocumentEditor) {}
 
-    func hides(_ annotation: PDFAnnotation) -> Bool {
+    func hides(_ annotation: Annot) -> Bool {
         false
     }
 
-    func previews(on page: PDFPage) -> [PDFAnnotation] {
+    func previews(on page: Page) -> [Annot] {
         []
     }
 
-    func accessory(for page: PDFPage, current: NSView?) -> NSView? {
+    func accessory(for page: Page, current: NSView?) -> NSView? {
         nil
     }
 

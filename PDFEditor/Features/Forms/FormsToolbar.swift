@@ -7,7 +7,6 @@ struct FormsToolbar: View {
     var body: some View {
         HStack(spacing: 2) {
             ForEach(FormsTool.allCases) { tool in
-                // signature opens picker first so toggle would flip on before pick
                 if tool == .signature {
                     ToolButton(tool.title, symbol: tool.symbol, active: session.tool == tool) { session.toggle(tool) }
                 } else {

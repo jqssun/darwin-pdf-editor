@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 @MainActor
 final class PolygonTool: VertexTool, AnnotatingTool {
@@ -44,36 +43,40 @@ final class PolygonTool: VertexTool, AnnotatingTool {
         super.command(selector, editor: editor) || leave(selector, editor: editor)
     }
 
-    override func finish(_ vertices: [CGPoint], on page: PDFPage, at index: Int, editor: DocumentEditor) {
-        editor.add([_make(vertices)], to: page, name: shape.params.name)
+    override func finish(_ vertices: [CGPoint], on page: Page, at index: Int, editor: DocumentEditor) {
+        let annot = _make(vertices, in: editor.doc)
+        AnnotationArt.refresh(annot)
+        editor.add([annot], to: page, name: shape.params.name)
     }
 
-    override func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    override func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         if page == self.page, vertices.count > 1 {
             let params = settings[shape.params]
             context.saveGState()
             params.prepare(context)
             context.setLineJoin(.round)
-            let path = Cloud.polygon(vertices, closed: false, width: params.width, intensity: params.cloud)
+            let path = Cloud.polygon(vertices, closed: false, width: params.width, intensity: _closed ? params.cloud : nil)
             context.paint(path, fill: _closed ? params.fill.ns : nil, hatch: _closed ? params.hatch : nil, stroke: params.color.ns)
             context.restoreGState()
         }
         super.draw(on: page, zoom: zoom, in: context)
     }
 
-    private func _make(_ vertices: [CGPoint]) -> StyledAnnotation {
-        let params = settings[shape.params]
-        let frame = Cloud.frame(vertices, width: params.width, intensity: params.cloud)
-        let annotation = StyledAnnotation(_closed ? .polygon : .polyLine, bounds: frame, author: settings.author)
-        annotation.vertices = vertices
-        annotation.stroke = params.color
+    private func _make(_ vertices: [CGPoint], in doc: Doc) -> Annot {
+        let kind = shape.params
+        let params = settings[kind]
+        let cloud = _closed ? params.cloud : nil
+        let frame = Cloud.frame(vertices, width: params.width, intensity: cloud)
+        let annot = Annot.make(_closed ? "Polygon" : "PolyLine", rect: frame, in: doc, author: settings.author)
+        annot.vertices = vertices
+        annot.stroke = params.faded(params.color, kind: kind)
         if _closed {
-            annotation.fill = params.fill
-            annotation.hatch = params.hatch
+            annot.fill = params.faded(params.fill, kind: kind)
+            annot.hatch = params.hatch
         }
-        annotation.border = PDFBorder(width: params.width, dash: params.border.dash)
-        annotation.opacity = params.opacity
-        annotation.cloud = params.cloud
-        return annotation
+        annot.setBorder(width: params.width, dash: params.border.dash)
+        annot.cloud = cloud
+        annot.intent = cloud == nil ? nil : "PolygonCloud"
+        return annot
     }
 }

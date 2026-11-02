@@ -4,7 +4,6 @@ import Foundation
 enum ContentDetector {
     static let dpi: CGFloat = 50
 
-    /// page space
     static func contentRect(of page: CGPDFPage) -> CGRect? {
         guard let ink = _Ink(page) else { return nil }
         let rowNoise = max(1, ink.width / 100), columnNoise = max(1, ink.height / 100)
@@ -23,7 +22,6 @@ enum ContentDetector {
         return display.applying(page.displayTransform.inverted()).standardized
     }
 
-    /// display space
     static func splitCut(of page: CGPDFPage) -> CGFloat? {
         let size = page.displaySize
         guard size.width > size.height, let ink = _Ink(page) else { return nil }
@@ -84,16 +82,64 @@ enum ContentDetector {
 }
 
 enum PageEdits {
-    /// cut is display space
-    static func split(_ page: CGPDFPage, at cut: CGFloat) -> [Data] {
-        let size = page.displaySize
-        let back = page.displayTransform.inverted()
-        return [CGRect(x: 0, y: 0, width: cut, height: size.height), CGRect(x: cut, y: 0, width: size.width - cut, height: size.height)]
-            .compactMap { PageWriter.page(from: page, media: $0.applying(back).standardized) }
+    static func split(_ page: Page, at cut: CGFloat) {
+        guard let index = page.index else { return }
+        let doc = page.doc, store = page.store, size = page.displaySize, back = page.transform.inverted()
+        let halves = [
+            CGRect(x: 0, y: 0, width: cut, height: size.height),
+            CGRect(x: cut, y: 0, width: size.width - cut, height: size.height)
+        ].map { $0.applying(back).standardized }
+        doc.materialize(page)
+        store.update(page.ref) { $0["Thumb"] = nil }
+        var dict = page.dict
+        for key in ["Annots", "B", "StructParents", "AA", "SeparationInfo"] {
+            dict[key] = nil
+        }
+        let ref = store.add(.dict(dict))
+        if let part = dict["DPart"], let last = store.dict(part)["End"] ?? store.dict(part)["Start"], last.ref == page.num {
+            store.update(part) { $0["End"] = ref }
+        }
+        doc.insert([ref], at: index + 1)
+        guard let other = ref.ref.flatMap(doc.page(num:)) else { return }
+        for (half, box) in zip([page, other], halves) {
+            for key in ["BleedBox", "TrimBox", "ArtBox"] {
+                guard let rect = store.resolve(half.dict[key]).rect else { continue }
+                let kept = rect.intersection(box)
+                half.setBox(key, to: kept.isNull || kept.isEmpty ? nil : kept)
+            }
+            half.setBox("MediaBox", to: box)
+            half.setBox("CropBox", to: box)
+        }
+        for annot in page.annots {
+            let anchor = _root(annot)
+            let center = CGPoint(x: anchor.rect.midX, y: anchor.rect.midY)
+            guard !halves[0].contains(center), halves[1].contains(center) else { continue }
+            page.remove(annot)
+            other.insert(annot)
+        }
     }
 
-    static func clearMargins(_ page: CGPDFPage, keeping content: CGRect, color: CGColor) -> Data? {
-        let crop = page.getBoxRect(.cropBox)
-        return PageWriter.page(from: page) { $0.fill(crop, outside: content.intersection(crop), color: color) }
+    private static func _root(_ annot: Annot) -> Annot {
+        var current = (annot.subtype == "Popup" ? annot.parent : nil) ?? annot
+        var seen: Set<Int> = [current.num]
+        while let next = current.dict["IRT"]?.ref.map({ Annot(num: $0, doc: annot.doc) }), seen.insert(next.num).inserted {
+            current = next
+        }
+        return current
+    }
+
+    static func clearMargins(_ page: Page, keeping content: CGRect, color: CGColor) throws {
+        let crop = page.cropBox
+        try page.overlay { $0.fill(crop, outside: content.intersection(crop), color: color) }
+    }
+}
+
+extension Page {
+    func overlay(_ draw: (CGContext) -> Void) throws {
+        guard let form = Appearance.form(cropBox, in: store, draw: draw) else { throw PDFFileReader.Unsupported() }
+        var builder = try PageBuilder(PageContent(page: self))
+        let name = builder.xobject(form, prefix: "Fm")
+        builder.appended = Data("q /\(name) Do Q\n".utf8)
+        try builder.build()
     }
 }

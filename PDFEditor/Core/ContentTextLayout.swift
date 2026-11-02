@@ -144,7 +144,6 @@ enum ContentTextLayout {
         text.unicodeScalars.first.map { $0.value >= 0x2E80 } ?? false
     }
 
-    /// pages come back from quartz as upright glyphs stacked in columns
     private static func _columns(_ glyphs: [ContentGlyph]) -> [ContentGlyph] {
         let boxes = glyphs.map { glyph -> CGRect? in
             guard !glyph.vertical, wide(glyph.text) else { return nil }

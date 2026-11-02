@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// right panel with search results
 struct SearchPanel: View {
     @ObservedObject var model: ReaderModel
     @State private var selection: SearchHit?

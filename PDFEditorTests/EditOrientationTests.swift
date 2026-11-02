@@ -40,7 +40,7 @@ final class EditOrientationTests: XCTestCase {
     private func replace(_ block: ContentTextBlock, in content: PageContent, with string: String) throws -> PageContent {
         let text = NSMutableAttributedString(attributedString: block.attributed())
         text.replaceCharacters(in: NSRange(location: 0, length: text.length), with: string)
-        return try PageContent(data: ContentEditing.text(
+        try ContentEditing.text(
             text,
             replacing: block,
             in: content,
@@ -48,7 +48,8 @@ final class EditOrientationTests: XCTestCase {
             top: nil,
             width: block.frame.width + 2,
             angle: block.angle
-        ))
+        )
+        return try PageContent(data: EditFixture.saved(content))
     }
 
     func testTextAtAnyAngleFormsBlockAndKeepsItsAngle() throws {

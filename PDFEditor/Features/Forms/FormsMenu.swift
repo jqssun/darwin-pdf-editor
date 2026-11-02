@@ -10,7 +10,7 @@ struct FormsMenu: View {
         }
         Divider()
         Button("Clear Form") { _clear() }
-            .disabled(FormField.widgets(in: editor.document).isEmpty)
+            .disabled(editor.doc.fields.isEmpty)
     }
 
     private func _clear() {

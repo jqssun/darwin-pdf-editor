@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,43 +8,46 @@ struct ExportActions {
     let name: String
     let window = NSApp.mainWindow
 
-    private var document: PDFDocument? {
-        editor?.document
-    }
-
     func export(_ format: ExportFormat) {
-        guard let document else { return }
+        guard let editor else { return }
         let panel = NSSavePanel()
-        let choice = FormatChoice(format: format, panel: panel, pages: document.pageCount)
+        let choice = FormatChoice(format: format, panel: panel, pages: editor.doc.pageCount)
         let picker = NSHostingView(rootView: FormatPicker(choice: choice))
         picker.frame.size = picker.fittingSize
         panel.accessoryView = picker
         Task {
-            guard let url = await _destination(panel, name: name), let data = document.fileData else { return }
+            guard let url = await _destination(panel, name: name) else { return }
             let format = choice.format
-            if await _perform("Exporting…", { try Exporter.write(data, as: format, to: url) }) {
-                UserDefaults.standard.set(format.rawValue, forKey: ExportFormat.lastKey)
+            let done = await _perform("Exporting…") {
+                if format.isImage {
+                    try await Exporter.writeImages(PageDrawing(editor: editor), as: format, to: url)
+                } else {
+                    let data = editor.store.data()
+                    let password = editor.doc.password
+                    try await Task.detached { try Exporter.write(data, password: password, as: format, to: url) }.value
+                }
             }
+            if done { UserDefaults.standard.set(format.rawValue, forKey: ExportFormat.lastKey) }
         }
     }
 
     func saveFlattened() {
-        guard let document else { return }
+        guard let editor, let copy = _copy(editor) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         Task {
-            guard let url = await _destination(panel, name: name), let data = document.fileData else { return }
+            guard let url = await _destination(panel, name: name) else { return }
             await _perform("Flattening Document…") {
-                guard let flat = Flattener.flatten(data)?.fileData else { throw ExportError.cannotFlatten }
-                try flat.write(to: url, options: .atomic)
+                let data = Flattener.flatten(copy)
+                try await Task.detached { try data.write(to: url, options: .atomic) }.value
             }
         }
     }
 
     func reduceFileSize() {
-        guard let document, DigitalSigning.confirmBreaking(document), let data = document.fileData else { return }
+        guard let editor, let copy = _copy(editor), DigitalSigning.confirmBreaking(editor.doc) else { return }
         var sheet: NSWindow?
-        let view = ReduceSizeView(model: ReduceModel(source: data)) { reduced in
+        let view = ReduceSizeView(model: ReduceModel(source: copy.store.data(), password: editor.doc.password)) { reduced in
             sheet.map(Sheet.close)
             guard let reduced else { return }
             let panel = NSSavePanel()
@@ -59,7 +61,7 @@ struct ExportActions {
     }
 
     func setPassword() {
-        guard let document, DigitalSigning.confirmBreaking(document) else { return }
+        guard let editor, let copy = _copy(editor), DigitalSigning.confirmBreaking(editor.doc) else { return }
         let alert = NSAlert()
         alert.messageText = String(localized: "Set Password")
         alert.informativeText = String(localized: "Please type the password below.")
@@ -82,17 +84,20 @@ struct ExportActions {
             else { return _fail(ExportError(errorDescription: String(localized: "Passwords do not match"))) }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
-            guard let url = await _destination(panel, name: name), let data = document.fileData else { return }
+            guard let url = await _destination(panel, name: name) else { return }
+            let data = copy.store.data()
+            let current = editor.doc.password
             await _perform("Exporting…") {
-                guard let locked = Exporter.encrypted(data, password: secret) else { throw CocoaError(.fileWriteUnknown) }
-                try locked.write(to: url, options: .atomic)
+                try await Task.detached {
+                    try Exporter.encrypted(data, password: secret, current: current).write(to: url, options: .atomic)
+                }.value
             }
         }
     }
 
     func exportSummary(_ format: AnnotationSummary.Format) {
-        guard let document else { return }
-        guard let summary = AnnotationSummary(document: document, name: name) else { return _fail(ExportError.noSummary) }
+        guard let editor else { return }
+        guard let summary = AnnotationSummary(editor: editor, name: name) else { return _fail(ExportError.noSummary) }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.type]
         Task {
@@ -103,7 +108,8 @@ struct ExportActions {
     }
 
     func print() {
-        guard let document, let operation = PrintSettings.operation(for: document, name: name) else { return }
+        guard let editor else { return }
+        let operation = PrintSettings.operation(for: editor, name: name)
         if let window {
             operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
         } else {
@@ -119,15 +125,22 @@ struct ExportActions {
         open.prompt = String(localized: "Merge")
         Task {
             guard await _run(open) == .OK, let first = open.urls.first else { return }
-            var documents: [PDFDocument] = []
+            var sources: [(data: Data, password: String)] = []
+            var signed: Doc?
             for url in open.urls {
-                guard let document = PDFDocument(url: url) else { return _fail(ExportError.mergeFailed) }
-                if document.isLocked {
-                    guard await _unlock(document, name: url.lastPathComponent) else { return _fail(ExportError.incorrectPassword) }
+                guard let data = try? Data(contentsOf: url) else { return _fail(ExportError.mergeFailed) }
+                do {
+                    let (doc, password) = try await _unlock(data, name: url.lastPathComponent)
+                    sources.append((data, password))
+                    if signed == nil, doc.isSigned { signed = doc }
+                } catch {
+                    return _fail(error)
                 }
-                documents.append(document)
             }
-            guard let data = Exporter.merged(documents) else { return _fail(ExportError.mergeFailed) }
+            if let signed, !DigitalSigning.confirmBreaking(signed) { return }
+            let merging = sources
+            guard let data = try? await Task.detached(operation: { try Exporter.merged(merging) }).value
+            else { return _fail(ExportError.mergeFailed) }
             let save = NSSavePanel()
             save.allowedContentTypes = [.pdf]
             guard let url = await _destination(save, name: Exporter.mergedName(first.deletingPathExtension().lastPathComponent))
@@ -136,9 +149,30 @@ struct ExportActions {
         }
     }
 
-    private func _unlock(_ document: PDFDocument, name: String) async -> Bool {
-        guard let password = await PasswordPrompt.ask(name, in: window) else { return false }
-        return document.unlock(withPassword: password)
+    private func _unlock(_ data: Data, name: String) async throws -> (Doc, String) {
+        do {
+            return try (Doc(data: data), "")
+        } catch is PDFFileReader.Locked {
+            guard let password = await PasswordPrompt.ask(name, in: window), let doc = try? Doc(data: data, password: password)
+            else { throw ExportError.incorrectPassword }
+            return (doc, password)
+        } catch {
+            throw ExportError.mergeFailed
+        }
+    }
+
+    private func _copy(_ editor: DocumentEditor) -> Doc? {
+        let doc = editor.doc
+        guard !editor.formFiller.signing.isPending else {
+            _fail(ExportError.pendingSignature)
+            return nil
+        }
+        guard let copy = try? Doc(data: doc.store.data(), password: doc.password) else {
+            _fail(CocoaError(.fileReadCorruptFile))
+            return nil
+        }
+        doc.preparers.forEach { $0(copy) }
+        return copy
     }
 
     private func _destination(_ panel: NSSavePanel, name: String) async -> URL? {
@@ -158,12 +192,18 @@ struct ExportActions {
     }
 
     @discardableResult
-    private func _perform(_ title: LocalizedStringKey, _ work: @escaping @Sendable () throws -> Void) async -> Bool {
+    private func _perform(_ title: LocalizedStringKey, _ work: () async throws -> Void) async -> Bool {
         let sheet = Sheet.show(ProgressView(title).padding(24), on: window)
-        let result = await Task.detached { Result { try work() } }.value
+        let failure: Error?
+        do {
+            try await work()
+            failure = nil
+        } catch {
+            failure = error
+        }
         Sheet.close(sheet)
-        guard case let .failure(error) = result else { return true }
-        _fail(error)
+        guard let failure else { return true }
+        _fail(failure)
         return false
     }
 

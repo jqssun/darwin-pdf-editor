@@ -9,14 +9,16 @@ final class ReduceModel: ObservableObject {
     }
 
     let source: Data
+    let password: String
     @Published var quality = ReduceQuality.saved {
         didSet { UserDefaults.standard.set(quality.dpi, forKey: ReduceQuality.key) }
     }
 
     @Published private(set) var states: [ReduceQuality: State] = [:]
 
-    init(source: Data) {
+    init(source: Data, password: String) {
         self.source = source
+        self.password = password
     }
 
     var result: Data? {
@@ -28,7 +30,8 @@ final class ReduceModel: ObservableObject {
         guard states[quality] == nil else { return }
         states[quality] = .reducing
         let source = source
-        let reduced = await Task.detached { FileSizeReducer.reduce(source, to: quality) }.value
+        let password = password
+        let reduced = await Task.detached { FileSizeReducer.reduce(source, password: password, to: quality) }.value
         states[quality] = reduced.map(State.reduced) ?? .cannotReduceMore
     }
 }

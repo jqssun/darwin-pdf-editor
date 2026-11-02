@@ -145,7 +145,6 @@ enum Cloud {
         return _quarters(a, b, radius: r).map { $0.applying(frame) }
     }
 
-    /// walks lower right quarter for vertices one bump apart
     private static func _quarters(_ a: CGFloat, _ b: CGFloat, radius r: CGFloat) -> [CGPoint] {
         let diamond = [CGPoint(x: a, y: 0), CGPoint(x: 0, y: -b), CGPoint(x: -a, y: 0), CGPoint(x: 0, y: b)]
         let step = 2 * r * cos(sweep)

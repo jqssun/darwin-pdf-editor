@@ -1,6 +1,5 @@
 import AppKit
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 @MainActor
@@ -22,21 +21,19 @@ final class FormsToolTests: XCTestCase {
     }
 
     func testMarkFallsBackToFifteenPointsCentered() throws {
-        let page = try XCTUnwrap(PDFDocument(data: FormsFixture.blank())?.page(at: 0))
+        let page = try XCTUnwrap(Doc(data: FormsFixture.blank()).page(at: 0))
         let rect = MarkTool.rect(around: CGPoint(x: 50.25, y: 60.75), on: page)
         XCTAssertEqual(rect, CGRect(x: 42.25, y: 53.25, width: 15, height: 15).integral.insetBy(dx: -0.5, dy: -0.5))
     }
 
     func testMarkSerializationRoundTripsIdentity() throws {
         let editor = try FormsFixture.editor(FormsFixture.blank())
-        let page = try XCTUnwrap(editor.document.page(at: 0))
+        let page = try XCTUnwrap(editor.doc.page(at: 0))
         MarkTool(.checkmark).begin(FormsFixture.hit(page, CGPoint(x: 50, y: 50)), editor: editor)
 
-        let data = try XCTUnwrap(editor.document.dataRepresentation())
-        let raw = try XCTUnwrap(FormsFixture.object(in: data, containing: "/Subtype /Stamp"))
-        XCTAssertTrue(raw.contains("/Name /Checkmark"), raw)
-        XCTAssertTrue(raw.contains("/AP"), raw)
-        let back = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
-        XCTAssertNotNil(MarkTool.mark(at: CGPoint(x: 50, y: 50), on: back))
+        let back = try XCTUnwrap(Doc(data: editor.doc.saved()).page(at: 0))
+        let mark = try XCTUnwrap(MarkTool.mark(at: CGPoint(x: 50, y: 50), on: back))
+        XCTAssertEqual(mark.icon, "Checkmark")
+        XCTAssertNotNil(mark.appearance)
     }
 }

@@ -1,18 +1,16 @@
 import AppKit
-import PDFKit
 
 @MainActor
 final class CropTool: PageTool, ImageCropDelegate {
-    let annotation: StyledAnnotation
+    let annotation: Annot
     let crop: ImageCrop
     private let image: CGImage
 
-    init?(_ annotation: PDFAnnotation, index: Int, editor: DocumentEditor) {
-        guard let styled = annotation as? StyledAnnotation, let page = annotation.page,
-              let image = ImageStamp.image(of: annotation)?.turned(annotation.rotation) else { return nil }
-        self.annotation = styled
+    init?(_ annot: Annot, index: Int, editor: DocumentEditor) {
+        guard let page = annot.page, let image = ImageStamp.image(of: annot)?.turned(annot.rotation) else { return nil }
+        annotation = annot
         self.image = image
-        crop = ImageCrop(annotation.bounds, on: page, index: index, editor: editor)
+        crop = ImageCrop(annot.rect, on: page, index: index, editor: editor)
         crop.delegate = self
     }
 
@@ -36,8 +34,8 @@ final class CropTool: PageTool, ImageCropDelegate {
         crop.command(selector, editor: editor)
     }
 
-    func hides(_ annotation: PDFAnnotation) -> Bool {
-        annotation === self.annotation
+    func hides(_ annotation: Annot) -> Bool {
+        annotation == self.annotation
     }
 
     func deactivate(editor: DocumentEditor) {
@@ -47,7 +45,7 @@ final class CropTool: PageTool, ImageCropDelegate {
         editor.redraw(page: crop.index)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == annotation.page else { return }
         crop.draw(zoom: zoom, in: context) { context.draw(image, in: $0) }
     }
@@ -79,24 +77,15 @@ final class CropTool: PageTool, ImageCropDelegate {
     private func _apply(editor: DocumentEditor) {
         guard crop.changed else { return }
         let target = annotation
-        let before = (art: target.art, bounds: target.bounds)
-        var art = before.art
-        if crop.trimmed, let piece = Self.cropped(image, frame: crop.image, crop: crop.area)?.turned(-target.rotation) {
-            art = ImageSignature(image: piece)
-        }
-        let after = (art: art, bounds: crop.area)
-        editor.perform(
-            String(localized: "Crop Image"),
-            on: crop.index,
-            change: { _ in
-                target.art = after.art
-                target.bounds = after.bounds
-            },
-            revert: { _ in
-                target.art = before.art
-                target.bounds = before.bounds
+        let area = crop.area
+        editor.perform(String(localized: "Crop Image")) {
+            if crop.trimmed, let piece = Self.cropped(image, frame: crop.image, crop: area),
+               let form = Appearance.form(area, in: editor.store, draw: { ImageSignature(image: piece).draw(in: area, context: $0) })
+            {
+                target.setAppearance(form)
             }
-        )
+            target.rect = area
+        }
     }
 
     private func _finish(editor: DocumentEditor) {

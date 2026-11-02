@@ -1,35 +1,20 @@
 import AppKit
-import PDFKit
 import SecurityInterface
 
-extension PDFAnnotationKey {
-    static let digitalField = PDFAnnotationKey(rawValue: "/" + DigitalSignature.tag)
-}
-
-final class DigitalStamp: Art, @unchecked Sendable {
-    let field: String
-    let identity: SecIdentity
+struct DigitalStamp: Art {
     let signer: String
     let date: Date
-    var failed = false
-
-    init(field: String, identity: SecIdentity, signer: String, date: Date) {
-        self.field = field
-        self.identity = identity
-        self.signer = signer
-        self.date = date
-    }
-
-    static func all(in document: PDFDocument) -> [DigitalStamp] {
-        document.annotations.compactMap { ($0 as? StyledAnnotation)?.art as? DigitalStamp }
-    }
 
     func draw(in rect: CGRect, context: CGContext) {
-        guard !failed else { return }
         let text = String(localized: "Digitally signed by \(signer)") + "\n" + date.formatted(date: .abbreviated, time: .shortened)
         let box = rect.insetBy(dx: 2, dy: 2)
         let styled = { (size: CGFloat) in
-            NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.black])
+            NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: size), NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(
+                    gray: 0,
+                    alpha: 1
+                )
+            ])
         }
         var size = min(box.height / 2.6, 14)
         while size > 4, FreeTextLayout.size(of: styled(size), maxWidth: .greatestFiniteMagnitude).width > box.width {
@@ -40,16 +25,86 @@ final class DigitalStamp: Art, @unchecked Sendable {
 }
 
 @MainActor
-enum DigitalSigning {
-    static func check(for widget: PDFAnnotation, in document: PDFDocument) -> SignatureCheck? {
-        guard let name = FormField(widget, in: document)?.name else { return nil }
-        return document.signatures?.checks.first { $0.field == name }
+final class DigitalSigning {
+    private unowned let doc: Doc
+    private var pending: [Int: DigitalSignature.Pending] = [:]
+    private var verified: (base: ObjectIdentifier?, checks: [SignatureCheck])?
+    private weak var undo: UndoManager?
+
+    init(doc: Doc) {
+        self.doc = doc
+        doc.finishers.append { [weak self] _, data in
+            try MainActor.assumeIsolated { try self?._finish(data) } ?? data
+        }
     }
 
-    static func isApplied(_ annotation: PDFAnnotation) -> Bool {
-        guard let stamp = (annotation as? StyledAnnotation)?.art as? DigitalStamp,
-              let document = annotation.page?.document else { return false }
-        return document.signatures?.fields.contains(stamp.field) == true
+    var checks: [SignatureCheck] {
+        let base = doc.store.reader.map(ObjectIdentifier.init)
+        if let verified, verified.base == base { return verified.checks }
+        let checks = DigitalSignature.checks(in: doc)
+        verified = (base, checks)
+        return checks
+    }
+
+    func check(for widget: Annot) -> SignatureCheck? {
+        let name = widget.field.name
+        return checks.first { $0.field == name }
+    }
+
+    var isPending: Bool {
+        !_live.isEmpty
+    }
+
+    func accepts(_ widget: Annot) -> Bool {
+        let field = widget.field.num
+        guard _live.contains(where: { $0.field != field }) else { return true }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Signature pending")
+        alert.informativeText = String(localized: "Save to apply the pending signature before signing again.")
+        alert.runModal()
+        return false
+    }
+
+    func place(_ identity: SecIdentity, into widget: Annot, editor: DocumentEditor) {
+        let field = widget.field
+        guard field.kind == .signature, accepts(widget) else { return }
+        var cert: SecCertificate?
+        SecIdentityCopyCertificate(identity, &cert)
+        let stamp = DigitalStamp(signer: cert.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? "", date: Date())
+        let marker = Data((0 ..< 16).map { _ in UInt8.random(in: 0 ... 255) })
+        var sig = 0
+        editor.fill(String(localized: "Add Signature")) {
+            editor.remove(SignaturePlacement.signatures(in: widget), name: String(localized: "Add Signature"))
+            let ref = editor.store.add(.dict(DigitalSignature.dictionary(for: field, identity: identity, date: stamp.date, marker: marker)))
+            sig = ref.ref ?? 0
+            field.value = ref
+            if let form = Appearance.form(widget.rect, in: editor.store, draw: { stamp.draw(in: widget.slot, context: $0) }) {
+                widget.setAppearance(form)
+            }
+            doc.updateForm { $0["SigFlags"] = .int(3) }
+            field.locked.forEach { $0.flags.insert(.readOnly) }
+        }
+        pending[widget.num] = DigitalSignature.Pending(field: field.num, sig: sig, marker: marker, identity: identity)
+        undo = editor.undoManager
+    }
+
+    private var _live: [DigitalSignature.Pending] {
+        let store = doc.store
+        return pending.values.filter { store.dict(store.ref($0.field))["V"]?.ref == $0.sig }
+    }
+
+    private func _finish(_ data: Data) throws -> Data {
+        let live = _live
+        guard !live.isEmpty else { return data }
+        var out = data
+        for item in live {
+            out = try DigitalSignature.sign(out, item)
+        }
+        pending = [:]
+        try doc.rebase(out)
+        undo?.removeAllActions()
+        verified = nil
+        return out
     }
 
     static func items(for check: SignatureCheck) -> [NSMenuItem] {
@@ -67,31 +122,14 @@ enum DigitalSigning {
         return lines.map { NSMenuItem(title: $0, action: nil, keyEquivalent: "") }
     }
 
-    static func sign(_ widget: PDFAnnotation, editor: DocumentEditor) {
-        guard let identity = _choose() else { return }
-        place(identity, into: widget, editor: editor)
+    static func sign(_ widget: Annot, editor: DocumentEditor) {
+        guard editor.formFiller.signing.accepts(widget), let identity = _choose() else { return }
+        editor.formFiller.signing.place(identity, into: widget, editor: editor)
         NSApp.sendAction(#selector(NSDocument.save(_:)), to: nil, from: nil)
     }
 
-    static func place(_ identity: SecIdentity, into widget: PDFAnnotation, editor: DocumentEditor) {
-        guard let field = FormField(widget, in: editor.document) else { return }
-        var cert: SecCertificate?
-        SecIdentityCopyCertificate(identity, &cert)
-        let stamp = StyledAnnotation(.stamp, bounds: widget.slot, author: AnnotateSettings.shared.author)
-        stamp.art = DigitalStamp(
-            field: field.name,
-            identity: identity,
-            signer: cert.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? "",
-            date: Date()
-        )
-        stamp.isSignature = true
-        stamp.setValue(field.name, forAnnotationKey: .digitalField)
-        SignaturePlacement.fill(widget, with: stamp, editor: editor)
-    }
-
-    static func confirmBreaking(_ document: PDFDocument) -> Bool {
-        let signed = document.signatures?.fields.isEmpty == false || DigitalStamp.all(in: document).contains { !$0.failed }
-        guard signed else { return true }
+    static func confirmBreaking(_ doc: Doc) -> Bool {
+        guard doc.isSigned else { return true }
         return Confirm.ask(
             String(localized: "This file is protected with digital signature"),
             info: String(localized: "This operation will break all existing signatures. Would you like to continue?"),

@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 import SwiftUI
 
 enum ScanTool: String, CaseIterable, Identifiable {
@@ -61,8 +60,10 @@ enum PageRange: String {
 @MainActor
 final class ScanJob: ObservableObject {
     enum Outcome {
-        case pages([Data])
-        case crop(CGRect)
+        case words([RecognizedWord])
+        case area(CGRect)
+        case cut(CGFloat)
+        case scan(EnhancedScan)
         case skip
     }
 
@@ -81,23 +82,21 @@ final class ScanJob: ObservableObject {
         task?.cancel()
     }
 
-    /// two pages in flight
     nonisolated static func process(
-        _ data: Data,
-        pages: [Int],
-        work: @escaping @Sendable (Int, CGPDFPage) async throws -> Outcome,
+        _ sources: [Data],
+        work: @escaping @Sendable (Int, Data, CGPDFPage) async throws -> Outcome,
         progress: @escaping @Sendable (Int) async -> Void
     ) async -> [Result<Outcome, Error>] {
         await withTaskGroup(of: (Int, Result<Outcome, Error>).self) { group in
-            var results = [Result<Outcome, Error>](repeating: .success(.skip), count: pages.count)
+            var results = [Result<Outcome, Error>](repeating: .success(.skip), count: sources.count)
             var next = 0, finished = 0
-            while finished < pages.count {
-                while next < pages.count, next - finished < 2, !Task.isCancelled {
-                    let position = next, index = pages[position]
+            while finished < sources.count {
+                while next < sources.count, next - finished < 2, !Task.isCancelled {
+                    let position = next, source = sources[position]
                     group.addTask {
-                        guard let page = PageRaster.open(data, page: index) else { return (position, .failure(ScanError.content)) }
+                        guard let page = PageRaster.open(source) else { return (position, .failure(ScanError.content)) }
                         do {
-                            return try await (position, .success(work(position, page)))
+                            return try await (position, .success(work(position, source, page)))
                         } catch {
                             return (position, .failure(error))
                         }
@@ -126,7 +125,6 @@ enum ScanError: LocalizedError {
     case content
     case recognize
     case render
-    case split
     case notImage
 
     var errorDescription: String? {
@@ -134,7 +132,6 @@ enum ScanError: LocalizedError {
         case .content: String(localized: "Couldn’t extract content image.")
         case .recognize: String(localized: "Couldn’t recognize text.")
         case .render: String(localized: "Failed to render text recognition results to PDF.")
-        case .split: String(localized: "Couldn’t split content.")
         case .notImage: String(localized: "Margins can’t be cleared because the page is not an image.")
         }
     }
@@ -154,7 +151,6 @@ final class ScanSession: ObservableObject, EditorSession {
     let clearer: ContentTool
     let splitter: SplitTool
     let enhancer: EnhanceTool
-    /// redraw so recognize panels hide while job runs and come back after
     @Published private(set) var job: ScanJob? {
         didSet { _redrawAll() }
     }
@@ -197,9 +193,9 @@ final class ScanSession: ObservableObject, EditorSession {
 
     init(editor: DocumentEditor) {
         self.editor = editor
-        let redraw: (PDFPage) -> Void = { [weak editor] page in
-            guard let editor, page.document === editor.document else { return }
-            editor.redraw(page: editor.document.index(for: page))
+        let redraw: (Page) -> Void = { [weak editor] page in
+            guard let editor, let index = page.index else { return }
+            editor.redraw(page: index)
         }
         content = PageAnalysis(ContentDetector.contentRect, changed: redraw)
         cropper = ContentTool(.crop, rects: content)
@@ -220,7 +216,7 @@ final class ScanSession: ObservableObject, EditorSession {
     }
 
     private func _redrawAll() {
-        (0 ..< editor.document.pageCount).forEach(editor.redraw(page:))
+        (0 ..< editor.doc.pageCount).forEach(editor.redraw(page:))
     }
 
     func page(_ tool: ScanTool) -> PageTool? {
@@ -248,62 +244,58 @@ final class ScanSession: ObservableObject, EditorSession {
     }
 
     func run(_ tool: ScanTool, on indices: [Int]) {
-        run(tool, pages: indices.compactMap { editor.document.page(at: $0) })
+        run(tool, pages: indices.compactMap { editor.doc.page(at: $0) })
     }
 
-    func run(_ tool: ScanTool, pages: [PDFPage]) {
+    func run(_ tool: ScanTool, pages: [Page]) {
         switch tool {
         case .recognize:
             let blank = pages.filter { !recognizer.hasText($0) }
             if blank.count < pages.count {
                 notice = String(localized: "\(pages.count - blank.count) pages already have text and were skipped.")
             }
-            let languages = languages, level = level, sources = blank.map(\.dataRepresentation)
-            _start(tool, blank) { position, page in
-                let dpi = max(300, sources[position].flatMap { try? PageContent(data: $0) }?.scan()?.dpi ?? 0)
+            let languages = languages, level = level
+            _start(tool, blank) { _, source, page in
+                let dpi = max(300, (try? PageContent(data: source))?.scan()?.dpi ?? 0)
                 guard let image = PageRaster.render(page, dpi: dpi) else { throw ScanError.content }
                 let words = try await TextRecognizer.recognize(image, languages: languages, level: level)
-                guard !words.isEmpty else { return .skip }
-                guard let data = TextLayer.write(words, on: page) else { throw ScanError.render }
-                return .pages([data])
+                return words.isEmpty ? .skip : .words(words)
             }
         case .split:
             let known = pages.map { splitter.cuts.known($0) }
-            _start(tool, pages) { position, page in
-                guard let cut = known[position] ?? ContentDetector.splitCut(of: page) else { return .skip }
-                let halves = PageEdits.split(page, at: cut)
-                guard halves.count == 2 else { throw ScanError.split }
-                return .pages(halves)
+            _start(tool, pages) { position, _, page in
+                (known[position] ?? ContentDetector.splitCut(of: page)).map { .cut($0) } ?? .skip
             }
         case .crop:
             let known = pages.map { content.known($0) }
-            _start(tool, pages) { position, page in
-                (known[position] ?? ContentDetector.contentRect(of: page)).map { .crop($0) } ?? .skip
+            _start(tool, pages) { position, _, page in
+                (known[position] ?? ContentDetector.contentRect(of: page)).map { .area($0) } ?? .skip
             }
         case .margins:
-            let known = pages.map { content.known($0) }, color = clearer.fill, sources = pages.map(\.dataRepresentation)
-            _start(tool, pages) { position, page in
-                guard sources[position].flatMap({ try? PageContent(data: $0) })?.scan() != nil else { throw ScanError.notImage }
-                guard let rect = known[position] ?? ContentDetector.contentRect(of: page) else { return .skip }
-                return PageEdits.clearMargins(page, keeping: rect, color: color).map { .pages([$0]) } ?? .skip
+            let known = pages.map { content.known($0) }
+            _start(tool, pages) { position, source, page in
+                guard (try? PageContent(data: source))?.scan() != nil else { throw ScanError.notImage }
+                return (known[position] ?? ContentDetector.contentRect(of: page)).map { .area($0) } ?? .skip
             }
         case .enhance:
-            let settings = enhance, sources = pages.map(\.dataRepresentation)
-            _start(tool, pages) { position, _ in
-                guard let source = sources[position], let scan = ScanEnhance.enhance(source, settings: settings) else { return .skip }
-                return ScanEnhance.page(source, with: scan).map { .pages([$0]) } ?? .skip
+            let settings = enhance
+            _start(tool, pages) { _, source, _ in
+                ScanEnhance.enhance(source, settings: settings).map { .scan($0) } ?? .skip
             }
         }
     }
 
-    private func _start(_ tool: ScanTool, _ pages: [PDFPage], work: @escaping @Sendable (Int, CGPDFPage) async throws -> ScanJob.Outcome) {
-        guard job == nil, !pages.isEmpty, let data = editor.document.dataRepresentation() else { return }
+    private func _start(
+        _ tool: ScanTool,
+        _ pages: [Page],
+        work: @escaping @Sendable (Int, Data, CGPDFPage) async throws -> ScanJob.Outcome
+    ) {
+        guard job == nil, !pages.isEmpty else { return }
+        let sources = pages.map { $0.standalone() }
         let job = ScanJob(total: pages.count)
-        let indices = pages.map { editor.document.index(for: $0) }
         self.job = job
-        // weak so closing window mid-job drops results instead of touching freed editor
         job.task = Task { [weak self] in
-            let results = await ScanJob.process(data, pages: indices, work: work) { count in
+            let results = await ScanJob.process(sources, work: work) { count in
                 await job.advance(count)
             }
             if !Task.isCancelled {
@@ -312,41 +304,40 @@ final class ScanSession: ObservableObject, EditorSession {
             }
             guard let self else { return }
             if !Task.isCancelled {
-                _apply(tool, zip(pages, results))
+                _apply(tool, Array(zip(pages, results)))
             }
             self.job = nil
         }
     }
 
-    private func _apply(_ tool: ScanTool, _ results: Zip2Sequence<[PDFPage], [Result<ScanJob.Outcome, Error>]>) {
-        var swaps: [(old: PDFPage, data: [Data])] = []
-        var crops: [(page: PDFPage, rect: CGRect)] = []
+    private func _apply(_ tool: ScanTool, _ results: [(page: Page, result: Result<ScanJob.Outcome, Error>)]) {
         var failure: Error?
-        for (page, result) in results where page.document === editor.document {
-            switch result {
-            case let .success(.pages(data)):
-                swaps.append((page, data))
-            case let .success(.crop(rect)):
-                crops.append((page, rect))
-            case .success(.skip):
-                break
-            case let .failure(error):
-                failure = failure ?? error
+        var enhanced: [Page] = []
+        let fill = clearer.fill
+        editor.perform(tool.name) {
+            for (page, result) in results where page.index != nil {
+                do {
+                    switch try result.get() {
+                    case let .words(words):
+                        try TextLayer.apply(words, to: page)
+                    case let .area(rect) where tool == .crop:
+                        page.setBox("CropBox", to: rect)
+                    case let .area(rect):
+                        try PageEdits.clearMargins(page, keeping: rect, color: fill)
+                    case let .cut(cut):
+                        PageEdits.split(page, at: cut)
+                    case let .scan(scan):
+                        try ScanEnhance.apply(scan, to: page)
+                        enhanced.append(page)
+                    case .skip:
+                        break
+                    }
+                } catch {
+                    failure = failure ?? error
+                }
             }
         }
-        if !swaps.isEmpty, let pages = editor.replacePages(swaps, name: tool.name), tool == .enhance {
-            enhancer.done(pages.flatMap(\.self))
-        }
-        if let first = crops.first {
-            let before = crops.map { ($0.page, $0.page.bounds(for: .cropBox)) }
-            editor.perform(tool.name, on: editor.document.index(for: first.page), change: { editor in
-                crops.forEach { $0.page.setBounds($0.rect, for: .cropBox) }
-                editor.contentChanged.send()
-            }, revert: { editor in
-                before.forEach { $0.0.setBounds($0.1, for: .cropBox) }
-                editor.contentChanged.send()
-            })
-        }
+        enhancer.done(enhanced)
         if let failure {
             notice = failure.localizedDescription
         }

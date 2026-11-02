@@ -17,6 +17,28 @@ struct PDFEditorApp: App {
             ExportCommands()
             ScanCommands()
         }
+        Settings {
+            SettingsView()
+        }
+    }
+}
+
+struct SettingsView: View {
+    @AppStorage(PrivateKey.defaultsKey) private var prefix = PrivateKey.fallback
+    @State private var draft = PrivateKey.prefix
+
+    var body: some View {
+        Form {
+            TextField("Private Key Prefix", text: $draft)
+            Text(
+                "Private keys are written as \(prefix)_Name, a second-class name per ISO 32000 Annex E. Use four ASCII characters except whitespace, # and delimiters."
+            )
+            .font(.footnote)
+            .foregroundStyle(PrivateKey.isValid(draft) ? Color.secondary : Color.red)
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onChange(of: draft) { if PrivateKey.isValid($1) { prefix = $1 } }
     }
 }
 

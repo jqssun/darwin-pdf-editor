@@ -1,10 +1,5 @@
 import AppKit
 import CoreText
-import PDFKit
-
-extension PDFAnnotationKey {
-    static let stampStyle = PDFAnnotationKey(rawValue: "/PDFEditorStamp")
-}
 
 struct StampStyle: Codable, Hashable {
     enum Shape: String, Codable {
@@ -48,8 +43,8 @@ struct StampStyle: Codable, Hashable {
         self.time = time
     }
 
-    init?(_ annotation: PDFAnnotation) {
-        guard let json = annotation.value(forAnnotationKey: .stampStyle) as? String,
+    init?(_ annot: Annot) {
+        guard let json = annot.custom(PrivateKey.stamp)?.text,
               let style = try? JSONDecoder().decode(Self.self, from: Data(json.utf8)) else { return nil }
         self = style
     }
@@ -64,10 +59,10 @@ struct StampStyle: Codable, Hashable {
         return style
     }
 
-    func write(to annotation: PDFAnnotation) {
-        annotation.setValue("/" + name, forAnnotationKey: .iconName)
+    func write(to annot: Annot) {
+        annot.icon = name
         guard let json = try? JSONEncoder().encode(self) else { return }
-        annotation.setValue(String(decoding: json, as: UTF8.self), forAnnotationKey: .stampStyle)
+        annot.setCustom(PrivateKey.stamp, .text(String(decoding: json, as: UTF8.self)))
     }
 
     func lines(at moment: Date) -> [String] {
@@ -343,38 +338,36 @@ final class StampTool: AnnotatingTool {
         case let .text(style):
             Self.place(style, at: hit.point, on: hit.page, editor: editor, author: settings.author)
         case let .image(id):
-            guard let stamp = images.stamp(id), let image = images.image(id) else { return }
-            Self.place(
-                ImageStamp.annotation(image, uid: id, height: stamp.scale, author: settings.author),
-                at: hit.point,
-                on: hit.page,
-                editor: editor
-            )
+            guard let stamp = images.stamp(id), let image = images.image(id),
+                  let annot = ImageStamp.annotation(image, height: stamp.scale, in: editor.doc, author: settings.author) else { return }
+            images.track(annot, id: id)
+            Self.place(annot, at: hit.point, on: hit.page, editor: editor)
         }
     }
 
     @discardableResult
-    static func place(_ stamp: StampStyle, at point: CGPoint, on page: PDFPage, editor: DocumentEditor, author: String) -> PDFAnnotation {
-        let annotation = StyledAnnotation(.stamp, bounds: CGRect(origin: .zero, size: stamp.size(at: Date())), author: author)
-        stamp.write(to: annotation)
-        return place(annotation, at: point, on: page, editor: editor)
+    static func place(_ stamp: StampStyle, at point: CGPoint, on page: Page, editor: DocumentEditor, author: String) -> Annot {
+        let annot = Annot.make("Stamp", rect: CGRect(origin: .zero, size: stamp.size(at: Date())), in: editor.doc, author: author)
+        stamp.write(to: annot)
+        return place(annot, at: point, on: page, editor: editor)
     }
 
     @discardableResult
     static func place(
-        _ annotation: PDFAnnotation,
+        _ annot: Annot,
         at point: CGPoint,
-        on page: PDFPage,
+        on page: Page,
         editor: DocumentEditor,
         name: String = String(localized: "Stamp")
-    ) -> PDFAnnotation {
-        let size = annotation.bounds.size
+    ) -> Annot {
+        let size = annot.rect.size
         var rect = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
-        while page.annotations.contains(where: { $0.type == "Stamp" && $0.bounds.equalTo(rect) }) {
+        while page.annots.contains(where: { $0.subtype == "Stamp" && $0.rect.equalTo(rect) }) {
             rect = rect.offsetBy(dx: overlapStep, dy: -overlapStep)
         }
-        annotation.bounds = rect
-        editor.add([annotation], to: page, name: name)
-        return annotation
+        annot.rect = rect
+        AnnotationArt.refresh(annot)
+        editor.add([annot], to: page, name: name)
+        return annot
     }
 }

@@ -1,6 +1,5 @@
 import AppKit
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 enum ScriptFixture {
@@ -62,13 +61,12 @@ final class FormsScriptTests: XCTestCase {
         return (editor, filler, scripts)
     }
 
-    private func field(_ name: String, _ editor: DocumentEditor) throws -> FormField {
-        let widget = try XCTUnwrap(FormField.widgets(in: editor.document).first { $0.fieldName == name })
-        return try XCTUnwrap(FormField(widget, in: editor.document))
+    private func field(_ name: String, _ editor: DocumentEditor) throws -> Field {
+        try FormsFixture.field(name, editor.doc)
     }
 
     private func shown(_ name: String, _ editor: DocumentEditor) throws -> String? {
-        try (field(name, editor).widgets.first as? FormWidget)?.shown?.text
+        try XCTUnwrap(editor.formFiller.scripts).display(field(name, editor))
     }
 
     private func eval(_ scripts: FormScripts, _ code: String) -> String {
@@ -80,20 +78,20 @@ final class FormsScriptTests: XCTestCase {
         try filler.set(field("qty", editor), to: "3", editor: editor)
         try filler.set(field("price", editor), to: "2.5", editor: editor)
 
-        XCTAssertEqual(try field("price", editor).value, "2.5")
+        XCTAssertEqual(try field("price", editor).string, "2.5")
         XCTAssertEqual(try shown("price", editor), "$2.50")
-        XCTAssertEqual(try field("total", editor).value, "7.5")
+        XCTAssertEqual(try field("total", editor).string, "7.5")
         XCTAssertEqual(try shown("total", editor), "$7.50")
-        XCTAssertEqual(try field("sum", editor).value, "5.5")
-        XCTAssertEqual(try field("twice", editor).value, "15")
+        XCTAssertEqual(try field("sum", editor).string, "5.5")
+        XCTAssertEqual(try field("twice", editor).string, "15")
 
         editor.undoManager.undo()
-        XCTAssertEqual(try field("price", editor).value, "")
-        XCTAssertEqual(try field("total", editor).value, "0")
+        XCTAssertEqual(try field("price", editor).string, "")
+        XCTAssertEqual(try field("total", editor).string, "0")
         XCTAssertEqual(try shown("total", editor), "$0.00")
         XCTAssertNil(try shown("price", editor))
         editor.undoManager.redo()
-        XCTAssertEqual(try field("total", editor).value, "7.5")
+        XCTAssertEqual(try field("total", editor).string, "7.5")
         XCTAssertEqual(try shown("total", editor), "$7.50")
     }
 
@@ -115,10 +113,10 @@ final class FormsScriptTests: XCTestCase {
     func testRangeValidation() throws {
         let (editor, filler, _) = try setUp()
         try filler.set(field("age", editor), to: "150", editor: editor)
-        XCTAssertEqual(try field("age", editor).value, "")
+        XCTAssertEqual(try field("age", editor).string, "")
         XCTAssertEqual(alerts.last?.message, "Invalid value: must be greater than or equal to 0 and less than or equal to 120.")
         try filler.set(field("age", editor), to: "42", editor: editor)
-        XCTAssertEqual(try field("age", editor).value, "42")
+        XCTAssertEqual(try field("age", editor).string, "42")
         XCTAssertEqual(alerts.count, 1)
     }
 

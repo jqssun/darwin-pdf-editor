@@ -1,7 +1,5 @@
 import AppKit
-import PDFKit
 
-/// hosted over entire page
 final class EditCanvas: NSView {
     var onDetach: (() -> Void)?
 
@@ -30,7 +28,7 @@ final class EditCanvas: NSView {
 final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
     private struct Editing {
         let index: Int
-        let page: PDFPage
+        let page: Page
         let content: PageContent
         let block: ContentTextBlock?
         let left: CGFloat
@@ -100,22 +98,20 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         drag = nil
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        if let drag, session.editor.document.index(for: page) == drag.index {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
+        if let drag, page.index == drag.index {
             EditSession.outline([CGRect(corners: drag.start, drag.end)], zoom: zoom, in: context)
         }
     }
 
-    func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard let editing, editing.page === page, let block = editing.block else { return }
+    func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {
+        guard let editing, editing.page == page, let block = editing.block else { return }
         let margin = (block.lines.map(\.size).max() ?? 0) / 2
         cover?.draw(over: block.glyphs.reduce(CGRect.null) { $0.union($1.bounds) }.insetBy(dx: -margin, dy: -margin), in: context)
     }
 
     func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu? {
         commit()
-        guard let page = editor.document.page(at: hit.index) else { return nil }
-        let hit = PageHit(page: page, index: hit.index, point: hit.point, zoom: hit.zoom, event: hit.event)
         let menu = NSMenu()
         if let block = _block(at: hit) {
             menu.items = [
@@ -161,16 +157,18 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         session.changed()
         let empty = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard dirty, editing.block != nil || !empty else { return }
-        let data = try? ContentEditing.text(
-            text,
-            replacing: editing.block,
-            in: editing.content,
-            left: editing.left,
-            top: editing.top,
-            width: editing.width,
-            angle: editing.angle
-        )
-        session.commit(data, on: editing.index, name: editing.block == nil ? String(localized: "Add Text") : String(localized: "Edit Text"))
+        let name = editing.block == nil ? String(localized: "Add Text") : String(localized: "Edit Text")
+        session.commit(on: editing.page, name: name) { _ in
+            try ContentEditing.text(
+                text,
+                replacing: editing.block,
+                in: editing.content,
+                left: editing.left,
+                top: editing.top,
+                width: editing.width,
+                angle: editing.angle
+            )
+        }
     }
 
     func apply(_ change: ContentTextChange) {
@@ -180,7 +178,6 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         if range.length == 0 || { if case .alignment = change { true } else { false } }() {
             range = NSRange(location: 0, length: storage.length)
         }
-        // bracketed so text view records undo and fires textDidChange
         guard view.shouldChangeText(in: range, replacementString: nil) else { return }
         storage.beginEditing()
         switch change {
@@ -282,8 +279,7 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
     }
 
     private func _remove(_ block: ContentTextBlock, at hit: PageHit, name: String) {
-        guard let content = session.content(of: hit.page) else { return }
-        session.commit(try? ContentEditing.without(block.glyphs, in: content), on: hit.index, name: name)
+        session.commit(on: hit.page, name: name) { try ContentEditing.without(block.glyphs, in: $0) }
     }
 
     private func _duplicate() {
@@ -302,10 +298,10 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
 
     private func _start(_ block: ContentTextBlock?, hit: PageHit, at point: CGPoint, width: CGFloat?, angle: CGFloat) {
         guard let host = session.editor.host, let content = session.content(of: hit.page) else { return }
-        cover = block.flatMap { PageCover(try? ContentEditing.without($0.glyphs, in: content)) }
+        cover = block.flatMap { block in PageCover(hit.page) { try ContentEditing.without(block.glyphs, in: content) } }
         let zoom = hit.zoom
         let canvas = EditCanvas()
-        host.host(canvas, over: hit.page.bounds(for: .cropBox), page: hit.index)
+        host.host(canvas, over: hit.page.cropBox, page: hit.index)
         let view = NSTextView(usingTextLayoutManager: false)
         view.isRichText = true
         view.allowsUndo = true

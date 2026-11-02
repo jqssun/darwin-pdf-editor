@@ -1,4 +1,3 @@
-import PDFKit
 import SwiftUI
 
 struct AnnotateMenu: View {

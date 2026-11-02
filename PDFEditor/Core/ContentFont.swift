@@ -26,29 +26,29 @@ final class ContentFont {
     private let cids: [UInt32: UInt32]
     private let system: NSFont?
 
-    init(_ dict: [String: PDFValue], reader: PDFFileReader) throws {
-        let raw = reader.resolve(dict["BaseFont"]).name ?? ""
+    init(_ dict: [String: PDFValue], store: PDFObjects) throws {
+        let raw = store.resolve(dict["BaseFont"]).name ?? ""
         name = raw.count > 7 && raw.dropFirst(6).first == "+" ? String(raw.dropFirst(7)) : raw
-        subtype = reader.resolve(dict["Subtype"]).name ?? "Type1"
+        subtype = store.resolve(dict["Subtype"]).name ?? "Type1"
         let isType0 = subtype == "Type0"
-        let descendant = isType0 ? reader.dict(reader.resolve(dict["DescendantFonts"]).array?.first) : [:]
-        let descriptor = reader.dict((isType0 ? descendant : dict)["FontDescriptor"])
-        scale = subtype == "Type3" ? (reader.resolve(dict["FontMatrix"]).numbers?.first ?? 0.001) : 0.001
-        let flags = reader.resolve(descriptor["Flags"]).int ?? 0
-        if subtype == "Type3", let box = reader.resolve(dict["FontBBox"]).numbers, box.count == 4 {
+        let descendant = isType0 ? store.dict(store.resolve(dict["DescendantFonts"]).array?.first) : [:]
+        let descriptor = store.dict((isType0 ? descendant : dict)["FontDescriptor"])
+        scale = subtype == "Type3" ? (store.resolve(dict["FontMatrix"]).numbers?.first ?? 0.001) : 0.001
+        let flags = store.resolve(descriptor["Flags"]).int ?? 0
+        if subtype == "Type3", let box = store.resolve(dict["FontBBox"]).numbers, box.count == 4 {
             ascent = box[3] * scale * 1000
             descent = box[1] * scale * 1000
         } else {
-            let top = reader.resolve(descriptor["Ascent"]).number ?? 0
-            let bottom = reader.resolve(descriptor["Descent"]).number ?? 0
+            let top = store.resolve(descriptor["Ascent"]).number ?? 0
+            let bottom = store.resolve(descriptor["Descent"]).number ?? 0
             ascent = top > 0 ? top : 800
             descent = bottom < 0 ? bottom : -200
         }
         let file = descriptor["FontFile2"] ?? descriptor["FontFile3"]
-        program = file.flatMap { try? reader.decoded($0) }
+        program = file.flatMap { try? store.decoded($0) }
         var unicodes: [UInt32: String] = [:]
         var codespace: [(lo: [UInt8], hi: [UInt8])] = []
-        if let map = try? reader.decoded(dict["ToUnicode"]) {
+        if let map = try? store.decoded(dict["ToUnicode"]) {
             let parsed = CMap(map)
             unicodes = parsed.unicodes
             codespace = parsed.codespace
@@ -57,40 +57,40 @@ final class ContentFont {
         var widths: [UInt32: Double] = [:]
         var mode = 0
         if isType0 {
-            switch reader.resolve(dict["Encoding"]) {
+            switch store.resolve(dict["Encoding"]) {
             case let .name(name) where name == "Identity-H" || name == "Identity-V":
                 codespace = Self.identity
                 mode = name == "Identity-V" ? 1 : 0
             case let encoding where encoding.dict != nil:
-                let parsed = try CMap(reader.decoded(encoding))
+                let parsed = try CMap(store.decoded(encoding))
                 codespace = parsed.codespace
                 cids = parsed.cids
-                mode = reader.resolve(encoding["WMode"]).int ?? parsed.mode
+                mode = store.resolve(encoding["WMode"]).int ?? parsed.mode
             default:
                 throw PDFFileReader.Unsupported()
             }
-            let fallback = reader.resolve(descendant["DW"]).number ?? 1000
+            let fallback = store.resolve(descendant["DW"]).number ?? 1000
             defaultWidth = fallback
-            widths = Self._metrics(reader.resolve(descendant["W"]).array ?? [], count: 1, reader: reader).mapValues { $0.first ?? fallback }
+            widths = Self._metrics(store.resolve(descendant["W"]).array ?? [], count: 1, store: store).mapValues { $0.first ?? fallback }
             encoding = [:]
         } else {
             codespace = [([0], [0xFF])]
-            defaultWidth = reader.resolve(descriptor["MissingWidth"]).number ?? 0
-            let first = reader.resolve(dict["FirstChar"]).int ?? 0
-            for (offset, width) in (reader.resolve(dict["Widths"]).array ?? []).enumerated() {
-                widths[UInt32(first + offset)] = reader.resolve(width).number
+            defaultWidth = store.resolve(descriptor["MissingWidth"]).number ?? 0
+            let first = store.resolve(dict["FirstChar"]).int ?? 0
+            for (offset, width) in (store.resolve(dict["Widths"]).array ?? []).enumerated() {
+                widths[UInt32(first + offset)] = store.resolve(width).number
             }
-            encoding = Self._encoding(reader.resolve(dict["Encoding"]), reader: reader, symbolic: flags & 4 != 0)
+            encoding = Self._encoding(store.resolve(dict["Encoding"]), store: store, symbolic: flags & 4 != 0)
         }
-        let ordering = reader.resolve(reader.dict(descendant["CIDSystemInfo"])["Ordering"]).text
+        let ordering = store.resolve(store.dict(descendant["CIDSystemInfo"])["Ordering"]).text
         collection = isType0 && unicodes.isEmpty && ordering == "Japan1" ? Self.japan1 : [:]
         self.unicodes = unicodes
         self.codespace = codespace
         self.cids = cids
         self.widths = widths
         vertical = mode == 1
-        verticals = vertical ? Self._metrics(reader.resolve(descendant["W2"]).array ?? [], count: 3, reader: reader) : [:]
-        let defaults = reader.resolve(descendant["DW2"]).numbers ?? []
+        verticals = vertical ? Self._metrics(store.resolve(descendant["W2"]).array ?? [], count: 3, store: store) : [:]
+        let defaults = store.resolve(descendant["DW2"]).numbers ?? []
         defaultVertical = defaults.count == 2 ? defaults : [880, -1000]
         system = widths.isEmpty ? FontResolver.font(named: name, size: 1000) : nil
     }
@@ -143,7 +143,6 @@ final class ContentFont {
             ?? (subtype == "Type0" ? "" : String(UnicodeScalar(UInt8(truncatingIfNeeded: code))))
     }
 
-    /// hiragino glyph ids are adobe-japan1 cids
     private static let japan1: [UInt32: String] = {
         let font = CTFontCreateWithName("HiraginoSans-W3" as CFString, 12, nil)
         guard CTFontCopyPostScriptName(font) as String == "HiraginoSans-W3" else { return [:] }
@@ -237,19 +236,19 @@ final class ContentFont {
         }
     }
 
-    private static func _metrics(_ list: [PDFValue], count: Int, reader: PDFFileReader) -> [UInt32: [Double]] {
+    private static func _metrics(_ list: [PDFValue], count: Int, store: PDFObjects) -> [UInt32: [Double]] {
         var out: [UInt32: [Double]] = [:]
         var index = 0
         while index + 1 < list.count {
-            guard let first = reader.resolve(list[index]).int else { break }
-            if let run = reader.resolve(list[index + 1]).array {
-                let values = run.map { reader.resolve($0).number ?? 0 }
+            guard let first = store.resolve(list[index]).int else { break }
+            if let run = store.resolve(list[index + 1]).array {
+                let values = run.map { store.resolve($0).number ?? 0 }
                 for offset in stride(from: 0, to: values.count - count + 1, by: count) {
                     out[UInt32(first + offset / count)] = Array(values[offset ..< offset + count])
                 }
                 index += 2
-            } else if index + 1 + count < list.count, let last = reader.resolve(list[index + 1]).int, last >= first, last - first < 65536 {
-                let values = list[index + 2 ..< index + 2 + count].compactMap { reader.resolve($0).number }
+            } else if index + 1 + count < list.count, let last = store.resolve(list[index + 1]).int, last >= first, last - first < 65536 {
+                let values = list[index + 2 ..< index + 2 + count].compactMap { store.resolve($0).number }
                 guard values.count == count else { break }
                 for cid in first ... last {
                     out[UInt32(cid)] = values
@@ -266,8 +265,8 @@ final class ContentFont {
         String(data: data, encoding: .utf16BigEndian) ?? ""
     }
 
-    private static func _encoding(_ value: PDFValue, reader: PDFFileReader, symbolic: Bool) -> [UInt32: String] {
-        let base = value.name ?? reader.resolve(value["BaseEncoding"]).name ?? (symbolic ? "" : "StandardEncoding")
+    private static func _encoding(_ value: PDFValue, store: PDFObjects, symbolic: Bool) -> [UInt32: String] {
+        let base = value.name ?? store.resolve(value["BaseEncoding"]).name ?? (symbolic ? "" : "StandardEncoding")
         let table: String.Encoding? = switch base {
         case "WinAnsiEncoding": .windowsCP1252
         case "MacRomanEncoding": .macOSRoman
@@ -285,7 +284,7 @@ final class ContentFont {
             }
         }
         var code: UInt32 = 0
-        for item in reader.resolve(value["Differences"]).array ?? [] {
+        for item in store.resolve(value["Differences"]).array ?? [] {
             if let number = item.int {
                 code = UInt32(max(0, number))
             } else if let glyph = item.name {

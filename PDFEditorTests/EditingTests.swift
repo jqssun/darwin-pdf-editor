@@ -1,14 +1,14 @@
 import AppKit
+import Combine
 @testable import PDFEditor
-import PDFKit
-import SwiftUI
 import XCTest
 
 @MainActor
 final class EditingTests: XCTestCase {
     func testGeometryMapsRotatedPageCornersToViewSpace() throws {
-        let page = try XCTUnwrap(PDFDocument(data: makePDF(size: CGSize(width: 100, height: 200)))?.page(at: 0))
-        page.rotation = 90
+        let doc = try Doc(data: makePDF(size: CGSize(width: 100, height: 200)))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        page.setRotation(90)
         let geometry = PageGeometry(page: page, zoom: 2)
 
         XCTAssertEqual(geometry.viewPoint(CGPoint(x: 0, y: 0)), CGPoint(x: 0, y: 0))
@@ -18,50 +18,45 @@ final class EditingTests: XCTestCase {
     }
 
     func testUndoAndRedoAnnotationChange() throws {
-        let url = try writePDF(makePDF(size: CGSize(width: 200, height: 200)))
-        let editor = try DocumentEditor(document: XCTUnwrap(PDFDocument(url: url)), undoManager: UndoManager())
-        let page = try XCTUnwrap(editor.document.page(at: 0))
-        let square = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50), forType: .square, withProperties: nil)
+        let editor = try makeEditor()
+        let page = try XCTUnwrap(editor.doc.page(at: 0))
+        let square = Annot.make("Square", rect: CGRect(x: 10, y: 10, width: 50, height: 50), in: editor.doc)
 
-        editor.perform("Add Shape", on: 0, change: { _ in page.addAnnotation(square) }, revert: { _ in page.removeAnnotation(square) })
-        XCTAssertEqual(page.annotations.count, 1)
+        editor.add([square], to: page, name: "Add Shape")
+        XCTAssertEqual(page.annots.count, 1)
         XCTAssertTrue(editor.undoManager.canUndo)
 
         editor.undoManager.undo()
-        XCTAssertEqual(page.annotations.count, 0)
+        XCTAssertEqual(page.annots.count, 0)
         editor.undoManager.redo()
-        XCTAssertEqual(page.annotations.count, 1)
+        XCTAssertEqual(page.annots.count, 1)
     }
 
-    func testReplacingPageCarriesAnnotationsAndSignalsReload() throws {
-        let (editor, page, square) = try makeEditorWithSquare()
+    func testContentEditKeepsAnnotationsAndSignalsReload() throws {
+        let editor = try makeEditor()
+        let page = try XCTUnwrap(editor.doc.page(at: 0))
+        let square = Annot.make("Square", rect: CGRect(x: 10, y: 10, width: 50, height: 50), in: editor.doc)
+        page.insert(square)
         var reloads = 0
         let subscription = editor.contentChanged.sink { reloads += 1 }
         defer { subscription.cancel() }
 
-        let replacement = try XCTUnwrap(editor.replacePages(
-            [(page, [makePDF(size: CGSize(width: 300, height: 300))])],
-            name: "Recognize Text"
-        )?.first?.first)
+        editor.perform("Recognize Text") {
+            editor.store.update(page.ref) { $0["Contents"] = editor.store.add(.stream([:], Data("0 0 m".utf8))) }
+        }
 
-        XCTAssertTrue(editor.document.page(at: 0) === replacement)
-        XCTAssertTrue(replacement.annotations.contains(square))
+        XCTAssertEqual(editor.doc.page(at: 0), page)
+        XCTAssertTrue(page.annots.contains(square))
         XCTAssertEqual(reloads, 1)
         editor.undoManager.undo()
-        XCTAssertTrue(editor.document.page(at: 0) === page)
-        XCTAssertTrue(page.annotations.contains(square))
+        XCTAssertTrue(page.annots.contains(square))
         XCTAssertEqual(reloads, 2)
     }
 
-    private func makeEditorWithSquare() throws -> (DocumentEditor, PDFPage, PDFAnnotation) {
-        let document = try XCTUnwrap(PDFDocument(data: makePDF(size: CGSize(width: 200, height: 200))))
+    private func makeEditor() throws -> DocumentEditor {
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
-        let editor = DocumentEditor(document: document, undoManager: undoManager)
-        let page = try XCTUnwrap(document.page(at: 0))
-        let square = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50), forType: .square, withProperties: nil)
-        page.addAnnotation(square)
-        return (editor, page, square)
+        return try DocumentEditor(doc: Doc(data: makePDF(size: CGSize(width: 200, height: 200))), undoManager: undoManager)
     }
 
     private func makePDF(size: CGSize) -> Data {
@@ -72,17 +67,5 @@ final class EditingTests: XCTestCase {
         context.endPDFPage()
         context.closePDF()
         return data as Data
-    }
-
-    private func writePDF(_ data: Data) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("editing-\(UUID().uuidString).pdf")
-        try data.write(to: url)
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        return url
-    }
-
-    private func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
-        if let match = view as? T { return match }
-        return view.subviews.lazy.compactMap { self.find(type, in: $0) }.first
     }
 }

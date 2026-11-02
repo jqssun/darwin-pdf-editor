@@ -222,7 +222,6 @@ final class DocumentView: NSView {
                     .sink { [weak self] tool in
                         guard let self else { return }
                         window?.invalidateCursorRects(for: self)
-                        // old tool's drawing goes away and new one's shows up
                         for page in pages.values {
                             page.overlay.needsDisplay = true
                             page.accessory = nil
@@ -532,12 +531,12 @@ final class DocumentView: NSView {
 
     private func _hit(_ event: NSEvent) -> PageHit? {
         guard let spot = _locate(convert(event.locationInWindow, from: nil)),
-              let page = model?.editor?.document.page(at: spot.index) else { return nil }
+              let page = model?.editor?.doc.page(at: spot.index) else { return nil }
         return PageHit(page: page, index: spot.index, point: spot.point, zoom: zoom, event: event)
     }
 
     private func _locate(_ point: CGPoint) -> (index: Int, point: CGPoint)? {
-        guard let document = model?.editor?.document, !frames.isEmpty else { return nil }
+        guard let document = model?.editor?.doc, !frames.isEmpty else { return nil }
         let frame = frames[_index(atY: point.y)]
         guard let page = document.page(at: frame.index) else { return nil }
         let local = CGPoint(x: point.x - frame.rect.minX, y: point.y - frame.rect.minY)
@@ -562,7 +561,7 @@ final class DocumentView: NSView {
             let page = spare.popLast() ?? PageView()
             page.place(frame.rect, zoom: zoom)
             page.thumbnail = cache.image(for: .thumbnail(page: frame.index))
-            page.overlay.page = model?.editor?.document.page(at: frame.index)
+            page.overlay.page = model?.editor?.doc.page(at: frame.index)
             page.overlay.editor = model?.editor
             if let tool = model?.editor?.tool { _accessorize(page, tool: tool) }
             addSubview(page, positioned: .below, relativeTo: nil)
@@ -576,7 +575,7 @@ final class DocumentView: NSView {
     }
 
     private func _place(_ view: NSView, page: Int, rect: CGRect) {
-        guard frames.indices.contains(page), let pdf = model?.editor?.document.page(at: page) else { return }
+        guard frames.indices.contains(page), let pdf = model?.editor?.doc.page(at: page) else { return }
         let origin = frames[page].rect.origin
         view.frame = PageGeometry(page: pdf, zoom: zoom).viewRect(rect).offsetBy(dx: origin.x, dy: origin.y)
     }

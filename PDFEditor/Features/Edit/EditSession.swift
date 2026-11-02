@@ -98,12 +98,6 @@ enum ContentTextChange {
     }
 }
 
-struct PageEdit {
-    let index: Int
-    let data: Data?
-    var links: [PDFAnnotation] = []
-}
-
 @MainActor
 final class EditSession: ObservableObject, EditorSession {
     static let mode = EditorMode.edit
@@ -118,7 +112,8 @@ final class EditSession: ObservableObject, EditorSession {
     private(set) lazy var image = ContentImageTool(session: self)
     private(set) lazy var link = LinkTool(session: self)
     private(set) lazy var redact = RedactTool(session: self)
-    private var cache: [(page: PDFPage, content: PageContent, blocks: [ContentTextBlock]?)] = []
+    private var cache: [(page: Page, content: PageContent, blocks: [ContentTextBlock]?)] = []
+    private var revision = -1
 
     init(editor: DocumentEditor) {
         self.editor = editor
@@ -147,57 +142,59 @@ final class EditSession: ObservableObject, EditorSession {
         }
     }
 
-    func content(of page: PDFPage) -> PageContent? {
-        if let hit = cache.first(where: { $0.page === page }) { return hit.content }
-        guard let data = page.dataRepresentation, let content = try? PageContent(data: data) else { return nil }
+    func content(of page: Page) -> PageContent? {
+        if revision != editor.store.revision {
+            revision = editor.store.revision
+            cache = []
+        }
+        if let hit = cache.first(where: { $0.page == page }) { return hit.content }
+        guard let content = try? PageContent(page: page) else { return nil }
         cache = [(page, content, nil)] + cache.prefix(3)
         return content
     }
 
-    func blocks(of page: PDFPage) -> [ContentTextBlock] {
-        if let index = cache.firstIndex(where: { $0.page === page }), let blocks = cache[index].blocks { return blocks }
-        guard let content = content(of: page), let index = cache.firstIndex(where: { $0.page === page }) else { return [] }
+    func blocks(of page: Page) -> [ContentTextBlock] {
+        guard let content = content(of: page), let index = cache.firstIndex(where: { $0.page == page }) else { return [] }
+        if let blocks = cache[index].blocks { return blocks }
         let blocks = ContentTextLayout.blocks(content.glyphs)
         cache[index].blocks = blocks
         return blocks
     }
 
     @discardableResult
-    func commit(_ data: Data?, on index: Int, name: String) -> PDFPage? {
-        commit([PageEdit(index: index, data: data)], name: name)?.first
-    }
-
-    /// one undo step + one reload every page
-    @discardableResult
-    func commit(_ edits: [PageEdit], name: String) -> [PDFPage]? {
-        let swaps = edits.compactMap { edit -> (old: PDFPage, data: [Data])? in
-            guard let old = editor.document.page(at: edit.index), let data = edit.data else { return nil }
-            return (old, [data])
-        }
-        guard !edits.isEmpty, swaps.count == edits.count else {
-            NSSound.beep()
-            return nil
-        }
-        return editor.replacePages(swaps, name: name) { pages in
-            for (edit, page) in zip(edits, pages.flatMap(\.self)) where !edit.links.isEmpty {
-                editor.remove(edit.links, from: page, name: name)
+    func commit(on page: Page, name: String, _ edit: (PageContent) throws -> Void) -> Bool {
+        do {
+            try editor.perform(name) {
+                guard let content = content(of: page) else { throw PDFFileReader.Unsupported() }
+                try edit(content)
             }
-        }?.flatMap(\.self)
-    }
-
-    private func _redaction(_ areas: [CGRect], on index: Int, text: Bool, style: RedactStyle) -> PageEdit? {
-        guard let page = editor.document.page(at: index), let content = content(of: page),
-              let data = try? Redactor.redact(content, areas: areas, style: style, text: text) else { return nil }
-        let links = page.annotations.filter { link in
-            link.type == "Link" && areas.contains { $0.insetBy(dx: -0.5, dy: -0.5).contains(link.bounds) }
+            return true
+        } catch {
+            NSSound.beep()
+            return false
         }
-        return PageEdit(index: index, data: data, links: links)
     }
 
     @discardableResult
     func redact(_ areas: [Int: [CGRect]], text: Bool, style: RedactStyle? = nil) -> Int {
-        let edits = areas.keys.sorted().compactMap { _redaction(areas[$0] ?? [], on: $0, text: text, style: style ?? redactStyle) }
-        return commit(edits, name: String(localized: "Redact"))?.count ?? 0
+        guard !editor.doc.isSigned || _confirmSigned() else { return 0 }
+        let doc = editor.doc
+        let pages = Dictionary(areas.compactMap { index, rects in doc.page(at: index).map { ($0, rects) } }) { $0 + $1 }
+        var count = 0
+        editor.fill(String(localized: "Redact")) {
+            count = Redactor.redact(doc, areas: pages, style: style ?? redactStyle, text: text)
+        }
+        if count == 0 { NSSound.beep() }
+        return count
+    }
+
+    private func _confirmSigned() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Redact signed document?")
+        alert.informativeText = String(localized: "Its signatures will become invalid.")
+        alert.addButton(withTitle: String(localized: "Redact"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func canPaste(matchingStyle: Bool) -> Bool {
@@ -214,26 +211,22 @@ final class EditSession: ObservableObject, EditorSession {
     func paste(_ clip: ContentClip, on index: Int, at point: CGPoint, name: String) {
         image.deselect()
         if case .text = clip {} else { select(.image) }
-        guard let page = editor.document.page(at: index), let content = content(of: page) else { return }
+        guard let page = editor.doc.page(at: index), let content = content(of: page) else { return }
         switch clip {
         case let .images(source):
             let frame = source.images.reduce(CGRect.null) { $0.union($1.frame) }
             let target = frame.offsetBy(dx: point.x - frame.midX, dy: point.y - frame.midY).clamped(in: content.cropBox)
             let offset = CGPoint(x: target.midX - frame.midX, y: target.midY - frame.midY)
-            guard let pasted = commit(try? ContentEditing.paste(source, by: offset, in: content), on: index, name: name),
-                  let last = self.content(of: pasted)?.images.last else { return }
-            image.select(last, on: pasted, index: index)
+            guard commit(on: page, name: name, { try ContentEditing.paste(source, by: offset, in: $0) }),
+                  let last = self.content(of: page)?.images.last else { return }
+            image.select(last, on: page, index: index)
         case let .picture(picture, size):
             image.insert((picture, size), in: nil, at: point, index: index, name: name)
         case let .text(text, width, angle):
             let angle = angle ?? CGFloat(page.rotation) * .pi / 180
             let box = content.cropBox.applying(CGAffineTransform(rotationAngle: -angle))
             let wrap = ContentEditing.size(of: text, width: nil).width > box.width - 72 ? box.width - 72 : nil
-            commit(
-                try? ContentEditing.text(text, centeredAt: point, width: width ?? wrap, angle: angle, in: content),
-                on: index,
-                name: name
-            )
+            commit(on: page, name: name) { try ContentEditing.text(text, centeredAt: point, width: width ?? wrap, angle: angle, in: $0) }
         }
     }
 
@@ -244,16 +237,16 @@ final class EditSession: ObservableObject, EditorSession {
         }
     }
 
-    /// right and down on screen
-    static func nudge(_ point: CGPoint, on page: PDFPage) -> CGPoint {
-        let step = CGSize(width: 10, height: -10).applying(page.transform(for: .cropBox).inverted())
-        return CGPoint(x: point.x + step.width, y: point.y + step.height)
+    func isText(at hit: PageHit) -> Bool {
+        guard let page = editor.textPage(at: hit.index) else { return false }
+        let index = page.characterIndex(at: hit.point)
+        guard index >= 0, index != NSNotFound, index < page.numberOfCharacters else { return false }
+        return page.characterBounds(at: index).insetBy(dx: -1, dy: -1).contains(hit.point)
     }
 
-    static func isText(at hit: PageHit) -> Bool {
-        let index = hit.page.characterIndex(at: hit.point)
-        guard index >= 0, index != NSNotFound, index < hit.page.numberOfCharacters else { return false }
-        return hit.page.characterBounds(at: index).insetBy(dx: -1, dy: -1).contains(hit.point)
+    static func nudge(_ point: CGPoint, on page: Page) -> CGPoint {
+        let step = CGSize(width: 10, height: -10).applying(page.transform.inverted())
+        return CGPoint(x: point.x + step.width, y: point.y + step.height)
     }
 
     static func outline(_ rects: [CGRect], zoom: CGFloat, alpha: CGFloat = 1, in context: CGContext) {
@@ -268,16 +261,20 @@ final class EditSession: ObservableObject, EditorSession {
 }
 
 struct PageCover {
-    private let document: CGPDFDocument
+    private let page: CGPDFPage
 
-    init?(_ data: Data?) {
-        guard let data, let document = CGPDFDocument.open(data), document.numberOfPages > 0
-        else { return nil }
-        self.document = document
+    init?(_ page: Page, without edit: () throws -> Void) {
+        var data: Data?
+        guard let diff = try? page.store.record({
+            try edit()
+            data = page.standalone()
+        }) else { return nil }
+        page.store.apply(diff)
+        guard let data, let cover = CGPDFDocument.open(data)?.page(at: 1) else { return nil }
+        self.page = cover
     }
 
     func draw(over area: CGRect, in context: CGContext) {
-        guard let page = document.page(at: 1) else { return }
         context.saveGState()
         context.clip(to: area)
         context.setFillColor(.white)

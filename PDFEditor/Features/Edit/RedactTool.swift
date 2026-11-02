@@ -23,7 +23,7 @@ final class RedactTool: PageTool {
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         gesturePage = hit.index
-        if EditSession.isText(at: hit) {
+        if session.isText(at: hit) {
             gesture = .text
             text.begin(hit, editor: editor)
         } else {
@@ -56,7 +56,7 @@ final class RedactTool: PageTool {
             let selection = text.selection
             text.deactivate(editor: editor)
             guard let selection else { return }
-            session.redact(selection.lineRects(in: editor.document), text: true)
+            session.redact(selection.lineRects, text: true)
         case nil:
             break
         }
@@ -67,13 +67,14 @@ final class RedactTool: PageTool {
         text.deactivate(editor: editor)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         context.setFillColor(session.redactStyle == .blackout ? NSColor.black.cgColor : NSColor.white.withAlphaComponent(0.7).cgColor)
-        if case let .area(start, end) = gesture, session.editor.document.index(for: page) == gesturePage {
+        guard let index = page.index else { return }
+        if case let .area(start, end) = gesture, index == gesturePage {
             context.fill(CGRect(corners: start, end))
         }
-        if let selection = text.selection, selection.pages.contains(page) {
-            context.fill(selection.lineRects(on: page))
+        if let selection = text.selection {
+            context.fill(selection.lineRects(at: index))
         }
     }
 }

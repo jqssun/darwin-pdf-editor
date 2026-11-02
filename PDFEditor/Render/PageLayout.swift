@@ -53,7 +53,6 @@ enum PageLayout {
         return index < frames.count ? index : nil
     }
 
-    /// binary search
     private static func _first(_ frames: [PageFrame], where test: (CGRect) -> Bool) -> Int {
         var lower = 0
         var upper = frames.count

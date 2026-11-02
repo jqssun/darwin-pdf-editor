@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 import SwiftUI
 
 struct SignatureList: View {
@@ -7,7 +6,7 @@ struct SignatureList: View {
         _present { editor.use(SignatureTool($0)) }
     }
 
-    static func present(into widget: PDFAnnotation, editor: DocumentEditor) {
+    static func present(into widget: Annot, editor: DocumentEditor) {
         var extra: [MenuNode] = [.action(String(localized: "Sign with Certificate…")) { DigitalSigning.sign(widget, editor: editor) }]
         if !SignaturePlacement.signatures(in: widget).isEmpty {
             extra.append(.action(String(localized: "Clear")) { SignaturePlacement.clear(widget, editor: editor) })

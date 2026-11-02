@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 import SwiftUI
 
 enum MeasureTool: CaseIterable, Identifiable {
@@ -32,7 +31,7 @@ enum MeasureTool: CaseIterable, Identifiable {
 final class MeasureSession: ObservableObject, EditorSession {
     static let mode = EditorMode.measure
     unowned let editor: DocumentEditor
-    @Published private(set) var format: MeasureFormat
+    @Published private(set) var format = MeasureFormat.lastUsed
     private(set) lazy var calibrate = CalibrateTool(session: self)
     private(set) lazy var distance = DistanceTool(session: self)
     private(set) lazy var area = PolyTool(.area, session: self)
@@ -40,23 +39,9 @@ final class MeasureSession: ObservableObject, EditorSession {
 
     init(editor: DocumentEditor) {
         self.editor = editor
-        let document = editor.document
-        let found = document.pages.flatMap { page in
-            page.annotations.filter(MeasureAnnotation.isMeasurement).map { (page, $0) }
-        }
-        var format = MeasureFormat.lastUsed
-        let recovered = found.lazy.compactMap { ($0.1.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/Measure")) as? [String: Any]) }
-            .compactMap(MeasureFormat.recovered).first
-        if let recovered {
-            format.scale = recovered.scale
-            format.unit = recovered.unit ?? format.unit
-        }
-        self.format = format
-        for (page, old) in found {
-            guard let wrapped = MeasureAnnotation.wrap(old) else { continue }
-            wrapped.format = format
-            page.removeAnnotation(old)
-            page.addAnnotation(wrapped)
+        if let stored = measurements.lazy.compactMap({ MeasureArt.format(of: $0) }).first {
+            format.scale = stored.scale
+            format.unit = stored.unit
         }
     }
 
@@ -69,31 +54,33 @@ final class MeasureSession: ObservableObject, EditorSession {
         }
     }
 
-    var measurements: [(index: Int, annotation: MeasureAnnotation)] {
-        (0 ..< editor.document.pageCount).flatMap { index in
-            (editor.document.page(at: index)?.annotations ?? []).compactMap { $0 as? MeasureAnnotation }.map { (index, $0) }
+    var measurements: [Annot] {
+        editor.doc.pages.flatMap { $0.annots.filter(MeasureArt.isMeasurement) }
+    }
+
+    func add(_ kind: MeasureKind, _ points: [CGPoint], to page: Page) {
+        editor.perform(kind.name) {
+            let annot = MeasureArt.make(kind, points, in: editor.doc)
+            editor.add([annot], to: page, name: kind.name)
+            MeasureArt.update(annot, format: format)
         }
     }
 
-    func add(_ annotation: MeasureAnnotation, on page: PDFPage, at index: Int, name: String) {
-        let format = format
-        editor.perform(name, on: index, change: { _ in
-            page.addAnnotation(annotation)
-            annotation.update(format)
-        }, revert: { _ in
-            page.removeAnnotation(annotation)
-        })
-    }
-
     func change(_ next: MeasureFormat, name: String) {
-        let old = format
-        guard next != old else { return }
-        editor.perform(name, on: measurements.first?.index ?? 0, change: { _ in self._apply(next) }, revert: { _ in self._apply(old) })
+        guard next != format else { return }
+        editor.group(name) {
+            editor.perform(name) {
+                for annot in measurements {
+                    MeasureArt.update(annot, format: next)
+                }
+            }
+            _set(next)
+        }
     }
 
     func snap(_ point: CGPoint, from anchor: CGPoint?, hit: PageHit) -> CGPoint {
         guard !hit.event.modifierFlags.contains(.option) else { return point }
-        let vertices = hit.page.annotations.compactMap { $0 as? MeasureAnnotation }.flatMap(\.anchors)
+        let vertices = hit.page.annots.filter(MeasureArt.isMeasurement).flatMap(MeasureArt.anchors)
         if let vertex = vertices.min(by: { $0.distance(to: point) < $1.distance(to: point) }),
            vertex.distance(to: point) * hit.zoom <= 10
         {
@@ -102,12 +89,10 @@ final class MeasureSession: ObservableObject, EditorSession {
         return VertexTool.aligned(point, to: anchor, hit: hit)
     }
 
-    private func _apply(_ next: MeasureFormat) {
+    private func _set(_ next: MeasureFormat) {
+        let old = format
         format = next
         next.remember()
-        for (index, annotation) in measurements {
-            annotation.update(next)
-            editor.redraw(page: index)
-        }
+        editor.undoManager.registerUndo(withTarget: self) { $0._set(old) }
     }
 }

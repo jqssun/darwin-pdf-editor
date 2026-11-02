@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     var onChange: (([Int]) -> Void)?
@@ -65,7 +64,6 @@ final class KeyTable: NSTableView {
         }
     }
 
-    /// table keyDown skips key bindings so they run here first
     override func keyDown(with event: NSEvent) {
         if let onCommand, KeyBindings.claim(event, command: onCommand) { return }
         super.keyDown(with: event)

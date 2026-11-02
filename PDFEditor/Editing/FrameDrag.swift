@@ -50,7 +50,6 @@ enum FrameHandle: CaseIterable {
         return CGRect(x: min(minX, maxX), y: min(minY, maxY), width: max(abs(maxX - minX), 1), height: max(abs(maxY - minY), 1))
     }
 
-    /// scale uniformly from opposite corner
     func resizeKeepingAspect(_ frame: CGRect, to point: CGPoint) -> CGRect {
         let free = resize(frame, to: point)
         guard frame.width > 0, frame.height > 0, ![.midXMinY, .maxXMidY, .midXMaxY, .minXMidY].contains(self) else { return free }

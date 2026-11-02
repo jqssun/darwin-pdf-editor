@@ -1,6 +1,5 @@
 import AppKit
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 @MainActor
@@ -27,14 +26,15 @@ final class FormsDigitalSignatureTests: XCTestCase {
 
     private func signed() throws -> (editor: DocumentEditor, data: Data) {
         let editor = try FormsFixture.editor(FormsFixture.form())
-        let sig = try XCTUnwrap(FormField.widgets(in: editor.document).first { $0.fieldName == "sig" })
-        try DigitalSigning.place(identity(), into: sig, editor: editor)
-        return try (editor, XCTUnwrap(editor.document.fileData))
+        let sig = try XCTUnwrap(FormsFixture.field("sig", editor.doc).widgets.first)
+        try editor.formFiller.signing.place(identity(), into: sig, editor: editor)
+        return try (editor, editor.doc.saved())
     }
 
     func testSigningAppendsDetachedPKCS7RevisionWithLockAndAppearance() throws {
         let (editor, data) = try signed()
-        let checks = DigitalSignature.checks(in: data)
+        let doc = try Doc(data: data)
+        let checks = DigitalSignature.checks(in: doc)
         XCTAssertEqual(checks.count, 1)
         let check = try XCTUnwrap(checks.first)
         XCTAssertEqual(check.field, "sig")
@@ -43,22 +43,20 @@ final class FormsDigitalSignatureTests: XCTestCase {
         XCTAssertTrue(check.complete)
         XCTAssertFalse(check.trusted)
 
-        let reader = try PDFFileReader(data: data)
-        let field = try XCTUnwrap(reader.signatureFields.first)
-        let sig = try reader.dict(.ref(XCTUnwrap(field.value), 0))
+        let field = try FormsFixture.field("sig", doc)
+        let sig = try XCTUnwrap(field.value?.dict)
         XCTAssertEqual(sig["Filter"], .name("Adobe.PPKLite"))
         XCTAssertEqual(sig["SubFilter"], .name("adbe.pkcs7.detached"))
         let reference = try XCTUnwrap(sig["Reference"]?.array?.first?.dict)
         XCTAssertEqual(reference["TransformMethod"], .name("FieldMDP"))
         XCTAssertEqual(reference["TransformParams"]?["Action"], .name("Include"))
         XCTAssertEqual(reference["TransformParams"]?["Fields"], .array([.string(Data("name".utf8))]))
-        XCTAssertEqual(reader.dict(reader.dict(reader.trailer["Root"])["AcroForm"])["SigFlags"], .int(3))
-        XCTAssertNotNil(reader.dict(reader.dict(.ref(field.ref, 0))["AP"])["N"])
-        XCTAssertTrue(reader.annotations(tagged: DigitalSignature.tag).isEmpty)
-        XCTAssertTrue(FormField.widgets(in: editor.document).first { $0.fieldName == "name" }?.isReadOnly == true)
+        XCTAssertEqual(doc.store.dict(doc.acroForm)["SigFlags"], .int(3))
+        let widget = try XCTUnwrap(field.widgets.first)
+        XCTAssertNotNil(widget.appearance)
+        XCTAssertTrue(try FormsFixture.field("name", editor.doc).isReadOnly)
+        XCTAssertFalse(try XCTUnwrap(doc.page(at: 0)).annots.contains { $0.subtype == "Stamp" })
 
-        let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
-        XCTAssertFalse(page.annotations.contains { $0.type == "Stamp" })
         let context = try XCTUnwrap(CGContext(
             data: nil,
             width: 612,
@@ -70,7 +68,7 @@ final class FormsDigitalSignatureTests: XCTestCase {
         ))
         context.setFillColor(.white)
         context.fill(CGRect(x: 0, y: 0, width: 612, height: 792))
-        page.draw(with: .mediaBox, to: context)
+        AppearanceRenderer().draw(widget, in: context)
         let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
         let dark = (300 ..< 500).flatMap { x in (300 ..< 350).map { (x, $0) } }.filter { x, y in
             pixels[(791 - y) * 612 * 4 + x * 4] < 128
@@ -82,6 +80,6 @@ final class FormsDigitalSignatureTests: XCTestCase {
         var (_, data) = try signed()
         let range = try XCTUnwrap(data.range(of: Data("/Helvetica".utf8)))
         data.replaceSubrange(range, with: Data("/Helvetixa".utf8))
-        XCTAssertEqual(DigitalSignature.checks(in: data).map(\.intact), [false])
+        XCTAssertEqual(try DigitalSignature.checks(in: Doc(data: data)).map(\.intact), [false])
     }
 }

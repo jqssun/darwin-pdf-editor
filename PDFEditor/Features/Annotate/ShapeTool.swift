@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 @MainActor
 final class ShapeTool: AnnotatingTool {
@@ -7,7 +6,7 @@ final class ShapeTool: AnnotatingTool {
 
     let kind: ShapeKind
     private let settings: AnnotateSettings
-    private var page: PDFPage?
+    private var page: Page?
     private var start = CGPoint.zero
     private var current = CGPoint.zero
 
@@ -35,14 +34,14 @@ final class ShapeTool: AnnotatingTool {
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard hit.page === page else { return }
+        guard hit.page == page else { return }
         current = _constrain(hit.point, shift: hit.event.modifierFlags.contains(.shift))
         editor.redraw(page: hit.index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         guard let page else { return }
-        if hit.page === page {
+        if hit.page == page {
             current = _constrain(hit.point, shift: hit.event.modifierFlags.contains(.shift))
         }
         self.page = nil
@@ -54,12 +53,13 @@ final class ShapeTool: AnnotatingTool {
                 CGPoint(x: a.x + half, y: a.y + half)
             )
         }
-        let annotation = make(from: a, to: b, params: settings[kind.params], author: settings.author)
-        editor.add([annotation], to: page, name: kind.params.name)
+        let annot = make(from: a, to: b, params: settings[kind.params], in: editor.doc, author: settings.author)
+        AnnotationArt.refresh(annot)
+        editor.add([annot], to: page, name: kind.params.name)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard page === self.page, start != current else { return }
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
+        guard page == self.page, start != current else { return }
         let params = settings[kind.params]
         params.prepare(context)
         guard !kind.isLine else { return context.strokeLineSegments(between: [start, current]) }
@@ -72,34 +72,28 @@ final class ShapeTool: AnnotatingTool {
         context.paint(path, fill: params.fill.ns, hatch: params.hatch, stroke: params.color.ns)
     }
 
-    func make(from a: CGPoint, to b: CGPoint, params: ToolParams, author: String) -> PDFAnnotation {
-        let border = PDFBorder(width: params.width, dash: params.border.dash)
+    func make(from a: CGPoint, to b: CGPoint, params: ToolParams, in doc: Doc, author: String) -> Annot {
+        let tool = kind.params
         guard kind.isLine else {
             let margin = Cloud.margin(width: params.width, intensity: params.cloud, ellipse: kind == .ellipse)
             let bounds = CGRect(bounding: [a, b]).insetBy(dx: -margin, dy: -margin)
-            let annotation = StyledAnnotation(kind == .rect ? .square : .circle, bounds: bounds, author: author)
-            annotation.stroke = params.color
-            annotation.fill = params.fill
-            annotation.border = border
-            annotation.opacity = params.opacity
-            annotation.cloud = params.cloud
-            annotation.margin = margin
-            annotation.hatch = params.hatch
-            return annotation
+            let annot = Annot.make(kind == .rect ? "Square" : "Circle", rect: bounds, in: doc, author: author)
+            annot.stroke = params.faded(params.color, kind: tool)
+            annot.fill = params.faded(params.fill, kind: tool)
+            annot.setBorder(width: params.width, dash: params.border.dash)
+            annot.cloud = params.cloud
+            annot.margin = margin
+            annot.hatch = params.hatch
+            return annot
         }
         let pad = params.width * 4 + 2
-        let box = CGRect(bounding: [a, b]).insetBy(dx: -pad, dy: -pad)
-        let annotation = StyledAnnotation(.line, bounds: box, author: author)
-        annotation.startPoint = CGPoint(x: a.x - box.minX, y: a.y - box.minY)
-        annotation.endPoint = CGPoint(x: b.x - box.minX, y: b.y - box.minY)
-        annotation.startLineStyle = kind == .doubleArrow ? .openArrow : .none
-        annotation.endLineStyle = kind == .line ? .none : .openArrow
-        annotation.stroke = params.color
-        annotation.border = border
-        if kind == .line {
-            annotation.opacity = params.opacity
-        }
-        return annotation
+        let annot = Annot.make("Line", rect: CGRect(bounding: [a, b]).insetBy(dx: -pad, dy: -pad), in: doc, author: author)
+        annot.line = (a, b)
+        annot.endings = (kind == .doubleArrow ? "OpenArrow" : "None", kind == .line ? "None" : "OpenArrow")
+        annot.intent = kind == .line ? nil : "LineArrow"
+        annot.stroke = params.faded(params.color, kind: tool)
+        annot.setBorder(width: params.width, dash: params.border.dash)
+        return annot
     }
 
     private func _constrain(_ point: CGPoint, shift: Bool) -> CGPoint {
@@ -122,6 +116,10 @@ extension ShapeKind {
 }
 
 extension ToolParams {
+    func faded(_ base: RGBA, kind: ToolKind) -> RGBA {
+        kind.hasOpacity ? base.with(alpha: base.a * opacity) : base
+    }
+
     func prepare(_ context: CGContext) {
         context.setStrokeColor(color.ns.cgColor)
         context.setFillColor(fill.ns.cgColor)

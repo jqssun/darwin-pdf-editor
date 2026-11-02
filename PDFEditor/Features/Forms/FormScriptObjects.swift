@@ -1,16 +1,12 @@
 import AppKit
 @preconcurrency import JavaScriptCore
-import PDFKit
 
 extension FormScripts {
-    private typealias Getter = @MainActor (FormScripts, FormField) -> Any?
-    private typealias Setter = @MainActor (FormScripts, FormField, JSValue) -> Void
-    private typealias Method = @MainActor (FormScripts, FormField, [Any]) -> Any?
+    private typealias Getter = @MainActor (FormScripts, Field) -> Any?
+    private typealias Setter = @MainActor (FormScripts, Field, JSValue) -> Void
+    private typealias Method = @MainActor (FormScripts, Field, [Any]) -> Any?
 
-    private static let tooltip = PDFAnnotationKey(rawValue: "/TU")
-    private static let styles: [PDFBorderStyle: String] = [
-        .solid: "solid", .dashed: "dashed", .beveled: "beveled", .inset: "inset", .underline: "underline"
-    ]
+    private static let styles = ["S": "solid", "D": "dashed", "B": "beveled", "I": "inset", "U": "underline"]
     private static let triggers = [
         "MouseUp": "U", "MouseDown": "D", "MouseEnter": "E", "MouseExit": "X", "OnFocus": "Fo", "OnBlur": "Bl", "Keystroke": "K",
         "Validate": "V", "Calculate": "C", "Format": "F"
@@ -22,107 +18,122 @@ extension FormScripts {
     ]
 
     private static let getters: [String: Getter] = [
-        "type": { _, field in kinds[field.kind] },
+        "type": { _, field in field.kind.flatMap { kinds[$0] } },
         "value": { _, field in
-            guard !field.isButton, let number = number(field.value) else { return field.value }
+            guard !field.isButton, let number = number(field.string) else { return field.string }
             return number
         },
-        "valueAsString": { _, field in field.value },
-        "defaultValue": { scripts, field in FormTree(document: scripts.document).defaultValue(for: field) },
-        "charLimit": { _, field in field.widgets[0].maximumLength },
-        "readonly": { _, field in field.widgets[0].isReadOnly },
-        "required": { _, field in _flags(field.widgets[0], .widgetFieldFlags) & 2 != 0 },
-        "userName": { _, field in field.widgets[0].value(forAnnotationKey: tooltip) as? String ?? "" },
-        "hidden": { _, field in _flags(field.widgets[0], .flags) & 2 != 0 },
-        "print": { _, field in _flags(field.widgets[0], .flags) & 4 != 0 },
-        "display": { _, field in _display(_flags(field.widgets[0], .flags)) },
-        "numItems": { _, field in field.widgets[0].choices?.count ?? 0 },
+        "valueAsString": { _, field in field.string },
+        "defaultValue": { _, field in field.defaultString },
+        "charLimit": { _, field in field.maxLength ?? 0 },
+        "readonly": { _, field in field.isReadOnly },
+        "required": { _, field in field.flags.contains(.required) },
+        "userName": { _, field in field.alternateName ?? "" },
+        "hidden": { _, field in field.widgets.first?.flags.contains(.hidden) == true },
+        "print": { _, field in field.widgets.first?.flags.contains(.print) == true },
+        "display": { _, field in _display(field.widgets.first?.flags ?? []) },
+        "numItems": { _, field in field.options.count },
         "page": { _, field in
-            let pages = field.widgets.compactMap { widget in widget.page.flatMap { $0.document?.index(for: $0) } }
+            let pages = field.widgets.compactMap { $0.page?.index }
             return pages.count == 1 ? pages[0] as Any : pages
         },
-        "fillColor": { _, field in _color(_characteristics(field.widgets[0])?.backgroundColor) },
-        "strokeColor": { _, field in _color(_characteristics(field.widgets[0])?.borderColor) },
-        "lineWidth": { _, field in Double(field.widgets[0].border?.lineWidth ?? 1) },
-        "textColor": { _, field in _color(field.widgets[0].fontColor) },
-        "textFont": { _, field in field.widgets[0].font?.fontName ?? "" },
-        "textSize": { _, field in Double(field.widgets[0].daFontSize ?? field.widgets[0].font?.pointSize ?? 0) },
+        "fillColor": { _, field in _color(field.widgets.first.flatMap { field.store.resolve(_mk($0)["BG"]).numbers }) },
+        "strokeColor": { _, field in _color(field.widgets.first.flatMap { field.store.resolve(_mk($0)["BC"]).numbers }) },
+        "lineWidth": { _, field in Double(field.widgets.first?.borderWidth ?? 1) },
+        "textColor": { _, field in _color(_appearance(field).components) },
+        "textFont": { _, field in
+            let name = _appearance(field).font
+            return field.store.lookup(field.inherited("DR"), "Font", name, "BaseFont").name ?? name
+        },
+        "textSize": { _, field in Double(_appearance(field).size) },
         "rect": { _, field in
-            let rect = field.widgets[0].bounds
+            let rect = field.widgets.first?.rect ?? .zero
             return [rect.minX, rect.maxY, rect.maxX, rect.minY].map(Double.init)
         },
-        "currentValueIndices": { _, field in field.widgets[0].choices?.firstIndex(of: field.value) ?? -1 },
-        "borderStyle": { _, field in styles[field.widgets[0].border?.style ?? .solid] }
+        "currentValueIndices": { _, field in field.options.firstIndex { $0.export == field.string } ?? -1 },
+        "borderStyle": { _, field in
+            styles[field.widgets.first.flatMap { field.store.resolve(field.store.dict($0.dict["BS"])["S"]).name } ?? "S"] ?? "solid"
+        }
     ]
 
     private static let setters: [String: Setter] = [
         "value": { scripts, field, value in scripts.assign(field, text(value)) },
-        "charLimit": { scripts, field, value in scripts._change(field, \.maximumLength, Int(value.toInt32())) },
-        "readonly": { scripts, field, value in scripts._change(field, \.isReadOnly, value.toBool()) },
-        "required": { scripts, field, value in scripts._flag(field, .widgetFieldFlags, 2, value.toBool()) },
-        "userName": { scripts, field, value in scripts._change(field, tooltip) { _ in text(value) } },
-        "hidden": { scripts, field, value in scripts._flag(field, .flags, 2, value.toBool()) },
-        "print": { scripts, field, value in scripts._flag(field, .flags, 4, value.toBool()) },
-        "display": { scripts, field, value in
-            let bits = [4, 2, 0, 36][min(max(Int(value.toInt32()), 0), 3)]
-            scripts._change(field, .flags) { widget in
-                let flags = _flags(widget, .flags), next = flags & ~38 | bits
-                return next == flags ? nil : NSNumber(value: next)
-            }
+        "charLimit": { _, field, value in
+            let limit = Int(value.toInt32())
+            field.maxLength = limit > 0 ? limit : nil
         },
-        "fillColor": { scripts, field, value in scripts._characteristics(field, value, \.backgroundColor) },
-        "strokeColor": { scripts, field, value in scripts._characteristics(field, value, \.borderColor) },
-        "lineWidth": { scripts, field, value in scripts._border(field) { $0.lineWidth = value.toDouble() } },
-        "textColor": { scripts, field, value in scripts._fontColor(field, value) },
-        "textFont": { scripts, field, value in scripts._font(field) { NSFont(name: text(value), size: $0.pointSize) } },
-        "textSize": { scripts, field, value in
-            guard value.toDouble() > 0 else { return }
-            scripts._font(field) { NSFont(descriptor: $0.fontDescriptor, size: value.toDouble()) }
+        "readonly": { _, field, value in _flag(field, .readOnly, value.toBool()) },
+        "required": { _, field, value in _flag(field, .required, value.toBool()) },
+        "userName": { _, field, value in field.alternateName = text(value) },
+        "hidden": { _, field, value in _flags(field) { $0 = value.toBool() ? $0.union(.hidden) : $0.subtracting(.hidden) } },
+        "print": { _, field, value in _flags(field) { $0 = value.toBool() ? $0.union(.print) : $0.subtracting(.print) } },
+        "display": { _, field, value in
+            let bits = Annot.Flags(rawValue: [4, 2, 0, 36][min(max(Int(value.toInt32()), 0), 3)])
+            _flags(field) { $0 = $0.subtracting([.hidden, .print, .noView]).union(bits) }
         },
-        "rect": { scripts, field, value in
+        "fillColor": { _, field, value in _characteristic(field, "BG", value) },
+        "strokeColor": { _, field, value in _characteristic(field, "BC", value) },
+        "lineWidth": { _, field, value in _border(field) { $0["W"] = .real(value.toDouble()) } },
+        "textColor": { _, field, value in
+            guard let parts = _components(value), !parts.isEmpty else { return }
+            _appearance(field) { $0.components = parts }
+        },
+        "textFont": { scripts, field, value in
+            guard let name = scripts._font(text(value)) else { return }
+            _appearance(field) { $0.font = name }
+        },
+        "textSize": { _, field, value in
+            guard value.toDouble() >= 0 else { return }
+            _appearance(field) { $0.size = CGFloat(value.toDouble()) }
+        },
+        "rect": { _, field, value in
             let numbers = value.toArray()?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
             guard numbers.count == 4 else { return }
-            scripts._change(field, \.bounds, CGRect(corners: CGPoint(x: numbers[0], y: numbers[1]), CGPoint(x: numbers[2], y: numbers[3])))
+            field.widgets
+                .forEach { $0.rect = CGRect(corners: CGPoint(x: numbers[0], y: numbers[1]), CGPoint(x: numbers[2], y: numbers[3])) }
         },
         "currentValueIndices": { scripts, field, value in
             let index = (value.toArray()?.first as? NSNumber)?.intValue ?? Int(value.toInt32())
-            guard let choices = field.widgets[0].choices, choices.indices.contains(index) else { return }
-            scripts.assign(field, choices[index])
+            let options = field.options
+            guard options.indices.contains(index) else { return }
+            scripts.assign(field, options[index].export)
         },
-        "borderStyle": { scripts, field, value in
+        "borderStyle": { _, field, value in
             guard let style = styles.first(where: { $0.value == text(value) })?.key else { return }
-            scripts._border(field) { $0.style = style }
+            _border(field) { $0["S"] = .name(style) }
         }
     ]
 
     private static let methods: [String: Method] = [
         "getItemAt": { _, field, args in
-            let choices = field.widgets[0].choices ?? []
+            let options = field.options
             let index = (args.first as? NSNumber)?.intValue ?? 0
-            return choices.indices.contains(index) ? choices[index] : choices.last.flatMap { index < 0 ? $0 : nil }
+            let item = options.indices.contains(index) ? options[index] : index < 0 ? options.last : nil
+            return args.count > 1 && (args[1] as? Bool) == false ? item?.display : item?.export
         },
-        "insertItemAt": { scripts, field, args in
+        "insertItemAt": { _, field, args in
             guard let name = args.first.map({ "\($0)" }) else { return nil }
+            let export = args.count > 1 ? args[1] as? String ?? name : name
             let index = (args.count > 2 ? args[2] as? NSNumber : nil)?.intValue ?? 0
-            scripts._choices(field) { choices in
-                var items = choices
-                items.insert(name, at: min(max(index, 0), items.count))
-                return items
+            var options = field.options
+            options.insert((export: export, display: name), at: min(max(index, 0), options.count))
+            field.options = options
+            return nil
+        },
+        "deleteItemAt": { _, field, args in
+            let index = (args.first as? NSNumber)?.intValue ?? field.options.firstIndex { $0.export == field.string } ?? -1
+            field.options = field.options.enumerated().filter { $0.offset != index }.map(\.element)
+            return nil
+        },
+        "clearItems": { _, field, _ in
+            field.options = []
+            return nil
+        },
+        "setItems": { _, field, args in
+            field.options = (args.first as? [Any] ?? []).map { item -> (export: String, display: String) in
+                guard let pair = item as? [Any], let name = pair.first.map({ "\($0)" }) else { return ("\(item)", "\(item)") }
+                return (pair.count > 1 ? "\(pair[1])" : name, name)
             }
-            return nil
-        },
-        "deleteItemAt": { scripts, field, args in
-            let index = (args.first as? NSNumber)?.intValue ?? field.widgets[0].choices?.firstIndex(of: field.value) ?? -1
-            scripts._choices(field) { choices in choices.enumerated().filter { $0.offset != index }.map(\.element) }
-            return nil
-        },
-        "clearItems": { scripts, field, _ in
-            scripts._choices(field) { _ in [] }
-            return nil
-        },
-        "setItems": { scripts, field, args in
-            let items = (args.first as? [Any] ?? []).map { (($0 as? [Any])?.first).map { "\($0)" } ?? "\($0)" }
-            scripts._choices(field) { _ in items }
             return nil
         },
         "checkThisBox": { scripts, field, args in
@@ -139,14 +150,10 @@ extension FormScripts {
             return field.states.indices.contains(index) && field.states[index]
         },
         "defaultIsChecked": { _, _, _ in false },
-        "buttonGetCaption": { _, field, _ in _characteristics(field.widgets[0])?.caption ?? "" },
-        "buttonSetCaption": { scripts, field, args in
-            let caption = args.first.map { "\($0)" }
-            scripts._change(field, .widgetAppearanceDictionary) { widget in
-                let next = _characteristics(widget)?.copy() as? PDFAppearanceCharacteristics ?? PDFAppearanceCharacteristics()
-                next.caption = caption
-                return next
-            }
+        "buttonGetCaption": { _, field, _ in field.widgets.first.flatMap { field.store.resolve(_mk($0)["CA"]).text } ?? "" },
+        "buttonSetCaption": { _, field, args in
+            let caption = args.first.map { PDFValue.text("\($0)") }
+            _edit(field, "MK") { $0["CA"] = caption }
             return nil
         },
         "setAction": { scripts, field, args in
@@ -183,10 +190,9 @@ extension FormScripts {
             calculateNow()
         case "resetForm":
             let list = args.first as? [Any] ?? (args.first as? String).map { [$0] }
-            let tree = FormTree(document: document)
             let fields = list.map { $0.flatMap { group("\($0)") } } ?? names.compactMap(field)
-            for field in fields where field.kind != .push && field.kind != .signature {
-                store(field, tree.defaultValue(for: field))
+            for field in fields {
+                field.reset()
             }
         default:
             break
@@ -195,10 +201,10 @@ extension FormScripts {
     }
 
     func docProperty(_ prop: String) -> JSValue {
+        let url = (editor?.host as? NSView)?.window.flatMap { NSDocumentController.shared.document(for: $0)?.fileURL }
         let values: [String: Any] = [
-            "calculate": calculate, "documentFileName": document.documentURL?.lastPathComponent ?? "", "external": false,
-            "numPages": document.pageCount, "pageNum": currentPage, "numFields": names.count,
-            "URL": document.documentURL?.absoluteString ?? ""
+            "calculate": calculate, "documentFileName": url?.lastPathComponent ?? "", "external": false,
+            "numPages": doc.pageCount, "pageNum": currentPage, "numFields": names.count, "URL": url?.absoluteString ?? ""
         ]
         return jsValue(values[prop])
     }
@@ -218,123 +224,94 @@ extension FormScripts {
         return value
     }
 
-    private func _change<T: Equatable>(_ field: FormField, _ key: ReferenceWritableKeyPath<PDFAnnotation, T>, _ value: T) {
-        for widget in field.widgets where widget[keyPath: key] != value {
-            let old = widget[keyPath: key]
-            record(field.pages, redo: { widget[keyPath: key] = value }, undo: { widget[keyPath: key] = old })
+    private func _font(_ base: String) -> String? {
+        let store = doc.store
+        let fonts = store.dict(store.lookup(doc.acroForm, "DR", "Font"))
+        guard let postScript = FontResource.postScriptName(base) else { return nil }
+        if let found = fonts.keys.sorted().first(where: { [base, postScript].contains(store.lookup(fonts[$0], "BaseFont").name) }) {
+            return found
         }
+        let stem = String(base.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) && $0.isASCII })
+        guard !stem.isEmpty,
+              let name = sequence(first: 0, next: { $0 + 1 }).lazy.map({ $0 == 0 ? stem : stem + String($0) })
+              .first(where: { fonts[$0] == nil })
+        else { return nil }
+        doc.addFont(name, base: base)
+        return store.lookup(doc.acroForm, "DR", "Font", name) == .null ? nil : name
     }
 
-    private func _change(_ field: FormField, _ key: PDFAnnotationKey, _ make: (PDFAnnotation) -> Any?) {
+    private static func _mk(_ widget: Annot) -> [String: PDFValue] {
+        widget.store.dict(widget.dict["MK"])
+    }
+
+    private static func _appearance(_ field: Field) -> DefaultAppearance {
+        DefaultAppearance(field.widgets.first?.defaultAppearance ?? field.defaultAppearance)
+    }
+
+    private static func _appearance(_ field: Field, _ change: (inout DefaultAppearance) -> Void) {
         for widget in field.widgets {
-            guard let next = make(widget) else { continue }
-            let old = widget.value(forAnnotationKey: key)
-            record(field.pages, redo: { widget.setValue(next, forAnnotationKey: key) }, undo: {
-                if let old { widget.setValue(old, forAnnotationKey: key) } else { widget.removeValue(forAnnotationKey: key) }
-            })
+            var appearance = DefaultAppearance(widget.defaultAppearance ?? field.defaultAppearance)
+            change(&appearance)
+            widget.defaultAppearance = appearance.string
+            field.doc.addFont(appearance.font)
         }
     }
 
-    private func _flag(_ field: FormField, _ key: PDFAnnotationKey, _ bits: Int, _ on: Bool) {
-        _change(field, key) { widget in
-            let flags = Self._flags(widget, key), next = on ? flags | bits : flags & ~bits
-            return next == flags ? nil : NSNumber(value: next)
-        }
-    }
-
-    private func _characteristics(
-        _ field: FormField,
-        _ value: JSValue,
-        _ key: ReferenceWritableKeyPath<PDFAppearanceCharacteristics, NSColor?>
-    ) {
-        guard let color = Self._color(value) else { return }
-        _change(field, .widgetAppearanceDictionary) { widget in
-            let current = Self._characteristics(widget)
-            guard !Self._same(current?[keyPath: key], color) else { return nil }
-            let next = current?.copy() as? PDFAppearanceCharacteristics ?? PDFAppearanceCharacteristics()
-            next[keyPath: key] = color
-            return next
-        }
-    }
-
-    private func _border(_ field: FormField, _ edit: (PDFBorder) -> Void) {
+    private static func _edit(_ field: Field, _ key: String, _ change: (inout [String: PDFValue]) -> Void) {
         for widget in field.widgets {
-            let old = widget.border, next = old?.copy() as? PDFBorder ?? PDFBorder()
-            edit(next)
-            guard next.lineWidth != old?.lineWidth || next.style != old?.style else { continue }
-            record(field.pages, redo: { widget.border = next }, undo: { widget.border = old })
+            if let ref = widget.dict[key], ref.ref != nil {
+                widget.store.update(ref, change)
+            } else {
+                var entries = widget.store.dict(widget.dict[key])
+                change(&entries)
+                widget[key] = .dict(entries)
+            }
         }
     }
 
-    private func _fontColor(_ field: FormField, _ value: JSValue) {
-        guard let color = Self._color(value) else { return }
-        for widget in field.widgets where !Self._same(widget.fontColor, color) {
-            let old = widget.fontColor
-            record(field.pages, redo: { widget.fontColor = color }, undo: { widget.fontColor = old })
+    private static func _characteristic(_ field: Field, _ key: String, _ value: JSValue) {
+        guard let parts = _components(value) else { return }
+        _edit(field, "MK") { $0[key] = parts.isEmpty ? nil : .array(parts.map { .real($0) }) }
+    }
+
+    private static func _border(_ field: Field, _ change: (inout [String: PDFValue]) -> Void) {
+        _edit(field, "BS") { entries in
+            entries["Type"] = .name("Border")
+            change(&entries)
         }
     }
 
-    private func _font(_ field: FormField, _ make: (NSFont) -> NSFont?) {
+    private static func _flag(_ field: Field, _ flag: Field.Flags, _ on: Bool) {
+        if on { field.flags.insert(flag) } else { field.flags.remove(flag) }
+    }
+
+    private static func _flags(_ field: Field, _ change: (inout Annot.Flags) -> Void) {
         for widget in field.widgets {
-            let old = widget.font
-            guard let base = old ?? NSFont(name: "Helvetica", size: 12), let next = make(base), next != old else { continue }
-            record(field.pages, redo: { widget.font = next }, undo: { widget.font = old })
+            var flags = widget.flags
+            change(&flags)
+            if flags != widget.flags { widget.flags = flags }
         }
     }
 
-    private func _choices(_ field: FormField, _ edit: ([String]) -> [String]) {
-        for widget in field.widgets {
-            let old = widget.choices ?? [], next = edit(old)
-            guard next != old else { continue }
-            record(field.pages, redo: { widget.choices = next }, undo: { widget.choices = old })
+    private static func _display(_ flags: Annot.Flags) -> Int {
+        flags.contains(.hidden) ? 1 : flags.contains(.noView) ? 3 : flags.contains(.print) ? 0 : 2
+    }
+
+    private static func _color(_ parts: [Double]?) -> [Any] {
+        let parts = parts ?? []
+        return switch parts.count {
+        case 1: ["G"] + parts
+        case 3: ["RGB"] + parts
+        case 4: ["CMYK"] + parts
+        default: ["T"]
         }
     }
 
-    private static func _characteristics(_ widget: PDFAnnotation) -> PDFAppearanceCharacteristics? {
-        widget.value(forAnnotationKey: .widgetAppearanceDictionary) as? PDFAppearanceCharacteristics
-    }
-
-    private static func _flags(_ widget: PDFAnnotation, _ key: PDFAnnotationKey) -> Int {
-        (widget.value(forAnnotationKey: key) as? NSNumber)?.intValue ?? 0
-    }
-
-    private static func _display(_ flags: Int) -> Int {
-        flags & 2 != 0 ? 1 : flags & 32 != 0 ? 3 : flags & 4 != 0 ? 0 : 2
-    }
-
-    private static func _color(_ color: NSColor?) -> [Any] {
-        guard let color, color.alphaComponent > 0 else { return ["T"] }
-        let model = color.type == .componentBased ? color.colorSpace.colorSpaceModel : .unknown
-        if model == .gray, let gray = color.usingColorSpace(.deviceGray) {
-            return ["G", Double(gray.whiteComponent)]
-        }
-        if model == .cmyk, let cmyk = color.usingColorSpace(.deviceCMYK) {
-            return [
-                "CMYK",
-                Double(cmyk.cyanComponent),
-                Double(cmyk.magentaComponent),
-                Double(cmyk.yellowComponent),
-                Double(cmyk.blackComponent)
-            ]
-        }
-        guard let rgb = color.usingColorSpace(.deviceRGB) else { return ["T"] }
-        return ["RGB", Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
-    }
-
-    private static func _color(_ value: JSValue) -> NSColor?? {
-        guard let array = value.toArray(), let space = array.first as? String else { return .none }
-        let c = array.dropFirst().map { CGFloat(($0 as? NSNumber)?.doubleValue ?? 0) }
-        switch space {
-        case "T": return .some(nil)
-        case "G" where c.count >= 1: return NSColor(deviceWhite: c[0], alpha: 1)
-        case "RGB" where c.count >= 3: return NSColor(deviceRed: c[0], green: c[1], blue: c[2], alpha: 1)
-        case "CMYK" where c.count >= 4: return NSColor(deviceCyan: c[0], magenta: c[1], yellow: c[2], black: c[3], alpha: 1)
-        default: return .none
-        }
-    }
-
-    private static func _same(_ a: NSColor?, _ b: NSColor?) -> Bool {
-        guard let a, let b else { return a == nil && b == nil }
-        return RGBA(a).near(RGBA(b))
+    private static func _components(_ value: JSValue) -> [Double]? {
+        guard let array = value.toArray(), let space = array.first as? String else { return nil }
+        let parts = array.dropFirst().map { ($0 as? NSNumber)?.doubleValue ?? 0 }
+        let count = ["T": 0, "G": 1, "RGB": 3, "CMYK": 4][space]
+        guard let count, parts.count >= count else { return nil }
+        return Array(parts.prefix(count))
     }
 }

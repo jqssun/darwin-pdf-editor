@@ -1,57 +1,63 @@
 import AppKit
-import PDFKit
 import SwiftUI
+
+struct PageCache<Value> {
+    private var entries: [Page: (look: [PDFValue?], value: Value)] = [:]
+
+    subscript(page: Page) -> Value? {
+        get { entries[page].flatMap { $0.look == Self.look(page) ? $0.value : nil } }
+        set { entries[page] = newValue.map { (Self.look(page), $0) } }
+    }
+
+    mutating func set(_ value: Value, for page: Page, look: [PDFValue?]) {
+        entries[page] = (look, value)
+    }
+
+    static func look(_ page: Page) -> [PDFValue?] {
+        ["Contents", "Resources", "MediaBox", "CropBox", "Rotate"].map(page.attribute)
+    }
+}
 
 @MainActor
 final class PageAnalysis<Value: Sendable> {
-    private final class _Entry {
-        let value: Value?
-
-        init(_ value: Value?) {
-            self.value = value
-        }
-    }
-
-    private let table = NSMapTable<PDFPage, _Entry>.weakToStrongObjects()
-    private var pending: Set<ObjectIdentifier> = []
+    private var cache = PageCache<Value?>()
+    private var pending: Set<Page> = []
     private let compute: @Sendable (Data) -> Value?
-    private let changed: (PDFPage) -> Void
+    private let changed: (Page) -> Void
 
-    convenience init(_ compute: @escaping @Sendable (CGPDFPage) -> Value?, changed: @escaping (PDFPage) -> Void) {
+    convenience init(_ compute: @escaping @Sendable (CGPDFPage) -> Value?, changed: @escaping (Page) -> Void) {
         self.init(changed: changed) { PageRaster.open($0).flatMap(compute) }
     }
 
-    init(changed: @escaping (PDFPage) -> Void, data compute: @escaping @Sendable (Data) -> Value?) {
+    init(changed: @escaping (Page) -> Void, data compute: @escaping @Sendable (Data) -> Value?) {
         self.compute = compute
         self.changed = changed
     }
 
-    func known(_ page: PDFPage) -> Value?? {
-        table.object(forKey: page).map(\.value)
+    func known(_ page: Page) -> Value?? {
+        cache[page]
     }
 
-    func value(_ page: PDFPage) -> Value? {
-        if let entry = table.object(forKey: page) { return entry.value }
+    func value(_ page: Page) -> Value? {
+        if let known = cache[page] { return known }
         _request(page)
         return nil
     }
 
-    func set(_ value: Value?, for page: PDFPage) {
-        table.setObject(_Entry(value), forKey: page)
+    func set(_ value: Value?, for page: Page) {
+        cache[page] = .some(value)
         changed(page)
     }
 
-    private func _request(_ page: PDFPage) {
-        let id = ObjectIdentifier(page)
-        guard !pending.contains(id), let data = page.dataRepresentation else { return }
-        pending.insert(id)
-        let compute = compute
-        Task { [weak self, weak page] in
+    private func _request(_ page: Page) {
+        guard pending.insert(page).inserted else { return }
+        let data = page.standalone(), look = PageCache<Value?>.look(page), compute = compute
+        Task { [weak self] in
             let value = await Task.detached(priority: .utility) { compute(data) }.value
-            self?.pending.remove(id)
-            if let self, let page {
-                set(value, for: page)
-            }
+            guard let self else { return }
+            pending.remove(page)
+            cache.set(value, for: page, look: look)
+            changed(page)
         }
     }
 }
@@ -66,7 +72,7 @@ final class ContentTool: PageTool {
     let style: Style
     let rects: PageAnalysis<CGRect>
     var fill = NSColor.white.cgColor
-    private var gesture: (page: PDFPage, drag: FrameDrag)?
+    private var gesture: (page: Page, drag: FrameDrag)?
 
     init(_ style: Style, rects: PageAnalysis<CGRect>) {
         self.style = style
@@ -84,8 +90,8 @@ final class ContentTool: PageTool {
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard let gesture, gesture.page === hit.page else { return }
-        let crop = hit.page.bounds(for: .cropBox)
+        guard let gesture, gesture.page == hit.page else { return }
+        let crop = hit.page.cropBox
         let moved = gesture.drag.frame(at: hit.point)
         let next = gesture.drag.handle != nil ? moved.intersection(crop) : moved.clamped(in: crop)
         guard !next.isNull, next.width > 1, next.height > 1 else { return }
@@ -96,10 +102,10 @@ final class ContentTool: PageTool {
         gesture = nil
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard let rect = rects.value(page) else { return }
         context.fill(
-            page.bounds(for: .cropBox).union(rect),
+            page.cropBox.union(rect),
             outside: rect,
             color: style == .crop ? Self.dim : fill.copy(alpha: 0.8) ?? fill
         )
@@ -112,8 +118,8 @@ final class ContentTool: PageTool {
 @MainActor
 final class EnhanceTool: PointerBacked {
     let pointer: PointerTool
-    private let redraw: (PDFPage) -> Void
-    private let enhanced = NSHashTable<PDFPage>.weakObjects()
+    private let redraw: (Page) -> Void
+    private var enhanced = PageCache<Bool>()
     private(set) var previews: PageAnalysis<EnhancedScan>?
     var settings = EnhanceSettings() {
         didSet {
@@ -126,24 +132,26 @@ final class EnhanceTool: PointerBacked {
 
     var redrawAll: () -> Void = {}
 
-    init(pointer: PointerTool, redraw: @escaping (PDFPage) -> Void) {
+    init(pointer: PointerTool, redraw: @escaping (Page) -> Void) {
         self.pointer = pointer
         self.redraw = redraw
     }
 
-    func done(_ pages: [PDFPage]) {
-        pages.forEach { enhanced.add($0) }
+    func done(_ pages: [Page]) {
+        for page in pages {
+            enhanced[page] = true
+        }
     }
 
-    func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard !enhanced.contains(page), let scan = previews?.value(page) else { return }
+    func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {
+        guard enhanced[page] == nil, let scan = previews?.value(page) else { return }
         context.saveGState()
         context.concatenate(scan.ctm)
         context.interpolationQuality = .high
         context.draw(scan.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         context.restoreGState()
         if let box = scan.box {
-            context.fill(page.bounds(for: .cropBox).union(box), outside: box, color: ContentTool.dim)
+            context.fill(page.cropBox.union(box), outside: box, color: ContentTool.dim)
         }
     }
 }
@@ -151,7 +159,7 @@ final class EnhanceTool: PointerBacked {
 @MainActor
 final class SplitTool: PageTool {
     let cuts: PageAnalysis<CGFloat>
-    private var dragging: PDFPage?
+    private var dragging: Page?
 
     init(cuts: PageAnalysis<CGFloat>) {
         self.cuts = cuts
@@ -174,7 +182,7 @@ final class SplitTool: PageTool {
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard let dragging, dragging === hit.page else { return }
+        guard let dragging, dragging == hit.page else { return }
         let width = hit.page.displaySize.width
         cuts.set(min(max(PageGeometry(page: hit.page, zoom: 1).viewPoint(hit.point).x, width * 0.05), width * 0.95), for: hit.page)
     }
@@ -183,7 +191,7 @@ final class SplitTool: PageTool {
         dragging = nil
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard let cut = cuts.value(page) else { return }
         let geometry = PageGeometry(page: page, zoom: 1)
         context.saveGState()
@@ -201,24 +209,25 @@ final class SplitTool: PageTool {
 final class RecognizeTool: PointerBacked {
     weak var session: ScanSession?
     let pointer: PointerTool
-    private let texts = NSMapTable<PDFPage, NSNumber>.weakToStrongObjects()
+    private var texts = PageCache<Bool>()
 
     init(pointer: PointerTool) {
         self.pointer = pointer
     }
 
-    func hasText(_ page: PDFPage) -> Bool {
-        if let known = texts.object(forKey: page) { return known.boolValue }
-        let found = !(page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        texts.setObject(NSNumber(value: found), forKey: page)
+    func hasText(_ page: Page) -> Bool {
+        if let known = texts[page] { return known }
+        guard let editor = session?.editor, let index = page.index else { return false }
+        let found = !(editor.textPage(at: index)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        texts[page] = found
         return found
     }
 
-    func accessory(for page: PDFPage, current: NSView?) -> NSView? {
+    func accessory(for page: Page, current: NSView?) -> NSView? {
         guard let session, session.job == nil, !hasText(page) else { return nil }
         if let current { return current }
-        let panel = NSHostingView(rootView: RecognizePanel { [weak session, weak page] in
-            if let page { session?.run(.recognize, pages: [page]) }
+        let panel = NSHostingView(rootView: RecognizePanel { [weak session] in
+            session?.run(.recognize, pages: [page])
         })
         panel.translatesAutoresizingMaskIntoConstraints = false
         let canvas = EditCanvas()

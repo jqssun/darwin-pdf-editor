@@ -1,10 +1,9 @@
 import AppKit
-import PDFKit
 
 @MainActor
 final class PenTool: AnnotatingTool {
     private struct Last {
-        let annotation: PDFAnnotation
+        let annot: Annot
         let end: TimeInterval
         let params: ToolParams
     }
@@ -13,7 +12,7 @@ final class PenTool: AnnotatingTool {
 
     private let settings: AnnotateSettings
     private var points: [InkPoint] = []
-    private var page: PDFPage?
+    private var page: Page?
     private var start: TimeInterval = 0
     private var last: Last?
     private var lastPressure: NSEvent?
@@ -47,7 +46,7 @@ final class PenTool: AnnotatingTool {
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard hit.page === page, let previous = points.last,
+        guard hit.page == page, let previous = points.last,
               hit.point.distance(to: previous.point) > 0.5 / hit.zoom else { return }
         points.append(_point(hit))
         editor.redraw(page: hit.index)
@@ -55,32 +54,32 @@ final class PenTool: AnnotatingTool {
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         guard let page, !points.isEmpty else { return }
-        if hit.page === page, hit.point != points.last?.point {
+        if hit.page == page, hit.point != points.last?.point {
             points.append(_point(hit))
         }
         let stroke = points
         let params = settings[.pen]
-        let index = editor.document.index(for: page)
         points = []
         self.page = nil
-        let annotation: PDFAnnotation
-        if let last, last.annotation.page === page, last.params.color == params.color, last.params.width == params.width,
+        let annot: Annot
+        if let last, last.annot.page == page, last.params.color == params.color, last.params.width == params.width,
            start - last.end < Self.joinWindow
         {
-            annotation = last.annotation
-            editor.reshape([annotation], on: index, name: ToolKind.pen.name) { annotation.setInk(annotation.ink + [stroke]) }
+            annot = last.annot
+            editor.perform(ToolKind.pen.name) { annot.strokes += [stroke] }
         } else {
-            annotation = StyledAnnotation(.ink, bounds: .zero, author: settings.author)
-            annotation.stroke = params.color
-            annotation.border = PDFBorder(width: params.width, dash: [])
-            annotation.setInk([stroke])
-            editor.add([annotation], to: page, name: ToolKind.pen.name)
+            annot = Annot.make("Ink", rect: .zero, in: editor.doc, author: settings.author)
+            annot.stroke = params.color
+            annot.setBorder(width: params.width)
+            annot.strokes = [stroke]
+            AnnotationArt.refresh(annot)
+            editor.add([annot], to: page, name: ToolKind.pen.name)
         }
-        last = Last(annotation: annotation, end: hit.event.timestamp, params: params)
+        last = Last(annot: annot, end: hit.event.timestamp, params: params)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard page === self.page else { return }
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
+        guard page == self.page else { return }
         InkSignature.stroke([points], color: settings[.pen].color.ns, in: context)
     }
 
@@ -97,10 +96,10 @@ final class PenTool: AnnotatingTool {
 @MainActor
 final class EraserTool: AnnotatingTool {
     private let settings: AnnotateSettings
-    private var page: PDFPage?
+    private var page: Page?
     private var brush: CGPoint?
     private var radius: CGFloat = 0
-    private var touched: [(annotation: PDFAnnotation, before: AnnotationShape)] = []
+    private var erased = false
 
     init(settings: AnnotateSettings) {
         self.settings = settings
@@ -121,40 +120,33 @@ final class EraserTool: AnnotatingTool {
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         page = hit.page
         brush = nil
-        touched = []
+        erased = false
         radius = settings[.eraser].radius / hit.zoom
+        editor.begin()
         _erase(to: hit.point, editor: editor, index: hit.index)
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard hit.page === page else { return }
+        guard hit.page == page else { return }
         _erase(to: hit.point, editor: editor, index: hit.index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         guard let page else { return }
-        if hit.page === page {
+        if hit.page == page {
             _erase(to: hit.point, editor: editor, index: hit.index)
         }
-        let changes = touched.map { ($0.annotation, $0.before, $0.annotation.page == nil ? nil : AnnotationShape($0.annotation)) }
         self.page = nil
         brush = nil
-        touched = []
-        guard !changes.isEmpty else { return }
-        editor.perform(ToolKind.eraser.name, on: editor.document.index(for: page), change: { _ in
-            for (annotation, _, after) in changes {
-                if let after { after.restore(annotation) } else { page.removeAnnotation(annotation) }
-            }
-        }, revert: { _ in
-            for (annotation, before, after) in changes {
-                if after == nil { page.addAnnotation(annotation) }
-                before.restore(annotation)
-            }
-        })
+        if erased {
+            editor.commit(ToolKind.eraser.name)
+        } else {
+            editor.cancel()
+        }
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard page === self.page, let brush else { return }
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
+        guard page == self.page, let brush else { return }
         context.setStrokeColor(NSColor.secondaryLabelColor.cgColor)
         context.setLineWidth(1 / zoom)
         context.strokeEllipse(in: CGRect(x: brush.x - radius, y: brush.y - radius, width: radius * 2, height: radius * 2))
@@ -169,34 +161,22 @@ final class EraserTool: AnnotatingTool {
             return CGPoint(x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t)
         }
         brush = point
-        for annotation in page.annotations where Self.erasable(annotation) {
-            let strokes = annotation.ink
+        for annot in page.annots where Self.erasable(annot) {
+            let strokes = annot.strokes
             guard centers.contains(where: { Geometry.hits(strokes, at: $0, radius: radius) }) else { continue }
-            if !touched.contains(where: { $0.annotation === annotation }) {
-                touched.append((annotation, AnnotationShape(annotation)))
-            }
+            erased = true
             let left = centers.reduce(strokes) { Geometry.cut($0, at: $1, radius: radius) }
             if left.isEmpty {
-                page.removeAnnotation(annotation)
+                annot.popup.map(page.remove)
+                page.remove(annot)
             } else {
-                annotation.setInk(left)
+                annot.strokes = left
             }
         }
         editor.redraw(page: index)
     }
 
-    static func erasable(_ annotation: PDFAnnotation) -> Bool {
-        annotation.type == "Ink" && !annotation.isSignature
-    }
-}
-
-extension PDFBorder {
-    convenience init(width: Double, dash: [CGFloat]) {
-        self.init()
-        lineWidth = width
-        if !dash.isEmpty {
-            style = .dashed
-            dashPattern = dash.map { NSNumber(value: Double($0)) }
-        }
+    static func erasable(_ annot: Annot) -> Bool {
+        annot.subtype == "Ink" && !annot.isSignature
     }
 }

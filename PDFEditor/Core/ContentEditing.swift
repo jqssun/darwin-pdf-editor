@@ -9,7 +9,7 @@ enum ContentEditing {
         top: CGFloat?,
         width: CGFloat?,
         angle: CGFloat
-    ) throws -> Data {
+    ) throws {
         var builder = PageBuilder(content)
         if let block { builder.remove(block.glyphs) }
         if !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -25,15 +25,19 @@ enum ContentEditing {
                 .concatenating(CGAffineTransform(rotationAngle: angle))
             builder.appended = _draw(layout.name, ctm: matrix)
         }
-        return try builder.build()
+        try builder.build()
     }
 
-    static func text(_ text: NSAttributedString, centeredAt point: CGPoint, width: CGFloat?, angle: CGFloat, in content: PageContent) throws
-        -> Data
-    {
+    static func text(
+        _ text: NSAttributedString,
+        centeredAt point: CGPoint,
+        width: CGFloat?,
+        angle: CGFloat,
+        in content: PageContent
+    ) throws {
         let size = size(of: text, width: width)
         let local = point.applying(CGAffineTransform(rotationAngle: -angle))
-        return try self.text(
+        try self.text(
             text,
             replacing: nil,
             in: content,
@@ -44,10 +48,10 @@ enum ContentEditing {
         )
     }
 
-    static func without(_ glyphs: [ContentGlyph], in content: PageContent) throws -> Data {
+    static func without(_ glyphs: [ContentGlyph], in content: PageContent) throws {
         var builder = PageBuilder(content)
         builder.remove(glyphs)
-        return try builder.build()
+        try builder.build()
     }
 
     static func size(of text: NSAttributedString, width: CGFloat?, vertical: Bool = false) -> CGSize {
@@ -65,21 +69,21 @@ enum ContentEditing {
             : CGSize(width: width ?? ceil(fit.width) + 1, height: ceil(fit.height) + 2)
     }
 
-    static func delete(_ image: ContentImage, in content: PageContent) throws -> Data {
+    static func delete(_ image: ContentImage, in content: PageContent) throws {
         var builder = PageBuilder(content)
         builder.dropped.insert(image.key)
-        return try builder.build()
+        try builder.build()
     }
 
-    static func transform(_ image: ContentImage, to ctm: CGAffineTransform, in content: PageContent) throws -> Data {
+    static func transform(_ image: ContentImage, to ctm: CGAffineTransform, in content: PageContent) throws {
         var builder = PageBuilder(content)
         builder.dropped.insert(image.key)
-        let name = builder.xobject(builder.copy(image.ref), prefix: "Im")
-        builder.appended = _draw(name, ctm: ctm)
-        return try builder.build()
+        let name = builder.xobject(image.ref, prefix: "Im")
+        builder.appended = _placed(name, like: image, ctm: ctm, into: &builder)
+        try builder.build()
     }
 
-    static func place(_ picture: CGImage, frame: CGRect, replacing image: ContentImage?, in content: PageContent) throws -> Data {
+    static func place(_ picture: CGImage, frame: CGRect, replacing image: ContentImage?, in content: PageContent) throws {
         var builder = PageBuilder(content)
         if let image { builder.dropped.insert(image.key) }
         guard let object = ImageCodec.xobject(picture, into: &builder) else { throw PDFFileReader.Unsupported() }
@@ -91,11 +95,11 @@ enum ContentEditing {
             .concatenating(CGAffineTransform(translationX: -size.width / 2, y: -size.height / 2))
             .concatenating(CGAffineTransform(rotationAngle: turn))
             .concatenating(CGAffineTransform(translationX: frame.midX, y: frame.midY))
-        builder.appended = _draw(name, ctm: ctm)
-        return try builder.build()
+        builder.appended = image.map { _placed(name, like: $0, ctm: ctm, into: &builder) } ?? _draw(name, ctm: ctm)
+        try builder.build()
     }
 
-    static func crop(_ image: ContentImage, placed ctm: CGAffineTransform, to area: CGRect, in content: PageContent) throws -> Data {
+    static func crop(_ image: ContentImage, placed ctm: CGAffineTransform, to area: CGRect, in content: PageContent) throws {
         var builder = PageBuilder(content)
         builder.dropped.insert(image.key)
         let unit = area.applying(ctm.inverted()).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -104,29 +108,29 @@ enum ContentEditing {
         }
         let name = builder.xobject(part.object, prefix: "Im")
         let kept = CGAffineTransform(a: part.unit.width, b: 0, c: 0, d: part.unit.height, tx: part.unit.minX, ty: part.unit.minY)
-        builder.appended = _draw(name, ctm: kept.concatenating(ctm))
-        return try builder.build()
+        builder.appended = _placed(name, like: image, ctm: kept.concatenating(ctm), into: &builder)
+        try builder.build()
     }
 
     static func clip(_ images: [ContentImage], in content: PageContent) -> Data {
-        var writer = PDFFileWriter()
-        var objects: [String: PDFValue] = [:]
-        var body = Data()
-        for (index, image) in images.enumerated() {
-            objects["Im\(index)"] = writer.copy(image.ref, from: content.reader)
-            body.append(_draw("Im\(index)", ctm: image.ctm))
+        let body = images.indices.reduce(into: Data()) { $0.append(_draw("Im\($1)", ctm: images[$1].ctm, fill: images[$1].mask)) }
+        return PDFStore.page(content.cropBox, content: body) { target in
+            var objects: [String: PDFValue] = [:]
+            for (index, image) in images.enumerated() {
+                objects["Im\(index)"] = target.copy(image.ref, from: content.store)
+            }
+            return ["XObject": .dict(objects)]
         }
-        return writer.page(box: content.cropBox, resources: ["XObject": .dict(objects)], content: body)
     }
 
-    static func paste(_ clip: PageContent, by offset: CGPoint, in content: PageContent) throws -> Data {
+    static func paste(_ clip: PageContent, by offset: CGPoint, in content: PageContent) throws {
         var builder = PageBuilder(content)
         let shift = CGAffineTransform(translationX: offset.x, y: offset.y)
         for image in clip.images {
-            let name = builder.xobject(builder.copy(image.ref, from: clip.reader), prefix: "Im")
-            builder.appended.append(_draw(name, ctm: image.ctm.concatenating(shift)))
+            let name = builder.xobject(builder.copy(image.ref, from: clip.store), prefix: "Im")
+            builder.appended.append(_draw(name, ctm: image.ctm.concatenating(shift), fill: image.mask))
         }
-        return try builder.build()
+        try builder.build()
     }
 
     static func rotated(_ ctm: CGAffineTransform, by angle: CGFloat) -> CGAffineTransform {
@@ -143,12 +147,27 @@ enum ContentEditing {
             .concatenating(CGAffineTransform(translationX: frame.minX, y: frame.minY))
     }
 
-    private static func _draw(_ name: String, ctm: CGAffineTransform) -> Data {
-        Data("q\n\(_cm(ctm))/\(name) Do\nQ\n".utf8)
+    private static func _draw(_ name: String, ctm: CGAffineTransform, fill: CGColor? = nil) -> Data {
+        Data("q\n\(fill.map(_fill) ?? "")\(ctm.operands) cm\n/\(name) Do\nQ\n".utf8)
     }
 
-    private static func _cm(_ m: CGAffineTransform) -> String {
-        [m.a, m.b, m.c, m.d, m.tx, m.ty].map { PDFValue.format($0) }.joined(separator: " ") + " cm\n"
+    private static func _placed(_ name: String, like image: ContentImage, ctm: CGAffineTransform, into builder: inout PageBuilder) -> Data {
+        let tags = image.oc.map { builder.resource($0, kind: "Properties", prefix: "OC") }
+        var out = Data(tags.map { "/OC /\($0) BDC\n" }.joined().utf8)
+        out.append(_draw(name, ctm: ctm, fill: image.mask))
+        out.append(contentsOf: Array(String(repeating: "EMC\n", count: tags.count).utf8))
+        return out
+    }
+
+    private static func _fill(_ color: CGColor) -> String {
+        let parts = (color.components ?? []).dropLast()
+        let values = parts.map { PDFValue.format($0) }.joined(separator: " ")
+        return switch (color.colorSpace?.model, parts.count) {
+        case (.monochrome, 1): "\(values) g\n"
+        case (.rgb, 3): "\(values) rg\n"
+        case (.cmyk, 4): "\(values) k\n"
+        default: ""
+        }
     }
 
     private static func _progression(_ vertical: Bool) -> CFDictionary? {
@@ -162,7 +181,6 @@ enum ContentEditing {
         let whole = NSRange(location: 0, length: string.length)
         if vertical {
             string.addAttribute(.verticalGlyphForm, value: true, range: whole)
-            // coretext adds font leading between vertical lines on top of fixed line height
             string.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
                 guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle, style.minimumLineHeight > 0,
                       let font = string.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
@@ -181,23 +199,10 @@ enum ContentEditing {
         )
         var origin = CGPoint.zero
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &origin)
-        guard let data = PDFCanvas.page(CGRect(origin: .zero, size: size), draw: { context in
+        guard let form = Appearance.form(CGRect(origin: .zero, size: size), in: builder.store, draw: { context in
             context.textMatrix = .identity
             CTFrameDraw(frame, context)
         }) else { throw PDFFileReader.Unsupported() }
-        let reader = try PDFFileReader(data: data)
-        guard let page = reader.pages.first else { throw PDFFileReader.Unsupported() }
-        let contents = reader.resolve(page["Contents"])
-        var body = Data()
-        for part in contents.array ?? [contents] where part != .null {
-            try body.append(reader.decoded(part))
-            body.append(0x0A)
-        }
-        let resources = builder.copy(page["Resources"] ?? .dict([:]), from: reader)
-        let form = PDFValue.flate(body, [
-            "Type": .name("XObject"), "Subtype": .name("Form"),
-            "BBox": .array([.int(0), .int(0), .real(size.width), .real(size.height)]), "Resources": resources
-        ])
         return (
             builder.xobject(form, prefix: "Form"),
             size.height,

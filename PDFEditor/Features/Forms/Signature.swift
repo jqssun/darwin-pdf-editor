@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 protocol Art {
     func draw(in rect: CGRect, context: CGContext)
@@ -112,7 +111,6 @@ final class InkSignature: NSObject, Signature {
             if stroke.count == 1, let dot = stroke.first {
                 context.fillEllipse(in: CGRect(x: dot.x - dot.width / 2, y: dot.y - dot.width / 2, width: dot.width, height: dot.width))
             }
-            // one path for even width so translucent joints don't double up
             if let first = stroke.first, stroke.count > 1, stroke.allSatisfy({ $0.width == first.width }) {
                 context.setLineWidth(first.width)
                 context.addLines(between: stroke.map(\.point))

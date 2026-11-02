@@ -36,7 +36,6 @@ struct Butterworth {
     }
 }
 
-/// pen pressure to stroke width
 struct InkPressure {
     private var filter: Butterworth?
 

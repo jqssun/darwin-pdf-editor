@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 import UniformTypeIdentifiers
 
 @MainActor
@@ -11,7 +10,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
 
     struct Selection {
         let index: Int
-        let page: PDFPage
+        let page: Page
         let image: ContentImage
     }
 
@@ -35,7 +34,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         if let crop { return crop.begin(hit) }
         gesturePage = hit.index
-        if let selected, selected.page === hit.page, let drag = FrameDrag(frame, at: hit.point, zoom: hit.zoom) {
+        if let selected, selected.page == hit.page, let drag = FrameDrag(frame, at: hit.point, zoom: hit.zoom) {
             gesture = .frame(drag)
             return
         }
@@ -70,7 +69,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         case let .frame(drag):
             guard let selected, frame != drag.original else { return }
             let ctm = ContentEditing.moved(selected.image.ctm, to: frame)
-            _commit(try? ContentEditing.transform(selected.image, to: ctm, in: _content(selected)), on: selected.index, name: drag.name)
+            _commit(selected.page, index: selected.index, name: drag.name) { try ContentEditing.transform(selected.image, to: ctm, in: $0) }
         case let .add(start, end):
             let rect = CGRect(corners: start, end)
             guard let picked = Self._choose(String(localized: "Choose an image to insert in a page.")) else { return }
@@ -135,16 +134,16 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         deselect()
     }
 
-    func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard crop != nil, let selected, selected.page === page else { return }
+    func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {
+        guard crop != nil, let selected, selected.page == page else { return }
         cover?.draw(over: selected.image.frame.insetBy(dx: -1, dy: -1), in: context)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        if case let .add(start, end) = gesture, session.editor.document.index(for: page) == gesturePage {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
+        if case let .add(start, end) = gesture, page.index == gesturePage {
             EditSession.outline([CGRect(corners: start, end)], zoom: zoom, in: context)
         }
-        guard let selected, selected.page === page else { return }
+        guard let selected, selected.page == page else { return }
         if let crop {
             crop.draw(zoom: zoom, in: context) { _paint(selected, in: $0, context: context) }
             return
@@ -158,7 +157,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         FrameHandle.draw(around: frame, zoom: zoom, in: context)
     }
 
-    func select(_ image: ContentImage, on page: PDFPage, index: Int) {
+    func select(_ image: ContentImage, on page: Page, index: Int) {
         if let selected { session.editor.redraw(page: selected.index) }
         selected = Selection(index: index, page: page, image: image)
         frame = image.frame
@@ -178,25 +177,24 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     func rotate(left: Bool) {
         guard let selected else { return }
         let ctm = ContentEditing.rotated(selected.image.ctm, by: left ? .pi / 2 : -.pi / 2)
-        _commit(
-            try? ContentEditing.transform(selected.image, to: ctm, in: _content(selected)),
-            on: selected.index,
-            name: String(localized: "Rotate")
-        )
+        _commit(selected.page, index: selected.index, name: String(localized: "Rotate")) {
+            try ContentEditing.transform(selected.image, to: ctm, in: $0)
+        }
     }
 
     func delete(name: String = String(localized: "Delete")) {
         guard let selected else { return }
-        _commit(try? ContentEditing.delete(selected.image, in: _content(selected)), on: selected.index, name: name, select: false)
+        _commit(selected.page, index: selected.index, name: name, select: false) { try ContentEditing.delete(selected.image, in: $0) }
     }
 
     func copy() {
-        guard let selected else { return }
-        ContentClipboard.write(selected.image, in: _content(selected), to: session.pasteboard)
+        guard let selected, let content = session.content(of: selected.page) else { return }
+        ContentClipboard.write(selected.image, in: content, to: session.pasteboard)
     }
 
     func duplicate() {
-        guard let selected, let clip = try? PageContent(data: ContentEditing.clip([selected.image], in: _content(selected))) else { return }
+        guard let selected, let content = session.content(of: selected.page),
+              let clip = try? PageContent(data: ContentEditing.clip([selected.image], in: content)) else { return }
         let center = CGPoint(x: selected.image.frame.midX, y: selected.image.frame.midY)
         session.paste(
             .images(clip),
@@ -209,11 +207,9 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     func replace() {
         guard let selected, let picked = Self._choose(String(localized: "Choose an image to replace the selected one.")) else { return }
         let target = _oriented(picked.size, on: selected.page).fitted(in: selected.image.frame)
-        _commit(
-            try? ContentEditing.place(picked.image, frame: target, replacing: selected.image, in: _content(selected)),
-            on: selected.index,
-            name: String(localized: "Replace Image")
-        )
+        _commit(selected.page, index: selected.index, name: String(localized: "Replace Image")) {
+            try ContentEditing.place(picked.image, frame: target, replacing: selected.image, in: $0)
+        }
     }
 
     func insert(
@@ -223,20 +219,20 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         index: Int,
         name: String = String(localized: "Add Image")
     ) {
-        guard let page = session.editor.document.page(at: index), let content = session.content(of: page) else { return }
+        guard let page = session.editor.doc.page(at: index), let content = session.content(of: page) else { return }
         let oriented = _oriented(picked.size, on: page)
         let target = (rect.map { oriented.fitted(in: $0) }
             ?? CGRect(x: point.x - oriented.width / 2, y: point.y - oriented.height / 2, width: oriented.width, height: oriented.height))
             .clamped(in: content.cropBox)
-        _commit(try? ContentEditing.place(picked.image, frame: target, replacing: nil, in: content), on: index, name: name)
+        _commit(page, index: index, name: name) { try ContentEditing.place(picked.image, frame: target, replacing: nil, in: $0) }
     }
 
     func startCrop() {
-        guard let selected, crop == nil else { return }
+        guard let selected, crop == nil, let content = session.content(of: selected.page) else { return }
         let crop = ImageCrop(selected.image.frame, on: selected.page, index: selected.index, editor: session.editor)
         crop.delegate = self
         self.crop = crop
-        cover = PageCover(try? ContentEditing.delete(selected.image, in: _content(selected)))
+        cover = PageCover(selected.page) { try ContentEditing.delete(selected.image, in: content) }
         session.editor.redraw(page: selected.index)
         session.changed()
     }
@@ -244,16 +240,10 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     func cropCommitted(_ crop: ImageCrop, editor: DocumentEditor) {
         _endCrop()
         guard crop.changed, let selected else { return }
-        _commit(
-            try? ContentEditing.crop(
-                selected.image,
-                placed: ContentEditing.moved(selected.image.ctm, to: crop.image),
-                to: crop.area,
-                in: _content(selected)
-            ),
-            on: selected.index,
-            name: String(localized: "Crop")
-        )
+        let placed = ContentEditing.moved(selected.image.ctm, to: crop.image)
+        _commit(selected.page, index: selected.index, name: String(localized: "Crop")) {
+            try ContentEditing.crop(selected.image, placed: placed, to: crop.area, in: $0)
+        }
     }
 
     func cropCancelled(_ crop: ImageCrop, editor: DocumentEditor) {
@@ -266,10 +256,11 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     }
 
     func export() {
-        guard let selected, let picture = ImageCodec.picture(selected.image, in: _content(selected)) else { return }
+        guard let selected, let content = session.content(of: selected.page), let picture = ImageCodec.picture(selected.image, in: content)
+        else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        let file = (NSApp.keyWindow?.representedURL ?? session.editor.document.documentURL)?.deletingPathExtension().lastPathComponent
+        let file = NSApp.keyWindow?.representedURL?.deletingPathExtension().lastPathComponent
         panel.nameFieldStringValue = String(localized: "Image from \(file ?? String(localized: "Untitled")), page \(selected.index + 1)")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? picture.data(as: .png)?.write(to: url)
@@ -292,18 +283,14 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         session.content(of: hit.page)?.images.last { $0.frame.contains(hit.point) }
     }
 
-    private func _content(_ selection: Selection) -> PageContent {
-        session.content(of: selection.page)!
-    }
-
-    private func _oriented(_ size: CGSize, on page: PDFPage) -> CGSize {
+    private func _oriented(_ size: CGSize, on page: Page) -> CGSize {
         page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
     }
 
-    private func _commit(_ data: Data?, on index: Int, name: String, select: Bool = true) {
+    private func _commit(_ page: Page, index: Int, name: String, select: Bool = true, _ edit: (PageContent) throws -> Void) {
         selected = nil
         preview = nil
-        guard let page = session.commit(data, on: index, name: name) else { return session.changed() }
+        guard session.commit(on: page, name: name, edit) else { return session.changed() }
         if select, let image = session.content(of: page)?.images.last {
             self.select(image, on: page, index: index)
         } else {

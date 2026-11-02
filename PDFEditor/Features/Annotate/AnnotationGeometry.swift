@@ -1,92 +1,85 @@
-import AppKit
-import PDFKit
+import CoreGraphics
 
-extension PDFAnnotationKey {
-    /// per point width factors parallel to /InkList
-    static let widths = PDFAnnotationKey(rawValue: "/PDFEditorWidths")
-    static let vertices = PDFAnnotationKey(rawValue: "/Vertices")
-}
-
-extension PDFAnnotation {
-    var vertices: [CGPoint] {
+extension Annot {
+    var strokes: [[InkPoint]] {
         get {
-            let numbers = (value(forAnnotationKey: .vertices) as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.doubleValue }
-            return stride(from: 0, to: numbers.count - 1, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
-        }
-        set {
-            setValue(newValue.flatMap { [NSNumber(value: Double($0.x)), NSNumber(value: Double($0.y))] }, forAnnotationKey: .vertices)
-        }
-    }
-
-    var ink: [[InkPoint]] {
-        let origin = bounds.origin
-        let base = border?.lineWidth ?? 1
-        let factors = value(forAnnotationKey: .widths) as? [[NSNumber]] ?? []
-        return (paths ?? []).enumerated().map { row, path in
-            var points: [CGPoint] = []
-            var associated = [CGPoint](repeating: .zero, count: 3)
-            for index in 0 ..< path.elementCount {
-                switch path.element(at: index, associatedPoints: &associated) {
-                case .moveTo, .lineTo: points.append(associated[0])
-                case .cubicCurveTo: points.append(associated[2])
-                case .quadraticCurveTo: points.append(associated[1])
-                default: break
+            let base = borderWidth
+            let factors = custom(PrivateKey.widths)?.array?.map { store.resolve($0).numbers ?? [] } ?? []
+            return ink.enumerated().map { row, path in
+                let widths = factors.indices.contains(row) ? factors[row] : []
+                return path.enumerated().map { index, point in
+                    InkPoint(point: point, width: base * (widths.indices.contains(index) ? widths[index] : 1))
                 }
             }
-            let widths = factors.indices.contains(row) ? factors[row] : []
-            return points.enumerated().map { index, point in
-                let factor = widths.indices.contains(index) ? CGFloat(widths[index].doubleValue) : 1
-                return InkPoint(x: point.x + origin.x, y: point.y + origin.y, width: base * factor)
+        }
+        nonmutating set {
+            let strokes = newValue.filter { !$0.isEmpty }
+            let base = borderWidth
+            let points = strokes.flatMap(\.self)
+            let pad = (points.map(\.width).max() ?? base) / 2 + 1
+            rect = CGRect(bounding: points.map(\.point)).insetBy(dx: -pad, dy: -pad)
+            ink = strokes.map { $0.map(\.point) }
+            path = []
+            let factors = strokes.map { $0.map { base > 0 ? $0.width / base : 1 } }
+            setCustom(PrivateKey.widths, factors.joined().allSatisfy { abs($0 - 1) < 0.001 } ? nil : .array(factors.map { .numbers($0) }))
+        }
+    }
+
+    var path: [[CGPoint]] {
+        get { store.array(dict["Path"]).map { Self._pairs(store.resolve($0).numbers ?? []) } }
+        nonmutating set { self["Path"] = newValue.isEmpty ? nil : .array(newValue.map { .numbers($0.flatMap { [$0.x, $0.y] }) }) }
+    }
+
+    var points: [CGPoint] {
+        let path = path
+        return path.isEmpty ? vertices : path.flatMap(\.self)
+    }
+
+    func outline(closed: Bool) -> CGPath? {
+        let path = path
+        guard let first = path.first?.first else { return nil }
+        let out = CGMutablePath()
+        out.move(to: first)
+        for segment in path.dropFirst() {
+            if segment.count == 3 {
+                out.addCurve(to: segment[2], control1: segment[0], control2: segment[1])
+            } else if let point = segment.first {
+                out.addLine(to: point)
             }
         }
+        if closed { out.closeSubpath() }
+        return out
     }
 
-    func setInk(_ strokes: [[InkPoint]]) {
-        let strokes = strokes.filter { !$0.isEmpty }
-        let base = border?.lineWidth ?? 1
-        let points = strokes.flatMap(\.self)
-        let pad = (points.map(\.width).max() ?? base) / 2 + 1
-        let box = CGRect(bounding: points.map(\.point)).insetBy(dx: -pad, dy: -pad)
-        for path in paths ?? [] {
-            remove(path)
+    var callout: [CGPoint] {
+        get { Self._pairs(value("CL").numbers ?? []) }
+        nonmutating set { self["CL"] = newValue.isEmpty ? nil : .numbers(newValue.flatMap { [$0.x, $0.y] }) }
+    }
+
+    var inner: CGRect {
+        get {
+            let d = _inset
+            return CGRect(x: rect.minX + d[0], y: rect.minY + d[3], width: rect.width - d[0] - d[2], height: rect.height - d[1] - d[3])
         }
-        bounds = box
-        for stroke in strokes {
-            let path = NSBezierPath()
-            path.move(to: CGPoint(x: stroke[0].x - box.minX, y: stroke[0].y - box.minY))
-            for point in stroke.dropFirst() {
-                path.line(to: CGPoint(x: point.x - box.minX, y: point.y - box.minY))
-            }
-            add(path)
-        }
-        let factors = strokes.map { $0.map { base > 0 ? $0.width / base : 1 } }
-        if factors.joined().allSatisfy({ abs($0 - 1) < 0.001 }) {
-            removeValue(forAnnotationKey: .widths)
-        } else {
-            setValue(factors.map { $0.map { NSNumber(value: Double($0)) } }, forAnnotationKey: .widths)
+        nonmutating set {
+            let d = _inset
+            rect = CGRect(
+                x: newValue.minX - d[0],
+                y: newValue.minY - d[3],
+                width: newValue.width + d[0] + d[2],
+                height: newValue.height + d[1] + d[3]
+            )
         }
     }
 
-    var quadRects: [CGRect] {
-        let origin = bounds.origin
-        let points = (quadrilateralPoints ?? []).map(\.pointValue)
-        return stride(from: 0, to: points.count - points.count % 4, by: 4).map {
-            CGRect(bounding: points[$0 ..< $0 + 4].map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) })
-        }
+    private var _inset: [Double] {
+        let rect = rect
+        guard let d = value("RD").numbers, d.count == 4, d[0] + d[2] < rect.width, d[1] + d[3] < rect.height else { return [0, 0, 0, 0] }
+        return d
     }
 
-    func setQuadRects(_ rects: [CGRect]) {
-        let box = rects.reduce(CGRect.null) { $0.union($1) }
-        bounds = box
-        quadrilateralPoints = rects.flatMap { rect in
-            [
-                CGPoint(x: rect.minX, y: rect.maxY),
-                CGPoint(x: rect.maxX, y: rect.maxY),
-                CGPoint(x: rect.minX, y: rect.minY),
-                CGPoint(x: rect.maxX, y: rect.minY)
-            ]
-            .map { NSValue(point: CGPoint(x: $0.x - box.minX, y: $0.y - box.minY)) }
-        }
+    private static func _pairs(_ values: [Double]) -> [CGPoint] {
+        stride(from: 0, to: values.count - 1, by: 2).map { CGPoint(x: values[$0], y: values[$0 + 1]) }
     }
 }
 

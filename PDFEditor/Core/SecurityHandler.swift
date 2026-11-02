@@ -10,6 +10,7 @@ struct SecurityHandler {
     let strings: Cipher
     let streams: Cipher
     let metadata: Bool
+    var document: Int?
 
     private static let padding = Data([
         0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
@@ -39,23 +40,71 @@ struct SecurityHandler {
         strings = cipher(dict["StrF"]?.name)
         streams = cipher(dict["StmF"]?.name)
         if revision >= 5 {
-            let secret = Data(password.utf8.prefix(127))
+            let secret = Self._secret(password)
+            // permissions unenforced
             guard let key = Self._modern(secret, owner: owner, user: user, dict: dict) else { return nil }
             self.key = key
         } else {
-            let length = version == 1 ? 5 : min(16, max(5, (dict["Length"]?.int ?? 128) / 8))
+            let length = version == 1 ? 5 : min(16, max(5, (dict["Length"]?.int ?? (version >= 4 ? 128 : 40)) / 8))
             let permissions = UInt32(bitPattern: Int32(truncatingIfNeeded: dict["P"]?.int ?? 0))
             var salt = owner.prefix(32)
             salt.append(contentsOf: [0, 8, 16, 24].map { UInt8(permissions >> $0 & 0xFF) })
             salt.append(id)
             if revision >= 4, !metadata { salt.append(contentsOf: [0xFF, 0xFF, 0xFF, 0xFF]) }
-            let secret = password.data(using: .isoLatin1, allowLossyConversion: true) ?? Data()
+            let secret = PDFDocEncoding.encode(password) ?? password.data(using: .isoLatin1, allowLossyConversion: true) ?? Data()
             let candidates = [Self._pad(secret), Self._owner(secret, owner: owner, length: length, revision: revision)].map {
                 Self._legacy($0 + salt, length: length, revision: revision)
             }
             guard let key = candidates.first(where: { Self._matches($0, user: user, id: id, revision: revision) }) else { return nil }
             self.key = key
         }
+    }
+
+    private init(key: Data) {
+        self.key = key
+        revision = 6
+        strings = .aes
+        streams = .aes
+        metadata = true
+    }
+
+    static func make(user: String, owner: String) -> (SecurityHandler, [String: PDFValue]) {
+        let key = _random(32)
+        let ownerSecret = _secret(owner.isEmpty ? user : owner)
+        let userSecret = _secret(user)
+        let userSalts = _random(16)
+        let u = _hash(userSecret, salt: userSalts.prefix(8), extra: Data(), revision: 6) + userSalts
+        let ue = _cipher(
+            CCAlgorithm(kCCAlgorithmAES),
+            key: _hash(userSecret, salt: userSalts.suffix(8), extra: Data(), revision: 6),
+            iv: Data(count: 16),
+            data: key,
+            encrypt: true,
+            padded: false
+        ) ?? Data()
+        let ownerSalts = _random(16)
+        let o = _hash(ownerSecret, salt: ownerSalts.prefix(8), extra: u, revision: 6) + ownerSalts
+        let oe = _cipher(
+            CCAlgorithm(kCCAlgorithmAES),
+            key: _hash(ownerSecret, salt: ownerSalts.suffix(8), extra: u, revision: 6),
+            iv: Data(count: 16),
+            data: key,
+            encrypt: true,
+            padded: false
+        ) ?? Data()
+        let permissions: Int32 = -4
+        var block = Data((0 ..< 4).map { UInt8(truncatingIfNeeded: permissions >> ($0 * 8)) })
+        block.append(contentsOf: [0xFF, 0xFF, 0xFF, 0xFF, UInt8(ascii: "T"), UInt8(ascii: "a"), UInt8(ascii: "d"), UInt8(ascii: "b")])
+        block.append(_random(4))
+        let perms = _cipher(CCAlgorithm(kCCAlgorithmAES), key: key, data: block, encrypt: true, padded: false, ecb: true) ?? Data()
+        // length in bytes
+        let filter: [String: PDFValue] = ["CFM": .name("AESV3"), "AuthEvent": .name("DocOpen"), "Length": .int(32)]
+        return (SecurityHandler(key: key), [
+            "Filter": .name("Standard"), "V": .int(5), "R": .int(6),
+            "CF": .dict(["StdCF": .dict(filter)]), "StmF": .name("StdCF"), "StrF": .name("StdCF"),
+            "O": .string(o), "U": .string(u), "OE": .string(oe), "UE": .string(ue), "Perms": .string(perms),
+            "P": .int(Int(permissions)), "EncryptMetadata": .bool(true)
+        ])
     }
 
     func decrypted(_ value: PDFValue, num: Int, gen: Int) -> PDFValue {
@@ -73,11 +122,14 @@ struct SecurityHandler {
         case let .array(items):
             return .array(items.map { _transform($0, num: num, gen: gen, encrypt: encrypt) })
         case let .dict(entries):
-            return .dict(entries.mapValues { _transform($0, num: num, gen: gen, encrypt: encrypt) })
+            let signature = entries["ByteRange"] != nil || ["Sig", "DocTimeStamp"].contains(entries["Type"]?.name)
+            var out = entries.mapValues { _transform($0, num: num, gen: gen, encrypt: encrypt) }
+            if signature { out["Contents"] = entries["Contents"] }
+            return .dict(out)
         case let .stream(entries, data):
             guard entries["Type"]?.name != "XRef" else { return value }
             let filters = entries["Filter"]?.array ?? [entries["Filter"] ?? .null]
-            let plain = entries["Type"]?.name == "Metadata" && !metadata || filters.contains(.name("Crypt"))
+            let plain = num == document && !metadata || filters.contains(.name("Crypt")) || entries["F"] != nil
             let dict = entries.mapValues { _transform($0, num: num, gen: gen, encrypt: encrypt) }
             return .stream(dict, plain ? data : _crypt(data, cipher: streams, num: num, gen: gen, encrypt: encrypt))
         default:
@@ -94,7 +146,7 @@ struct SecurityHandler {
         case .aes:
             let key = _objectKey(num, gen, aes: true)
             if encrypt {
-                let iv = Data((0 ..< 16).map { _ in UInt8.random(in: 0 ... 255) })
+                let iv = Self._random(16)
                 return iv + (Self._cipher(CCAlgorithm(kCCAlgorithmAES), key: key, iv: iv, data: data, encrypt: true) ?? Data())
             }
             guard data.count > 16 else { return Data() }
@@ -117,6 +169,14 @@ struct SecurityHandler {
         ])
         if aes { input.append(contentsOf: Array("sAlT".utf8)) }
         return Data(Insecure.MD5.hash(data: input)).prefix(min(key.count + 5, 16))
+    }
+
+    private static func _secret(_ password: String) -> Data {
+        Data(password.precomposedStringWithCompatibilityMapping.utf8.prefix(127))
+    }
+
+    private static func _random(_ count: Int) -> Data {
+        Data((0 ..< count).map { _ in UInt8.random(in: 0 ... 255) })
     }
 
     private static func _pad(_ password: Data) -> Data {
@@ -142,6 +202,7 @@ struct SecurityHandler {
         return check == user.prefix(16)
     }
 
+    /// truncated md5
     private static func _owner(_ password: Data, owner: Data, length: Int, revision: Int) -> Data {
         let key = _legacy(_pad(password), length: length, revision: revision)
         if revision == 2 { return _rc4(key, owner.prefix(32)) }
@@ -206,11 +267,13 @@ struct SecurityHandler {
         iv: Data? = nil,
         data: Data,
         encrypt: Bool,
-        padded: Bool = true
+        padded: Bool = true,
+        ecb: Bool = false
     ) -> Data? {
         var out = Data(count: data.count + kCCBlockSizeAES128)
         var moved = 0
-        let options = algorithm == CCAlgorithm(kCCAlgorithmAES) && padded ? CCOptions(kCCOptionPKCS7Padding) : 0
+        var options = algorithm == CCAlgorithm(kCCAlgorithmAES) && padded ? CCOptions(kCCOptionPKCS7Padding) : 0
+        if ecb { options |= CCOptions(kCCOptionECBMode) }
         let status = out.withUnsafeMutableBytes { target in
             data.withUnsafeBytes { source in
                 key.withUnsafeBytes { secret in

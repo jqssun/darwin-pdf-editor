@@ -1,10 +1,6 @@
 import AppKit
-import PDFKit
+import CoreText
 import SwiftUI
-
-extension PDFAnnotationKey {
-    static let richText = PDFAnnotationKey(rawValue: "/RC")
-}
 
 enum RichText {
     static func xhtml(_ text: NSAttributedString) -> String {
@@ -58,8 +54,12 @@ enum RichText {
         parts.append("font-weight:" + (traits.contains(.bold) ? "bold" : "normal"))
         parts.append("font-style:" + (traits.contains(.italic) ? "italic" : "normal"))
         parts.append("font-family:" + (font.familyName ?? font.fontName))
-        parts.append(String(format: "font-size:%.1fpt", font.pointSize))
+        parts.append("font-size:" + points(font.pointSize))
         return parts.joined(separator: ";")
+    }
+
+    static func points(_ size: CGFloat) -> String {
+        PDFValue.format(size) + "pt"
     }
 
     static func read(_ xhtml: String, base: TextAttributes) -> NSAttributedString? {
@@ -241,93 +241,100 @@ extension ToolParams {
 }
 
 extension RGBA {
-    /// css hex with alpha byte only when translucent
     var hex: String {
-        "#" + (a < 1 ? [r, g, b, a] : [r, g, b]).map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
+        "#" + [r, g, b].map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
     }
 }
 
-extension PDFAnnotation {
+extension Annot {
     var textAttributes: TextAttributes {
-        var attrs: TextAttributes = [
-            .font: font ?? .systemFont(ofSize: 12),
-            .foregroundColor: fontColor ?? .black,
-            .paragraphStyle: RichText.paragraph(TextAlign(alignment), in: [:])
-        ]
-        if let style = value(forAnnotationKey: .defaultStyle) as? String {
+        var attrs = DefaultAppearance(defaultAppearance ?? "").attributes(
+            alignment: alignment,
+            resources: store.lookup(doc.acroForm, "DR"),
+            in: store
+        )
+        if let style = defaultStyle {
             RichText.apply(style, to: &attrs)
         }
         return attrs
     }
 
-    var richText: NSAttributedString {
+    var attributedText: NSAttributedString {
         get {
             let base = textAttributes
-            if let xhtml = value(forAnnotationKey: .richText) as? String, let text = RichText.read(xhtml, base: base) {
+            if let xhtml = richText, let text = RichText.read(xhtml, base: base) {
                 return text
             }
             return NSAttributedString(string: contents ?? "", attributes: base)
         }
-        set {
+        nonmutating set {
             let attrs = newValue.length > 0 ? newValue.attributes(at: 0, effectiveRange: nil) : textAttributes
-            let font = attrs[.font] as? NSFont ?? .systemFont(ofSize: 12)
-            let color = attrs[.foregroundColor] as? NSColor ?? .black
+            let font = attrs[.font] as? NSFont ?? .standard
+            let color = (attrs[.foregroundColor] as? NSColor).map(RGBA.init) ?? .black
+            let align = TextAlign((attrs[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .left)
             contents = newValue.string
-            self.font = font
-            fontColor = color
-            alignment = TextAlign((attrs[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .left).ns
-            setValue(FreeTextLayout.style(font: font, color: RGBA(color)), forAnnotationKey: .defaultStyle)
-            setValue(RichText.xhtml(newValue), forAnnotationKey: .richText)
+            doc.addFont("Helv")
+            defaultAppearance = DefaultAppearance(font: "Helv", size: font.pointSize, color: color).string
+            alignment = FreeTextLayout.quadding.firstIndex(of: align) ?? 0
+            defaultStyle = FreeTextLayout.style(font: font, color: color)
+            richText = RichText.xhtml(newValue)
         }
     }
 }
 
-extension PDFDocument {
-    func loadRichText() {
-        for index in 0 ..< pageCount {
-            guard let page = page(at: index), let dict = page.pageRef?.dictionary else { continue }
-            var found = Self._richTexts(dict)
-            guard !found.isEmpty else { continue }
-            for annotation in page.annotations where annotation.type == "FreeText" {
-                guard let match = found.firstIndex(where: { _near($0.rect, annotation.bounds) }) else { continue }
-                annotation.setValue(found.remove(at: match).xhtml, forAnnotationKey: .richText)
-            }
-        }
+extension DefaultAppearance {
+    func attributes(alignment: Int, resources: PDFValue?, in store: PDFObjects) -> TextAttributes {
+        [
+            .font: font(size: size > 0 ? size : 12, resources: resources, in: store),
+            .foregroundColor: NSColor(cgColor: color) ?? .black,
+            .paragraphStyle: RichText.paragraph(FreeTextLayout.quadding[min(max(alignment, 0), 2)], in: [:])
+        ]
+    }
+}
+
+enum FreeTextLayout {
+    static let inset: CGFloat = 2
+    static let quadding: [TextAlign] = [.left, .center, .right]
+
+    static func size(of text: NSAttributedString, maxWidth: CGFloat) -> CGSize {
+        let size = CTFramesetterSuggestFrameSizeWithConstraints(
+            CTFramesetterCreateWithAttributedString(text),
+            CFRange(),
+            nil,
+            CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+            nil
+        )
+        return CGSize(width: ceil(size.width), height: ceil(size.height))
     }
 
-    private func _near(_ a: CGRect, _ b: CGRect) -> Bool {
-        max(abs(a.minX - b.minX), abs(a.minY - b.minY), abs(a.maxX - b.maxX), abs(a.maxY - b.maxY)) < 0.5
+    static func draw(_ text: NSAttributedString, in rect: CGRect, context: CGContext) {
+        let setter = CTFramesetterCreateWithAttributedString(text)
+        let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: rect, transform: nil), nil)
+        context.saveGState()
+        context.textMatrix = .identity
+        CTFrameDraw(frame, context)
+        context.restoreGState()
     }
 
-    private static func _richTexts(_ page: CGPDFDictionaryRef) -> [(rect: CGRect, xhtml: String)] {
-        var annots: CGPDFArrayRef?
-        guard CGPDFDictionaryGetArray(page, "Annots", &annots), let annots else { return [] }
-        return (0 ..< CGPDFArrayGetCount(annots)).compactMap { index in
-            var dict: CGPDFDictionaryRef?
-            var subtype: UnsafePointer<CChar>?
-            var box: CGPDFArrayRef?
-            guard CGPDFArrayGetDictionary(annots, index, &dict), let dict,
-                  CGPDFDictionaryGetName(dict, "Subtype", &subtype), let subtype, String(cString: subtype) == "FreeText",
-                  CGPDFDictionaryGetArray(dict, "Rect", &box), let box, CGPDFArrayGetCount(box) == 4,
-                  let xhtml = _text(dict, "RC") else { return nil }
-            let values = (0 ..< 4).map { index in
-                var value: CGPDFReal = 0
-                CGPDFArrayGetNumber(box, index, &value)
-                return value
-            }
-            return (CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1]).standardized, xhtml)
-        }
+    static func fit(_ text: NSAttributedString, typing: TextAttributes, topLeft: CGPoint, maxWidth: CGFloat) -> CGRect {
+        let sample = text.length > 0 ? text : NSAttributedString(string: " ", attributes: typing)
+        let font = sample.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 12)
+        let pad = inset * 2
+        let fitted = size(of: sample, maxWidth: max(maxWidth - pad, font.pointSize))
+        let width = max(fitted.width, font.pointSize) + pad
+        let height = fitted.height + pad
+        return CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height)
     }
 
-    private static func _text(_ dict: CGPDFDictionaryRef, _ key: String) -> String? {
-        if let text = PDFLookup.text(dict, key) { return text }
-        var stream: CGPDFStreamRef?
-        var format = CGPDFDataFormat.raw
-        guard CGPDFDictionaryGetStream(dict, key, &stream), let stream, let data = CGPDFStreamCopyData(stream, &format) as Data? else {
-            return nil
-        }
-        if data.starts(with: [0xFE, 0xFF]) { return String(data: data.dropFirst(2), encoding: .utf16BigEndian) }
-        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    static func style(font: NSFont, color: RGBA) -> String {
+        "font-family: \(font.familyName ?? font.fontName); font-size: \(RichText.points(font.pointSize)); color: \(color.hex)"
+    }
+
+    static func line(_ text: String, font: NSFont, color: NSColor) -> CTLine {
+        CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+            .font: font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor
+        ]))
     }
 }
 

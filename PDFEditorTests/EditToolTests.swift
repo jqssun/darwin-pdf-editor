@@ -18,16 +18,16 @@ final class EditToolTests: XCTestCase {
         super.tearDown()
     }
 
-    private func session(_ pages: [Data]) -> EditSession {
-        let document = PDFDocument()
-        let sources = pages.compactMap { PDFDocument(data: $0) }
-        for (index, source) in sources.enumerated() {
-            document.insert(source.page(at: 0)!, at: index)
+    private func session(_ pages: [Data]) throws -> EditSession {
+        let doc = Doc(store: PDFStore.blank())
+        for data in pages {
+            let source = try Doc(data: data)
+            let page = try XCTUnwrap(source.page(at: 0))
+            doc.insert([doc.store.copy(page.ref, from: source.store, skip: ["Parent"])], at: doc.pageCount)
         }
         let undo = UndoManager()
         undo.groupsByEvent = false
-        let data = withExtendedLifetime(sources) { document.dataRepresentation()! }
-        let editor = DocumentEditor(document: PDFDocument(data: data)!, undoManager: undo)
+        let editor = DocumentEditor(doc: doc, undoManager: undo)
         editors.append(editor)
         return editor.session(EditSession.self)
     }
@@ -44,7 +44,7 @@ final class EditToolTests: XCTestCase {
             clickCount: 1,
             pressure: 1
         )!
-        return PageHit(page: session.editor.document.page(at: index)!, index: index, point: point, zoom: 1, event: event)
+        return PageHit(page: session.editor.doc.page(at: index)!, index: index, point: point, zoom: 1, event: event)
     }
 
     private func gesture(
@@ -60,7 +60,7 @@ final class EditToolTests: XCTestCase {
     }
 
     func testImageToolMovesSelectedImage() throws {
-        let session = session([EditFixture.quartz { context in
+        let session = try session([EditFixture.quartz { context in
             context.draw(
                 EditFixture.image(width: 10, height: 10, color: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)),
                 in: CGRect(x: 100, y: 100, width: 100, height: 100)
@@ -70,17 +70,17 @@ final class EditToolTests: XCTestCase {
 
         gesture(tool, session, from: CGPoint(x: 150, y: 150), to: CGPoint(x: 250, y: 170))
 
-        let page = try XCTUnwrap(session.editor.document.page(at: 0))
+        let page = try XCTUnwrap(session.editor.doc.page(at: 0))
         let frame = try XCTUnwrap(session.content(of: page)?.images.first?.frame)
         XCTAssertEqual(frame.minX, 200, accuracy: 0.01)
         XCTAssertEqual(frame.minY, 120, accuracy: 0.01)
-        XCTAssertTrue(tool.selected?.page === page)
+        XCTAssertEqual(tool.selected?.page, page)
         tool.delete()
-        XCTAssertEqual(try session.content(of: XCTUnwrap(session.editor.document.page(at: 0)))?.images.count, 0)
+        XCTAssertEqual(session.content(of: page)?.images.count, 0)
     }
 
     func testTextToolAddsTextWhereClicked() throws {
-        let session = session([EditFixture.quartz { _ in }])
+        let session = try session([EditFixture.quartz { _ in }])
         let tool = session.text
         let host = FakeHost()
         session.editor.host = host
@@ -90,30 +90,30 @@ final class EditToolTests: XCTestCase {
         try XCTUnwrap(tool.textView).insertText("New text", replacementRange: NSRange(location: 0, length: 0))
         tool.begin(hit(session, CGPoint(x: 10, y: 10)), editor: session.editor)
 
-        let page = try XCTUnwrap(session.editor.document.page(at: 0))
-        XCTAssertEqual(page.string, "New text")
+        let page = try XCTUnwrap(session.editor.doc.page(at: 0))
+        XCTAssertEqual(session.editor.textPage(at: 0)?.string, "New text")
         XCTAssertEqual(session.content(of: page)?.glyphs.first?.font.name, "Helvetica")
         XCTAssertNil(tool.textView)
     }
 
-    func testFindRedactBlacksOutEveryMatch() {
-        let session = session([
+    func testFindRedactBlacksOutEveryMatch() throws {
+        let session = try session([
             EditFixture.text("one secret", at: CGPoint(x: 72, y: 700)),
             EditFixture.text("secret two", at: CGPoint(x: 72, y: 700))
         ])
-        let matches = FindRedact.matches("SECRET", in: session.editor.document)
+        let matches = FindRedact.matches("SECRET", in: session.editor.text)
         XCTAssertEqual(matches.keys.sorted(), [0, 1])
 
         XCTAssertEqual(session.redact(matches, text: true, style: .blackout), 2)
 
-        XCTAssertEqual(session.editor.document.page(at: 0)?.string?.trimmingCharacters(in: .whitespaces), "one")
-        XCTAssertEqual(session.editor.document.page(at: 1)?.string?.trimmingCharacters(in: .whitespaces), "two")
+        XCTAssertEqual(session.editor.textPage(at: 0)?.string?.trimmingCharacters(in: .whitespaces), "one")
+        XCTAssertEqual(session.editor.textPage(at: 1)?.string?.trimmingCharacters(in: .whitespaces), "two")
         session.editor.undoManager.undo()
-        XCTAssertEqual(session.editor.document.page(at: 1)?.string, "secret two")
+        XCTAssertEqual(session.editor.textPage(at: 1)?.string, "secret two")
     }
 
     private func images(_ session: EditSession, page index: Int = 0) throws -> [ContentImage] {
-        try XCTUnwrap(session.content(of: XCTUnwrap(session.editor.document.page(at: index)))?.images)
+        try XCTUnwrap(session.content(of: XCTUnwrap(session.editor.doc.page(at: index)))?.images)
     }
 
     private func assertFrame(_ actual: CGRect?, _ expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {

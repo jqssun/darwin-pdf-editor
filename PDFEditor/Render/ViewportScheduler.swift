@@ -14,7 +14,6 @@ struct RenderJob {
 
 typealias RenderDelivery = @Sendable (RenderKey, TimeInterval) -> Void
 
-/// serial
 final class ViewportScheduler: @unchecked Sendable {
     private let renderer: any PageRendering
     private let cache: RenderStore
@@ -155,7 +154,6 @@ private final class SchedulerState: @unchecked Sendable {
         return latest
     }
 
-    /// returns stale operations
     func prepare(_ snapshot: ViewportSnapshot) -> [BlockOperation] {
         var priorities: [RenderKey: RenderPriority] = [:]
         for job in snapshot.jobs where priorities[job.request.key] != .screen {
@@ -198,7 +196,6 @@ private final class SchedulerState: @unchecked Sendable {
         return true
     }
 
-    /// atomic with viewport replacement
     func deliver(_ request: RenderRequest, image: CGImage, duration: TimeInterval, operation: BlockOperation, cache: RenderStore) {
         lock.lock()
         defer { lock.unlock() }

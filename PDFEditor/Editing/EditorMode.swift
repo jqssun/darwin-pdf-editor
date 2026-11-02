@@ -46,7 +46,6 @@ struct ModePicker: View {
     }
 }
 
-/// tools row on top
 struct ModeToolbar: View {
     @ObservedObject var editor: DocumentEditor
     @State private var revision = 0

@@ -15,7 +15,6 @@ enum PaperSize: String, CaseIterable, Identifiable {
         self
     }
 
-    /// portrait
     var points: CGSize? {
         switch self {
         case .a3: CGSize(width: 842, height: 1191)
@@ -38,7 +37,6 @@ enum PaperSize: String, CaseIterable, Identifiable {
 struct EnhanceSettings: Equatable {
     var filter = ColorFilter.none
     var flatten = false
-    /// display oriented page points
     var size: CGSize?
 
     var isValid: Bool {
@@ -58,7 +56,7 @@ enum ScanEnhance {
         guard settings.isValid, let content = try? PageContent(data: data), let page = PageRaster.open(data) else { return nil }
         guard let scan = content.scan(masks: false) else { return nil }
         guard let decoded = ImageCodec.picture(scan, in: content),
-              var bitmap = ScanBitmap(decoded, gray: content.components(content.reader.dict(scan.ref)["ColorSpace"]) == 1, paper: true)
+              var bitmap = ScanBitmap(decoded, gray: content.components(content.store.dict(scan.ref)["ColorSpace"]) == 1, paper: true)
         else { return nil }
         if settings.flatten {
             bitmap = ScanDeskew.straighten(ScanDewarp.flatten(bitmap))
@@ -68,20 +66,18 @@ enum ScanEnhance {
         return EnhancedScan(image: image, key: scan.key, ctm: scan.ctm, box: settings.size.map { box($0, on: page) })
     }
 
-    static func page(_ data: Data, with scan: EnhancedScan) -> Data? {
-        guard var content = try? PageContent(data: data) else { return nil }
+    static func apply(_ scan: EnhancedScan, to page: Page) throws {
         if let box = scan.box {
-            var dict = content.page
-            let rect = PDFValue.array([box.minX, box.minY, box.maxX, box.maxY].map { .real($0) })
-            dict["MediaBox"] = rect
-            dict["CropBox"] = rect
-            guard let boxed = try? PageContent(reader: content.reader, page: dict) else { return nil }
-            content = boxed
+            page.setBox("MediaBox", to: box)
+            page.setBox("CropBox", to: box)
         }
-        var builder = PageBuilder(content)
-        guard let object = ImageCodec.xobject(scan.image, into: &builder) else { return nil }
+        var builder = try PageBuilder(PageContent(page: page))
+        guard let object = ImageCodec.xobject(scan.image, into: &builder) else { throw ScanError.content }
+        if let original = builder.content.images.first(where: { $0.key == scan.key }) {
+            ImageCodec.keep(original.ref, in: object, store: builder.store)
+        }
         builder.images[scan.key] = object
-        return try? builder.build()
+        try builder.build()
     }
 
     static func box(_ size: CGSize, on page: CGPDFPage) -> CGRect {

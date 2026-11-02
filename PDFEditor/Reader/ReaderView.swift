@@ -33,7 +33,7 @@ struct ReaderView: View {
         .onSubmit(of: .search) { model.runSearch() }
         .toolbar { toolbar }
         .task {
-            model.open(document.data, name: name, document: document.pdf, undoManager: undoManager)
+            model.open(document.data, name: name, document: document, undoManager: undoManager)
         }
         .focusedSceneObject(model)
         .focusedSceneObject(model.editor)

@@ -1,204 +1,105 @@
 import AppKit
-import PDFKit
 
-private enum Keys {
-    static let intent = PDFAnnotationKey(rawValue: "/IT")
-    static let measure = PDFAnnotationKey(rawValue: "/Measure")
-    static let copied = ["/IT", "/Measure", "/LL", "/LLE", "/LLO", "/Cap", "/Vertices"].map(PDFAnnotationKey.init)
-}
+enum MeasureKind: CaseIterable {
+    case distance, area, perimeter
 
-class MeasureAnnotation: PDFAnnotation {
-    var format: MeasureFormat?
-    fileprivate var fitting = false
-
-    var anchors: [CGPoint] {
-        []
+    init?(_ annot: Annot) {
+        guard let kind = Self.allCases.first(where: { $0.subtype == annot.subtype && $0.intent == annot.intent }) else { return nil }
+        self = kind
     }
 
-    func update(_ format: MeasureFormat) {
-        self.format = format
-        fitting = true
-        contents = _caption(format)
-        setValue(format.measure, forAnnotationKey: Keys.measure)
-        _fit()
-        fitting = false
-    }
-
-    static func isMeasurement(_ annotation: PDFAnnotation) -> Bool {
-        ["/LineDimension", "/PolygonDimension", "/PolyLineDimension"].contains(annotation.value(forAnnotationKey: Keys.intent) as? String)
-    }
-
-    static func wrap(_ old: PDFAnnotation) -> MeasureAnnotation? {
-        guard !(old is MeasureAnnotation), isMeasurement(old), let type = old.type else { return nil }
-        let wrapped: MeasureAnnotation
-        switch type {
-        case "Line":
-            wrapped = DistanceAnnotation(bounds: old.bounds, forType: .line, withProperties: old.annotationKeyValues)
-        case "Polygon", "PolyLine":
-            wrapped = PolyMeasureAnnotation(
-                bounds: old.bounds,
-                forType: PDFAnnotationSubtype(rawValue: "/" + type),
-                withProperties: old.annotationKeyValues
-            )
-        default:
-            return nil
+    var subtype: String {
+        switch self {
+        case .distance: "Line"
+        case .area: "Polygon"
+        case .perimeter: "PolyLine"
         }
-        for key in Keys.copied {
-            if let value = old.value(forAnnotationKey: key) {
-                wrapped.setValue(value, forAnnotationKey: key)
-            }
+    }
+
+    var intent: String {
+        subtype + "Dimension"
+    }
+
+    var name: String {
+        switch self {
+        case .distance: String(localized: "Distance")
+        case .area: String(localized: "Area")
+        case .perimeter: String(localized: "Perimeter")
         }
-        return wrapped
     }
 
-    fileprivate func _remeasure() {
-        guard !fitting, let format else { return }
-        contents = _caption(format)
+    var tint: RGBA {
+        switch self {
+        case .distance: RGBA(0.91 * 255, 0.2 * 255, 0.18 * 255)
+        case .area: RGBA(0.12 * 255, 0.47 * 255, 0.9 * 255)
+        case .perimeter: RGBA(0.6 * 255, 0.3 * 255, 0.85 * 255)
+        }
     }
 
-    fileprivate func _caption(_ format: MeasureFormat) -> String {
-        ""
+    var width: CGFloat {
+        self == .distance ? 1.5 : 3
     }
 
-    fileprivate func _fit() {}
-}
-
-final class DistanceAnnotation: MeasureAnnotation {
-    static let lineWidth: CGFloat = 1.5
-    static let leader = 2 * lineWidth
-
-    static var tint: NSColor {
-        NSColor(srgbRed: 0.91, green: 0.2, blue: 0.18, alpha: 1)
+    var leader: CGFloat {
+        2 * width
     }
 
-    override var endPoint: NSPoint {
-        didSet { _remeasure() }
+    var minimum: Int {
+        self == .area ? 3 : 2
     }
 
-    var from: CGPoint {
-        CGPoint(x: bounds.minX + startPoint.x, y: bounds.minY + startPoint.y)
-    }
-
-    var to: CGPoint {
-        CGPoint(x: bounds.minX + endPoint.x, y: bounds.minY + endPoint.y)
-    }
-
-    override var anchors: [CGPoint] {
-        [from, to]
-    }
-
-    convenience init(from: CGPoint, to: CGPoint) {
-        let frame = CGRect(corners: from, to)
-        self.init(bounds: frame, forType: .line, withProperties: nil)
-        color = Self.tint
-        let line = PDFBorder()
-        line.lineWidth = Self.lineWidth
-        border = line
-        startLineStyle = .closedArrow
-        endLineStyle = .closedArrow
-        setValue("/LineDimension", forAnnotationKey: Keys.intent)
-        setValue(NSNumber(value: Double(Self.leader)), forAnnotationKey: PDFAnnotationKey(rawValue: "/LL"))
-        setValue(NSNumber(value: Double(Self.leader)), forAnnotationKey: PDFAnnotationKey(rawValue: "/LLE"))
-        setValue(true, forAnnotationKey: PDFAnnotationKey(rawValue: "/Cap"))
-        startPoint = CGPoint(x: from.x - frame.minX, y: from.y - frame.minY)
-        endPoint = CGPoint(x: to.x - frame.minX, y: to.y - frame.minY)
-    }
-
-    static func preview(from: CGPoint, to: CGPoint, caption: String, rotation: Int, in context: CGContext) {
-        Dimension(
-            from: from,
-            to: to,
-            ll: leader,
-            lle: leader,
-            width: lineWidth,
-            caption: MeasureCaption(caption, color: tint),
-            rotation: rotation
-        )
-        .draw(in: context, color: tint)
-    }
-
-    override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        _dimension.draw(in: context, color: color)
-    }
-
-    override fileprivate func _caption(_ format: MeasureFormat) -> String {
-        format.length(from.distance(to: to), units: false)
-    }
-
-    override fileprivate func _fit() {
-        let (start, end) = (from, to)
-        let frame = _dimension.frame
-        bounds = frame
-        startPoint = CGPoint(x: start.x - frame.minX, y: start.y - frame.minY)
-        endPoint = CGPoint(x: end.x - frame.minX, y: end.y - frame.minY)
-    }
-
-    private var _dimension: Dimension {
-        Dimension(
-            from: from,
-            to: to,
-            ll: _number("/LL"),
-            lle: _number("/LLE"),
-            width: border?.lineWidth ?? Self.lineWidth,
-            caption: MeasureCaption(contents, color: color),
-            rotation: page?.rotation ?? 0
-        )
-    }
-
-    private func _number(_ key: String) -> CGFloat {
-        CGFloat((value(forAnnotationKey: PDFAnnotationKey(rawValue: key)) as? NSNumber)?.doubleValue ?? 0)
+    func interior(_ color: RGBA) -> RGBA? {
+        self == .area ? color.with(alpha: color.a * 0.2) : nil
     }
 }
 
-final class PolyMeasureAnnotation: MeasureAnnotation {
-    enum Kind {
-        case area, perimeter
+@MainActor
+enum MeasureArt {
+    static func isMeasurement(_ annot: Annot) -> Bool {
+        MeasureKind(annot) != nil
+    }
 
-        var minimum: Int {
-            self == .area ? 3 : 2
+    static func drawer(for annot: Annot) -> ((CGContext) -> Void)? {
+        _figure(annot)?.draw
+    }
+
+    static func make(_ kind: MeasureKind, _ points: [CGPoint], in doc: Doc) -> Annot {
+        let annot = Annot.make(kind.subtype, rect: CGRect(bounding: points), in: doc, author: AnnotateSettings.shared.author)
+        annot.intent = kind.intent
+        annot.stroke = kind.tint
+        annot.setBorder(width: kind.width)
+        if kind == .distance {
+            annot.line = (points[0], points[1])
+            annot.endings = ("ClosedArrow", "ClosedArrow")
+            annot.fill = kind.tint
+            annot["LL"] = .real(kind.leader)
+            annot["LLE"] = .real(kind.leader)
+            annot["Cap"] = .bool(true)
+        } else {
+            annot.vertices = points
+            if kind == .area { annot.fill = kind.interior(kind.tint) }
         }
-
-        var tint: NSColor {
-            self == .area ? NSColor(srgbRed: 0.12, green: 0.47, blue: 0.9, alpha: 1) : NSColor(
-                srgbRed: 0.6,
-                green: 0.3,
-                blue: 0.85,
-                alpha: 1
-            )
-        }
+        return annot
     }
 
-    static let lineWidth: CGFloat = 3
-    static let fillAlpha: CGFloat = 0.2
-
-    var kind: Kind {
-        type == "Polygon" ? .area : .perimeter
+    static func update(_ annot: Annot, format: MeasureFormat) {
+        annot["Measure"] = format.measure
+        _fit(annot, format: format)
     }
 
-    override var anchors: [CGPoint] {
-        vertices
+    static func remeasure(_ annot: Annot) {
+        _fit(annot, format: format(of: annot))
     }
 
-    override var bounds: NSRect {
-        didSet {
-            if oldValue != bounds { _remeasure() }
-        }
+    static func format(of annot: Annot) -> MeasureFormat? {
+        MeasureFormat(annot.value("Measure"), in: annot.store)
     }
 
-    convenience init(kind: Kind, vertices: [CGPoint]) {
-        self.init(bounds: .zero, forType: kind == .area ? .polygon : .polyLine, withProperties: nil)
-        color = kind.tint
-        if kind == .area {
-            interiorColor = kind.tint
-        }
-        let line = PDFBorder()
-        line.lineWidth = Self.lineWidth
-        border = line
-        setValue(kind == .area ? "/PolygonDimension" : "/PolyLineDimension", forAnnotationKey: Keys.intent)
-        self.vertices = vertices
+    static func anchors(_ annot: Annot) -> [CGPoint] {
+        (annot.line.map { [$0.start, $0.end] } ?? []) + annot.vertices
     }
 
-    static func area(_ vertices: [CGPoint]) -> Double {
+    nonisolated static func area(_ vertices: [CGPoint]) -> Double {
         guard vertices.count > 2 else { return 0 }
         let sum = vertices.indices.reduce(0.0) { sum, i in
             let (a, b) = (vertices[i], vertices[(i + 1) % vertices.count])
@@ -207,37 +108,81 @@ final class PolyMeasureAnnotation: MeasureAnnotation {
         return abs(sum) * 0.5
     }
 
-    static func perimeter(_ vertices: [CGPoint]) -> Double {
+    nonisolated static func perimeter(_ vertices: [CGPoint]) -> Double {
         zip(vertices, vertices.dropFirst()).reduce(0.0) { $0 + Double($1.0.distance(to: $1.1)) }
     }
 
-    static func preview(_ kind: Kind, vertices: [CGPoint], in context: CGContext) {
-        Outline(vertices: vertices, closed: false, width: lineWidth, caption: nil, rotation: 0, crop: nil)
-            .draw(in: context, color: kind.tint, fill: kind == .area ? kind.tint.withAlphaComponent(fillAlpha) : nil)
-    }
-
-    override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        let fill = kind == .area ? (interiorColor ?? color).withAlphaComponent(Self.fillAlpha) : nil
-        _outline.draw(in: context, color: color, fill: fill)
-    }
-
-    override fileprivate func _caption(_ format: MeasureFormat) -> String {
-        kind == .area ? format.area(Self.area(vertices)) : format.length(Self.perimeter(vertices))
-    }
-
-    override fileprivate func _fit() {
-        bounds = _outline.frame
-    }
-
-    private var _outline: Outline {
-        Outline(
-            vertices: vertices,
-            closed: kind == .area,
-            width: border?.lineWidth ?? Self.lineWidth,
-            caption: MeasureCaption(contents, color: color),
-            rotation: page?.rotation ?? 0,
-            crop: page?.bounds(for: .cropBox)
+    static func preview(from: CGPoint, to: CGPoint, caption: String, rotation: Int, in context: CGContext) {
+        let kind = MeasureKind.distance
+        Dimension(
+            from: from,
+            to: to,
+            leaders: Leaders(ll: kind.leader, lle: kind.leader),
+            width: kind.width,
+            caption: MeasureCaption(caption, color: kind.tint.ns),
+            rotation: rotation,
+            stroke: kind.tint,
+            fill: kind.tint
         )
+        .draw(in: context)
+    }
+
+    static func preview(_ kind: MeasureKind, vertices: [CGPoint], in context: CGContext) {
+        Contour(
+            vertices: vertices,
+            closed: false,
+            width: kind.width,
+            caption: nil,
+            rotation: 0,
+            crop: nil,
+            stroke: kind.tint,
+            fill: kind.interior(kind.tint)
+        )
+        .draw(in: context)
+    }
+
+    private static func _fit(_ annot: Annot, format: MeasureFormat?) {
+        guard let kind = MeasureKind(annot) else { return }
+        if let format {
+            annot.contents = switch kind {
+            case .distance: annot.line.map { format.length($0.start.distance(to: $0.end), units: false) }
+            case .area: format.area(area(annot.vertices))
+            case .perimeter: format.length(perimeter(annot.vertices))
+            }
+        }
+        if let frame = _figure(annot)?.frame { annot.rect = frame }
+    }
+
+    private static func _figure(_ annot: Annot) -> (frame: CGRect, draw: (CGContext) -> Void)? {
+        guard let kind = MeasureKind(annot) else { return nil }
+        // missing c falls back to tool tint
+        let stroke = annot.stroke ?? kind.tint
+        let rotation = annot.page?.rotation ?? 0
+        if kind == .distance {
+            guard let line = annot.line else { return nil }
+            let figure = Dimension(
+                from: line.start,
+                to: line.end,
+                leaders: Leaders(annot),
+                width: annot.borderWidth,
+                caption: annot.value("Cap") == .bool(true) ? MeasureCaption(annot.contents, color: stroke.ns) : nil,
+                rotation: rotation,
+                stroke: stroke,
+                fill: annot.fill
+            )
+            return (figure.frame, figure.draw)
+        }
+        let figure = Contour(
+            vertices: annot.vertices,
+            closed: kind == .area,
+            width: annot.borderWidth,
+            caption: MeasureCaption(annot.contents, color: stroke.ns),
+            rotation: rotation,
+            crop: annot.page?.cropBox,
+            stroke: stroke,
+            fill: kind == .area ? annot.fill : nil
+        )
+        return (figure.frame, figure.draw)
     }
 }
 
@@ -261,6 +206,10 @@ struct MeasureCaption {
         ascent + descent
     }
 
+    static func flip(_ angle: CGFloat, rotation: Int) -> CGFloat {
+        cos(angle - CGFloat(rotation) * .pi / 180) < -0.0001 ? .pi : 0
+    }
+
     func box(pill: Bool) -> CGRect {
         let rect = CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
         return pill ? rect.insetBy(dx: -5, dy: -3) : rect
@@ -276,7 +225,7 @@ struct MeasureCaption {
         context.rotate(by: angle)
         if pill {
             context.addPath(CGPath(roundedRect: box(pill: true), cornerWidth: 4, cornerHeight: 4, transform: nil))
-            context.setFillColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+            context.setFillColor(CGColor(gray: 1, alpha: 0.9))
             context.fillPath()
         }
         context.textMatrix = .identity
@@ -289,11 +238,12 @@ struct MeasureCaption {
 private struct Dimension {
     let from: CGPoint
     let to: CGPoint
-    let ll: CGFloat
-    let lle: CGFloat
+    let leaders: Leaders
     let width: CGFloat
     let caption: MeasureCaption?
     let rotation: Int
+    let stroke: RGBA
+    let fill: RGBA?
 
     private var length: CGFloat {
         from.distance(to: to)
@@ -316,22 +266,22 @@ private struct Dimension {
         return length - (4 * width + caption.width) > 2 * arrow
     }
 
-    private var side: CGFloat {
-        ll < 0 ? -1 : 1
+    private var level: CGFloat {
+        leaders.level
     }
 
     private var center: CGPoint {
-        CGPoint(x: length / 2, y: inline ? ll : ll + side * ((caption?.height ?? 0) / 2 + width + 2))
+        CGPoint(x: length / 2, y: inline ? level : level + leaders.side * ((caption?.height ?? 0) / 2 + width + 2))
     }
 
     private var flip: CGFloat {
-        cos(angle - CGFloat(rotation) * .pi / 180) < -0.0001 ? .pi : 0
+        MeasureCaption.flip(angle, rotation: rotation)
     }
 
     private var arrows: [[CGPoint]] {
         let body = inline ? arrow : -arrow
         return [(0, body), (length, -body)].map { tip, body in
-            [CGPoint(x: tip, y: ll), CGPoint(x: tip + body, y: ll + 2 * width), CGPoint(x: tip + body, y: ll - 2 * width)]
+            [CGPoint(x: tip, y: level), CGPoint(x: tip + body, y: level + 2 * width), CGPoint(x: tip + body, y: level - 2 * width)]
         }
     }
 
@@ -342,12 +292,11 @@ private struct Dimension {
     }
 
     var frame: CGRect {
-        let reach = ll + side * lle
         let local = arrows.flatMap(\.self) + [
-            CGPoint(x: 0, y: 0),
-            CGPoint(x: length, y: 0),
-            CGPoint(x: 0, y: reach),
-            CGPoint(x: length, y: reach)
+            CGPoint(x: 0, y: leaders.base),
+            CGPoint(x: length, y: leaders.base),
+            CGPoint(x: 0, y: leaders.reach),
+            CGPoint(x: length, y: leaders.reach)
         ]
         var rect = CGRect(bounding: local.map { $0.applying(place) })
         if let caption {
@@ -356,40 +305,41 @@ private struct Dimension {
         return rect.insetBy(dx: -width, dy: -width)
     }
 
-    func draw(in context: CGContext, color: NSColor) {
+    func draw(in context: CGContext) {
         context.saveGState()
         context.concatenate(place)
-        context.setStrokeColor(color.cgColor)
-        context.setFillColor(color.cgColor)
+        context.setStrokeColor(stroke.cg)
         context.setLineWidth(width)
-        if ll != 0 || lle != 0 {
-            for x in [0, length] {
-                context.move(to: CGPoint(x: x, y: 0))
-                context.addLine(to: CGPoint(x: x, y: ll + side * lle))
-            }
-        }
+        leaders.add(to: context, length: length)
         for (start, end) in segments where end > start {
-            context.move(to: CGPoint(x: start, y: ll))
-            context.addLine(to: CGPoint(x: end, y: ll))
+            context.move(to: CGPoint(x: start, y: level))
+            context.addLine(to: CGPoint(x: end, y: level))
         }
         context.strokePath()
         for triangle in arrows {
             context.addLines(between: triangle)
             context.closePath()
         }
-        context.fillPath()
+        if let fill {
+            context.setFillColor(fill.cg)
+            context.fillPath()
+        } else {
+            context.strokePath()
+        }
         caption?.draw(at: center, angle: flip, pill: false, in: context)
         context.restoreGState()
     }
 }
 
-private struct Outline {
+private struct Contour {
     let vertices: [CGPoint]
     let closed: Bool
     let width: CGFloat
     let caption: MeasureCaption?
     let rotation: Int
     let crop: CGRect?
+    let stroke: RGBA
+    let fill: RGBA?
 
     private var angle: CGFloat {
         CGFloat(rotation) * .pi / 180
@@ -428,13 +378,17 @@ private struct Outline {
         return rect
     }
 
-    func draw(in context: CGContext, color: NSColor, fill: NSColor?) {
+    func draw(in context: CGContext) {
         guard vertices.count > 1 else { return }
         context.saveGState()
         context.setLineWidth(width)
         context.setLineJoin(.round)
         context.setLineCap(.round)
-        context.paint(Cloud.polygon(vertices, closed: closed, width: width, intensity: nil), fill: fill, hatch: nil, stroke: color)
+        context.setStrokeColor(stroke.cg)
+        if let fill { context.setFillColor(fill.cg) }
+        context.addLines(between: vertices)
+        if closed { context.closePath() }
+        context.drawPath(using: fill == nil ? .stroke : .fillStroke)
         context.restoreGState()
         if let caption, let center {
             caption.draw(at: center, angle: angle, pill: true, in: context)

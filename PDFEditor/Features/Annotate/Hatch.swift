@@ -1,21 +1,10 @@
 import AppKit
-import PDFKit
 import SwiftUI
 
-extension PDFAnnotationKey {
-    static let hatch = PDFAnnotationKey(rawValue: "/PDFEditorHatch")
-}
-
-extension PDFAnnotation {
+extension Annot {
     var hatch: Hatch? {
-        get { (value(forAnnotationKey: .hatch) as? String).flatMap(Hatch.init(name:)) }
-        set {
-            if let newValue {
-                setValue(newValue.name, forAnnotationKey: .hatch)
-            } else {
-                removeValue(forAnnotationKey: .hatch)
-            }
-        }
+        get { custom(PrivateKey.hatch)?.name.flatMap(Hatch.init(name:)) }
+        nonmutating set { setCustom(PrivateKey.hatch, newValue.map { .name($0.name) }) }
     }
 }
 
@@ -111,20 +100,19 @@ struct Hatch: Codable, Hashable {
     }
 
     init?(name: String) {
-        let parts = name.drop { $0 == "/" }.split(separator: "-")
+        let parts = name.split(separator: "-")
         guard parts.count == 2, let type = HatchType(rawValue: String(parts[0])), let rotation = Int(parts[1]) else { return nil }
         self.init(type, rotation: rotation)
     }
 
     var name: String {
-        "/\(type.rawValue)-\(rotation)"
+        "\(type.rawValue)-\(rotation)"
     }
 
     var rotated: Hatch {
         type.rotates ? Hatch(type, rotation: rotation + 45) : self
     }
 
-    /// tiles anchor at page origin
     func draw(clippedTo path: CGPath, color: CGColor, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }

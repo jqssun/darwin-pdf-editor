@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import CoreGraphics
 import os
-import PDFKit
 
 @MainActor
 final class ReaderModel: ObservableObject {
@@ -88,7 +87,7 @@ final class ReaderModel: ObservableObject {
     }
 
     @discardableResult
-    func open(_ data: Data, name: String, document: PDFDocument? = nil, undoManager: UndoManager? = nil) -> Task<Void, Never> {
+    func open(_ data: Data, name: String, document: PDFFileDocument? = nil, undoManager: UndoManager? = nil) -> Task<Void, Never> {
         let loader = documentLoader
         openTask?.cancel()
         let task = Task { @MainActor in
@@ -103,19 +102,13 @@ final class ReaderModel: ObservableObject {
                 opened = await loader(data, entered)
             }
             guard !Task.isCancelled else { return }
-            guard let opened, let pdf = document ?? PDFDocument(data: data) else {
+            guard let opened, let doc = document?.doc ?? (try? Doc(data: data, password: password)) else {
                 self.lastError = String(localized: "This file could not be opened as a PDF.")
                 return
             }
-            pdf.unlock(withPassword: password)
-            (pdf as? SourcedDocument)?.password = password
+            document?.doc = doc
             self.password = password
-            await self.adopt(
-                opened,
-                source: data,
-                name: name,
-                editor: DocumentEditor(document: pdf, undoManager: undoManager ?? UndoManager())
-            )
+            await self.adopt(opened, source: data, name: name, editor: DocumentEditor(doc: doc, undoManager: undoManager ?? UndoManager()))
         }
         openTask = task
         return task
@@ -259,7 +252,6 @@ final class ReaderModel: ObservableObject {
         await search.prepare(forDocumentGeneration: generation)
     }
 
-    /// new render file
     private func _install(_ opened: PDFFile, source: Data) -> Int {
         indexTask?.cancel()
         extractionCancellation?.cancel()
@@ -294,7 +286,7 @@ final class ReaderModel: ObservableObject {
     }
 
     private func reloadContent() {
-        guard let data = editor?.document.dataRepresentation(), let reloaded = PDFFile(data: data, password: password) else { return }
+        guard let data = editor?.store.data(), let reloaded = PDFFile(data: data, password: password) else { return }
         let generation = _install(reloaded, source: data)
         Task {
             await search.prepare(forDocumentGeneration: generation)

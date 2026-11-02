@@ -1,6 +1,5 @@
 import AppKit
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 @MainActor
@@ -47,25 +46,26 @@ final class AnnotateRichTextTests: XCTestCase {
 
     func testMixedFormattingRoundTripsThroughSavedRichTextAndAppearance() throws {
         let editor = try FormsFixture.editor(FormsFixture.blank())
-        let page = try XCTUnwrap(editor.document.page(at: 0))
+        let page = try XCTUnwrap(editor.doc.page(at: 0))
         let text = NSMutableAttributedString(string: "Plain Bold\nCentered (x) & <y>", attributes: settings[.text].attributes)
         text.restyle(NSRange(location: 6, length: 4)) { change(\.bold, true, $0) }
         text.restyle(NSRange(location: 11, length: 8)) { change(\.italic, true, change(\.underline, true, $0)) }
         text.restyle(NSRange(location: 20, length: 9)) { change(\.color, .black, change(\.strike, true, change(\.fontSize, 20, $0))) }
         text.restyle(NSRange(location: 11, length: 18)) { change(\.alignment, .center, $0) }
         let rect = FreeTextLayout.fit(text, typing: [:], topLeft: CGPoint(x: 20, y: 280), maxWidth: 260)
-        try XCTUnwrap(TextBoxTool(settings: settings).commit(text, rect: rect, on: page, existing: nil, editor: editor))
+        _ = try XCTUnwrap(TextBoxTool(settings: settings).commit(text, rect: rect, on: page, existing: nil, editor: editor))
 
-        let data = try XCTUnwrap(editor.document.dataRepresentation())
-        let raw = String(decoding: data, as: UTF8.self)
-        XCTAssertTrue(raw.contains("<p dir=\"ltr\" style=\"text-align:center\">"))
-        XCTAssertTrue(raw.contains("font-weight:bold;font-style:normal;font-family:Helvetica;font-size:12.0pt\">Bold</span>"))
-        XCTAssertTrue(raw.contains("&amp; &lt;y&gt;"))
-        XCTAssertTrue(raw.contains("/DS (font-family: Helvetica; font-size: 12pt; color: #FF0000)"))
+        let doc = try Doc(data: editor.doc.saved())
+        let reloaded = try XCTUnwrap(doc.page(at: 0)?.annots.first)
+        let xhtml = try XCTUnwrap(reloaded.richText)
+        XCTAssertTrue(xhtml.contains("<p dir=\"ltr\" style=\"text-align:center\">"))
+        XCTAssertTrue(xhtml.contains("font-weight:bold;font-style:normal;font-family:Helvetica;font-size:12pt\">Bold</span>"))
+        XCTAssertTrue(xhtml.contains("&amp; &lt;y&gt;"))
+        XCTAssertEqual(reloaded.defaultStyle, "font-family: Helvetica; font-size: 12pt; color: #FF0000")
+        XCTAssertEqual(reloaded.defaultAppearance, "/Helv 12 Tf 1 0 0 rg")
+        XCTAssertEqual(reloaded.contents, "Plain Bold\nCentered (x) & <y>")
 
-        let reloaded = try XCTUnwrap(FormsFixture.editor(data).document.page(at: 0)?.annotations.first)
-        XCTAssertTrue(reloaded is StyledAnnotation)
-        let back = reloaded.richText
+        let back = reloaded.attributedText
         XCTAssertEqual(back.string, text.string)
         let traits = { (index: Int) in
             (back.attribute(.font, at: index, effectiveRange: nil) as? NSFont)?.fontDescriptor.symbolicTraits ?? []
@@ -81,7 +81,7 @@ final class AnnotateRichTextTests: XCTestCase {
         XCTAssertEqual((back.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.alignment, .left)
         XCTAssertEqual((back.attribute(.paragraphStyle, at: 15, effectiveRange: nil) as? NSParagraphStyle)?.alignment, .center)
 
-        let fonts = try appearanceFonts(data)
+        let fonts = appearanceFonts(reloaded)
         XCTAssertTrue(fonts.contains { $0.hasSuffix("Helvetica-Bold") })
         XCTAssertTrue(fonts.contains { $0.hasSuffix("Helvetica-Oblique") })
     }
@@ -93,36 +93,15 @@ final class AnnotateRichTextTests: XCTestCase {
         return next.restyle(attrs, from: old)
     }
 
-    private func appearanceFonts(_ data: Data) throws -> [String] {
-        let reader = try PDFFileReader(data: data)
-        let annotation = try XCTUnwrap(reader.objects.values.first { $0["Subtype"]?.name == "FreeText" && $0["AP"] != nil })
-        let normal = reader.dict(reader.dict(annotation["AP"])["N"])
+    private func appearanceFonts(_ annot: Annot) -> [String] {
+        let store = annot.store
         var names: [String] = []
-        var queue = [normal]
+        var queue = [store.dict(annot.appearance)]
         while let next = queue.popLast() {
-            let resources = reader.dict(next["Resources"])
-            names += reader.dict(resources["Font"]).values.compactMap { reader.dict($0)["BaseFont"]?.name }
-            queue += reader.dict(resources["XObject"]).values.map { reader.dict($0) }
+            let resources = store.dict(next["Resources"])
+            names += store.dict(resources["Font"]).values.compactMap { store.dict($0)["BaseFont"]?.name }
+            queue += store.dict(resources["XObject"]).values.map { store.dict($0) }
         }
         return names
-    }
-
-    private func textView(_ host: FakeHost) -> NSTextView? {
-        ((host.hosted.first?.view.subviews.first as? NSScrollView)?.documentView) as? NSTextView
-    }
-
-    private func hit(_ page: PDFPage, _ point: CGPoint) -> PageHit {
-        let event = NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        )!
-        return PageHit(page: page, index: 0, point: point, zoom: 1, event: event)
     }
 }

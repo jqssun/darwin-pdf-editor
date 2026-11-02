@@ -10,11 +10,11 @@ enum FindRedact {
         sheet = Sheet.show(FindRedactView(editor: editor, name: window?.title ?? "") { sheet.map(Sheet.close) }, on: window)
     }
 
-    static func matches(_ query: String, in document: PDFDocument) -> [Int: [CGRect]] {
+    static func matches(_ query: String, in text: PDFDocument) -> [Int: [CGRect]] {
         var out: [Int: [CGRect]] = [:]
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return out }
-        for selection in document.findString(query, withOptions: [.caseInsensitive]) {
-            out.merge(selection.lineRects(in: document), uniquingKeysWith: +)
+        for selection in text.findString(query, withOptions: [.caseInsensitive]) {
+            out.merge(selection.lineRects, uniquingKeysWith: +)
         }
         return out
     }
@@ -33,7 +33,7 @@ private struct FindRedactView: View {
             Text("Find and Redact in “\(name)”")
                 .font(.headline)
             TextField("Find", text: $query)
-                .onSubmit { matches = FindRedact.matches(query, in: editor.document) }
+                .onSubmit { matches = FindRedact.matches(query, in: editor.text) }
                 .onChange(of: query) { _, _ in matches = [:] }
             Text(working ? String(localized: "Redacting…") : String(localized: "\(matches.values.map(\.count).reduce(0, +)) matches"))
                 .foregroundStyle(.secondary)
@@ -52,7 +52,7 @@ private struct FindRedactView: View {
     }
 
     private func _run(_ style: RedactStyle) {
-        if matches.isEmpty { matches = FindRedact.matches(query, in: editor.document) }
+        if matches.isEmpty { matches = FindRedact.matches(query, in: editor.text) }
         guard !matches.isEmpty else { return NSSound.beep() }
         working = true
         editor.session(EditSession.self).redact(matches, text: true, style: style)

@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 enum AnnotationAlignment: CaseIterable {
     case left, centerX, right, top, centerY, bottom
@@ -32,40 +31,53 @@ enum QuarterTurn: Int, CaseIterable {
 
 @MainActor
 enum Arrange {
-    static func canRotate(_ annotations: [PDFAnnotation]) -> Bool {
-        guard let first = annotations.first else { return false }
-        if annotations.count == 1 {
-            return first.type == "FreeText" || (first.type == "Stamp" && !first.isSignature)
+    static func canRotate(_ annots: [Annot]) -> Bool {
+        guard let first = annots.first else { return false }
+        if annots.count == 1 {
+            return first.subtype == "FreeText" || (first.subtype == "Stamp" && !first.isSignature)
         }
-        return _samePage(annotations) && annotations.allSatisfy { $0.type == "FreeText" }
+        return _samePage(annots) && annots.allSatisfy { $0.subtype == "FreeText" }
     }
 
-    static func rotate(_ annotations: [PDFAnnotation], _ turn: QuarterTurn, editor: DocumentEditor) {
-        guard canRotate(annotations), let page = annotations.first?.page else { return }
-        let crop = page.bounds(for: .cropBox)
-        editor.reshape(annotations, on: editor.document.index(for: page), name: String(localized: "Rotate")) {
-            for annotation in annotations {
-                if let styled = annotation as? StyledAnnotation, styled.type == "Stamp", styled.art == nil, StampStyle(styled) == nil {
-                    styled.art = SnapshotArt(styled)
+    static func rotate(_ annots: [Annot], _ turn: QuarterTurn, editor: DocumentEditor) {
+        guard canRotate(annots), let crop = annots.first?.page?.cropBox else { return }
+        editor.perform(String(localized: "Rotate")) {
+            for annot in annots {
+                let next = annot.rect.turned(turn.rawValue).clamped(in: crop)
+                if AnnotationArt.drawer(for: annot) == nil, let form = annot.appearance {
+                    _turn(form, of: annot, by: turn.rawValue, into: next)
                 }
-                annotation.rotation += turn.rawValue
-                annotation.bounds = annotation.bounds.turned(turn.rawValue).clamped(in: crop)
+                annot.rotation += turn.rawValue
+                annot.rect = next
             }
         }
     }
 
-    static func canAlign(_ annotations: [PDFAnnotation]) -> Bool {
-        annotations.count > 1 && _samePage(annotations) && annotations.allSatisfy(PointerTool.selectable)
+    private static func _turn(_ form: PDFValue, of annot: Annot, by degrees: Int, into next: CGRect) {
+        let rect = annot.rect
+        guard let place = Appearance.placement(of: form, in: annot.store, onto: rect) else { return }
+        let turned = rect.turned(degrees)
+        let spin = CGAffineTransform(translationX: -rect.midX, y: -rect.midY)
+            .concatenating(CGAffineTransform(rotationAngle: CGFloat(degrees) * .pi / 180))
+            .concatenating(CGAffineTransform(translationX: rect.midX, y: rect.midY))
+        let fit = CGAffineTransform(translationX: -turned.minX, y: -turned.minY)
+            .concatenating(CGAffineTransform(scaleX: next.width / max(turned.width, 1e-6), y: next.height / max(turned.height, 1e-6)))
+            .concatenating(CGAffineTransform(translationX: next.minX, y: next.minY))
+        annot.setAppearance(Appearance.wrapping([(form, place.concatenating(spin).concatenating(fit))], rect: next, in: annot.store))
     }
 
-    static func align(_ annotations: [PDFAnnotation], to alignment: AnnotationAlignment, editor: DocumentEditor) {
-        guard canAlign(annotations), let page = annotations.first?.page else { return }
+    static func canAlign(_ annots: [Annot]) -> Bool {
+        annots.count > 1 && _samePage(annots) && annots.allSatisfy(PointerTool.selectable)
+    }
+
+    static func align(_ annots: [Annot], to alignment: AnnotationAlignment, editor: DocumentEditor) {
+        guard canAlign(annots), let page = annots.first?.page else { return }
         let geometry = PageGeometry(page: page, zoom: 1)
-        let targets = aligned(annotations.map { geometry.viewRect($0.bounds) }, to: alignment).map(geometry.pageRect)
-        editor.reshape(annotations, on: editor.document.index(for: page), name: String(localized: "Align")) {
-            for (annotation, target) in zip(annotations, targets) {
-                let shape = AnnotationShape(annotation)
-                shape.apply(to: annotation, bounds: CGRect(origin: target.origin, size: shape.bounds.size))
+        let targets = aligned(annots.map { geometry.viewRect($0.rect) }, to: alignment).map(geometry.pageRect)
+        editor.perform(String(localized: "Align")) {
+            for (annot, target) in zip(annots, targets) {
+                let shape = AnnotationShape(annot)
+                shape.apply(to: annot, bounds: CGRect(origin: target.origin, size: shape.bounds.size))
             }
         }
     }
@@ -86,49 +98,29 @@ enum Arrange {
         }
     }
 
-    static func canBringToFront(_ annotation: PDFAnnotation) -> Bool {
-        guard let stack = annotation.page.map(_stack), let index = stack.firstIndex(of: annotation) else { return false }
+    static func canBringToFront(_ annot: Annot) -> Bool {
+        guard let stack = annot.page.map(_stack), let index = stack.firstIndex(of: annot) else { return false }
         return index + 1 < stack.count
     }
 
-    static func canSendToBack(_ annotation: PDFAnnotation) -> Bool {
-        annotation.page.map(_stack)?.firstIndex(of: annotation) ?? 0 > 0
+    static func canSendToBack(_ annot: Annot) -> Bool {
+        annot.page.map(_stack)?.firstIndex(of: annot) ?? 0 > 0
     }
 
-    static func order(_ annotation: PDFAnnotation, front: Bool, editor: DocumentEditor) {
-        guard front ? canBringToFront(annotation) : canSendToBack(annotation), let page = annotation.page else { return }
-        let before = _stack(page)
-        let rest = before.filter { $0 !== annotation }
-        let after = front ? rest + [annotation] : [annotation] + rest
-        editor.perform(
-            front ? String(localized: "Bring to Front") : String(localized: "Send to Back"),
-            on: editor.document.index(for: page),
-            change: { _ in arrange(page, after) },
-            revert: { _ in arrange(page, before) }
-        )
-    }
-
-    static func arrange(_ page: PDFPage, _ order: [PDFAnnotation]) {
-        let current = page.annotations
-        var last = -1
-        var kept = 0
-        for annotation in order {
-            guard let index = current.firstIndex(of: annotation), index > last else { break }
-            last = index
-            kept += 1
+    static func order(_ annot: Annot, front: Bool, editor: DocumentEditor) {
+        guard front ? canBringToFront(annot) : canSendToBack(annot), let page = annot.page else { return }
+        editor.perform(front ? String(localized: "Bring to Front") : String(localized: "Send to Back")) {
+            page.remove(annot)
+            page.insert(annot, at: front ? nil : 0)
         }
-        let moved = Array(order[kept...])
-        moved.forEach(page.removeAnnotation)
-        moved.forEach(page.addAnnotation)
     }
 
-    static func canCrop(_ annotations: [PDFAnnotation]) -> Bool {
-        annotations.count == 1 && annotations.first.map(ImageStamp.isImage) == true
+    static func canCrop(_ annots: [Annot]) -> Bool {
+        annots.count == 1 && annots.first.map(ImageStamp.isImage) == true
     }
 
-    static func crop(_ annotation: PDFAnnotation, editor: DocumentEditor) {
-        guard canCrop([annotation]), let page = annotation.page,
-              let tool = CropTool(annotation, index: editor.document.index(for: page), editor: editor) else { return }
+    static func crop(_ annot: Annot, editor: DocumentEditor) {
+        guard canCrop([annot]), let index = annot.page?.index, let tool = CropTool(annot, index: index, editor: editor) else { return }
         if editor.mode != .annotate {
             editor.choose(.annotate)
         }
@@ -136,17 +128,17 @@ enum Arrange {
         editor.redraw(page: tool.crop.index)
     }
 
-    static func items(for annotations: [PDFAnnotation], editor: DocumentEditor) -> [MenuNode] {
-        let single = annotations.count == 1 ? annotations.first : nil
+    static func items(for annots: [Annot], editor: DocumentEditor) -> [MenuNode] {
+        let single = annots.count == 1 ? annots.first : nil
         return [
-            .action(String(localized: "Crop Image"), enabled: canCrop(annotations)) { single.map { crop($0, editor: editor) } },
-            .action(String(localized: "Delete"), enabled: !annotations.isEmpty) { editor.pointer.delete(editor: editor) },
-            .submenu(String(localized: "Rotate"), enabled: canRotate(annotations), QuarterTurn.allCases.map { turn in
-                .action(turn.title) { rotate(annotations, turn, editor: editor) }
+            .action(String(localized: "Crop Image"), enabled: canCrop(annots)) { single.map { crop($0, editor: editor) } },
+            .action(String(localized: "Delete"), enabled: !annots.isEmpty) { editor.pointer.delete(editor: editor) },
+            .submenu(String(localized: "Rotate"), enabled: canRotate(annots), QuarterTurn.allCases.map { turn in
+                .action(turn.title) { rotate(annots, turn, editor: editor) }
             }),
-            .submenu(String(localized: "Align"), enabled: canAlign(annotations), AnnotationAlignment.allCases.flatMap { alignment in
+            .submenu(String(localized: "Align"), enabled: canAlign(annots), AnnotationAlignment.allCases.flatMap { alignment in
                 (alignment == .top ? [MenuNode.divider] : []) +
-                    [.action(alignment.title) { align(annotations, to: alignment, editor: editor) }]
+                    [.action(alignment.title) { align(annots, to: alignment, editor: editor) }]
             }),
             .divider,
             .action(String(localized: "Bring to Front"), enabled: single.map(canBringToFront) ?? false) {
@@ -158,17 +150,16 @@ enum Arrange {
         ]
     }
 
-    static func menu(for annotations: [PDFAnnotation], editor: DocumentEditor) -> NSMenu? {
-        annotations.isEmpty ? nil : NSMenu(nodes: items(for: annotations, editor: editor))
+    static func menu(for annots: [Annot], editor: DocumentEditor) -> NSMenu? {
+        annots.isEmpty ? nil : NSMenu(nodes: items(for: annots, editor: editor))
     }
 
-    /// popups left out since pdfkit moves them with their parent
-    private static func _stack(_ page: PDFPage) -> [PDFAnnotation] {
-        page.annotations.filter { $0.type != "Popup" }
+    private static func _stack(_ page: Page) -> [Annot] {
+        page.annots.filter { $0.subtype != "Popup" }
     }
 
-    private static func _samePage(_ annotations: [PDFAnnotation]) -> Bool {
-        let page = annotations.first?.page
-        return page != nil && annotations.allSatisfy { $0.page == page }
+    private static func _samePage(_ annots: [Annot]) -> Bool {
+        let page = annots.first?.page
+        return page != nil && annots.allSatisfy { $0.page == page }
     }
 }

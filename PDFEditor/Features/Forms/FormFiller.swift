@@ -1,18 +1,42 @@
 import AppKit
-import PDFKit
+
+extension DocumentEditor {
+    func fill(_ name: String = String(localized: "Fill Form"), _ body: () -> Void) {
+        guard !store.isRecording else { return body() }
+        perform(name) {
+            body()
+            FieldAppearance.refresh(changedIn: doc) { [formFiller] in formFiller.shown($0) }
+        }
+    }
+}
 
 @MainActor
 final class FormFiller {
+    let doc: Doc
     let scripts: FormScripts?
-    private var editing: (inline: InlineEditor, widget: PDFAnnotation)?
-    private var ring: (view: NSView, widget: PDFAnnotation)?
+    let signing: DigitalSigning
+    let notice: XFAForm.Notice?
+    private var editing: (inline: InlineEditor, widget: Annot)?
+    private var ring: (view: NSView, widget: Annot)?
+    private var secrets: [Field: String] = [:]
 
-    init(document: PDFDocument? = nil) {
-        scripts = document.flatMap { FormScripts(document: $0) }
+    init(doc: Doc) {
+        self.doc = doc
+        doc.store.begin()
+        let scripts = FormScripts(doc: doc)
+        self.scripts = scripts
+        notice = XFAForm.open(doc)
+        FieldAppearance.prepare(doc) { scripts?.display($0) }
+        _ = doc.store.end()
+        signing = DigitalSigning(doc: doc)
     }
 
-    var focused: PDFAnnotation? {
+    var focused: Annot? {
         editing?.widget ?? ring?.widget
+    }
+
+    func shown(_ field: Field) -> String? {
+        secrets[field] ?? scripts?.display(field)
     }
 
     func handle(_ hit: PageHit, editor: DocumentEditor) -> Bool {
@@ -20,21 +44,21 @@ final class FormFiller {
             end(editor: editor)
             return false
         }
-        _apply(scripts?.mouseDown(widget, editor: editor), editor: editor)
+        scripts?.mouseDown(widget, editor: editor)
         activate(widget, editor: editor)
         return true
     }
 
-    static func widget(at point: CGPoint, on page: PDFPage) -> PDFAnnotation? {
-        page.annotations.last { $0.fieldKind != nil && !$0.isReadOnly && !$0.isHiddenWidget && $0.bounds.contains(point) }
+    static func widget(at point: CGPoint, on page: Page) -> Annot? {
+        page.annots.last { $0.rect.contains(point) && $0.isActive }
     }
 
-    func activate(_ widget: PDFAnnotation, editor: DocumentEditor) {
-        guard let field = FormField(widget, in: editor.document) else { return }
+    func activate(_ widget: Annot, editor: DocumentEditor) {
+        let field = widget.field
         switch field.kind {
         case .text:
             _edit(widget, field: field, editor: editor)
-        case .combo where widget.isEditableCombo:
+        case .combo where field.isEditableCombo:
             _edit(widget, field: field, editor: editor)
         case .checkbox, .radio:
             _focus(widget, editor: editor)
@@ -50,8 +74,10 @@ final class FormFiller {
         case .push:
             end(editor: editor)
             _push(widget, editor: editor)
+        case nil:
+            return
         }
-        _apply(scripts?.mouseUp(widget, editor: editor), editor: editor)
+        scripts?.mouseUp(widget, editor: editor)
     }
 
     func end(editor: DocumentEditor) {
@@ -65,133 +91,109 @@ final class FormFiller {
         }
     }
 
-    func set(_ field: FormField, to value: String, editor: DocumentEditor) {
+    func set(_ field: Field, to value: String, editor: DocumentEditor) {
         if field.isButton {
             return set(field, states: field.states(for: value), editor: editor)
         }
-        let old = field.value
         let new = field.normalized(value)
-        if let scripts { return _apply(scripts.commit(field, value: new, editor: editor), editor: editor) }
-        _perform(field.pages, editor: editor, changed: new != old, change: { field.apply(new) }, revert: { field.apply(old) })
+        if field.isSecret {
+            secrets[field] = new
+            return editor.fill {
+                field.fill(new)
+                FieldAppearance.refresh(field, text: new)
+            }
+        }
+        if let scripts { return scripts.commit(field, value: new, editor: editor) }
+        editor.fill { field.fill(new) }
     }
 
-    func set(_ field: FormField, states new: [Bool], editor: DocumentEditor) {
-        let old = field.states
-        if let scripts { return _apply(scripts.check(field, states: new, editor: editor), editor: editor) }
-        _perform(field.pages, editor: editor, changed: new != old, change: { field.restore(new) }, revert: { field.restore(old) })
+    func set(_ field: Field, states new: [Bool], editor: DocumentEditor) {
+        if let scripts { return scripts.check(field, states: new, editor: editor) }
+        editor.fill { field.set(states: new) }
     }
 
-    private func _apply(_ changes: FormScripts.Changes?, editor: DocumentEditor) {
-        guard let changes else { return }
-        _perform(Array(changes.pages), editor: editor, changed: !changes.isEmpty, change: changes.redo, revert: changes.undo)
+    func set(_ field: Field, selection new: [Int], editor: DocumentEditor) {
+        editor.fill { field.select(new) }
     }
 
-    func set(_ field: FormField, selection new: [Int], editor: DocumentEditor) {
-        let old = field.selection
-        _perform(field.pages, editor: editor, changed: new != old, change: { field.select(new) }, revert: { field.select(old) })
-    }
-
-    private func _perform(
-        _ pages: [Int],
-        editor: DocumentEditor,
-        changed: Bool,
-        change: @escaping () -> Void,
-        revert: @escaping () -> Void
-    ) {
-        guard changed, let first = pages.first else { return }
-        editor.perform(String(localized: "Fill Form"), on: first, change: { editor in
-            change()
-            pages.forEach(editor.redraw)
-        }, revert: { editor in
-            revert()
-            pages.forEach(editor.redraw)
-        })
-    }
-
-    func move(_ delta: Int, from widget: PDFAnnotation?, editor: DocumentEditor) {
-        let order = Self.tabOrder(in: editor.document)
+    func move(_ delta: Int, from widget: Annot?, editor: DocumentEditor) {
+        let order = Self.tabOrder(in: doc)
         guard !order.isEmpty else { return }
-        let index = widget.flatMap { current in order.firstIndex { $0 === current } } ?? (delta > 0 ? -1 : 0)
+        let index = widget.flatMap { order.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
         let next = order[(index + delta + order.count) % order.count]
-        guard let field = FormField(next, in: editor.document) else { return }
-        if field.kind == .text || (field.kind == .combo && next.isEditableCombo) {
+        let field = next.field
+        if field.kind == .text || field.isEditableCombo {
             _edit(next, field: field, editor: editor)
         } else {
             _focus(next, editor: editor)
         }
     }
 
-    static func tabOrder(in document: PDFDocument) -> [PDFAnnotation] {
-        document.pages.flatMap { page in
-            TabOrder.ordered(page.annotations.filter(\.isFillable), on: page)
+    static func tabOrder(in doc: Doc) -> [Annot] {
+        doc.pages.flatMap { page in
+            TabOrder.ordered(page.annots.filter(\.isFillable), on: page)
         }
     }
 
-    func reset(editor: DocumentEditor, names: [String]? = nil, exclude: Bool = false) {
+    func reset(editor: DocumentEditor, action: [String: PDFValue]? = nil) {
         end(editor: editor)
-        let document = editor.document
-        let tree = FormTree(document: document)
-        let fields = FormField.all(in: document).filter { field in
-            guard field.kind != .push else { return false }
-            guard let names else { return true }
-            return names.contains(field.name) != exclude
+        let store = doc.store
+        let listed = action?["Fields"].map { store.array($0) }
+        let exclude = (store.resolve(action?["Flags"]).int ?? 0) & 1 != 0
+        let fields = doc.fields.filter { field in
+            guard field.kind != nil, field.kind != .push else { return false }
+            guard let listed else { return true }
+            return Self._lists(listed, field, store: store) != exclude
         }
-        let values = fields.compactMap { field -> (field: FormField, old: String, new: String)? in
-            let old = field.value, new = tree.defaultValue(for: field)
-            return field.kind == .signature || field.kind == .list || field.isButton || old == new ? nil : (field, old, new)
+        editor.fill(String(localized: "Clear Form")) {
+            for field in fields {
+                guard field.kind == .signature else {
+                    field.reset()
+                    if secrets.removeValue(forKey: field) != nil { FieldAppearance.refresh(field) }
+                    continue
+                }
+                let placed = field.widgets.flatMap { SignaturePlacement.signatures(in: $0) }
+                guard !placed.isEmpty else { continue }
+                editor.remove(placed, name: String(localized: "Clear Form"))
+                field.locked.forEach { $0.flags.remove(.readOnly) }
+            }
+            scripts?.recalculate(editor: editor)
         }
-        let lists = fields.filter { $0.kind == .list }.compactMap { field -> (field: FormField, old: [Int], new: [Int])? in
-            let old = field.selection, new = tree.defaultSelection(for: field)
-            return old == new ? nil : (field, old, new)
-        }
-        let buttons = fields.filter(\.isButton).compactMap { field -> (field: FormField, old: [Bool], new: [Bool])? in
-            let new = field.states(for: tree.defaultValue(for: field))
-            return field.states == new ? nil : (field, field.states, new)
-        }
-        let signed = fields.filter { $0.kind == .signature }.flatMap(\.widgets).filter { !SignaturePlacement.signatures(in: $0).isEmpty }
-        let removed = signed.flatMap { widget in SignaturePlacement.signatures(in: widget).compactMap { annotation in widget.page.map { (
-            page: $0,
-            annotation: annotation
-        ) } } }
-        let unlocked = signed.compactMap { FormField($0, in: document) }.flatMap { SignaturePlacement.locks(for: $0, in: document) }
-            .filter(\.isReadOnly)
-        let touched = values.map(\.field) + buttons.map(\.field) + lists.map(\.field)
-        let pages = Array(Set(touched.flatMap(\.pages) + removed.map { document.index(for: $0.page) }))
-        guard let first = pages.first else { return }
-        editor.perform(String(localized: "Clear Form"), on: first, change: { editor in
-            values.forEach { $0.field.apply($0.new) }
-            buttons.forEach { $0.field.restore($0.new) }
-            lists.forEach { $0.field.select($0.new) }
-            removed.forEach { $0.page.removeAnnotation($0.annotation) }
-            unlocked.forEach { $0.isReadOnly = false }
-            pages.forEach(editor.redraw)
-        }, revert: { editor in
-            values.forEach { $0.field.apply($0.old) }
-            buttons.forEach { $0.field.restore($0.old) }
-            lists.forEach { $0.field.select($0.old) }
-            removed.forEach { $0.page.addAnnotation($0.annotation) }
-            unlocked.forEach { $0.isReadOnly = true }
-            pages.forEach(editor.redraw)
-        })
-        _apply(scripts?.refresh(editor: editor), editor: editor)
     }
 
-    private func _edit(_ widget: PDFAnnotation, field: FormField, editor: DocumentEditor) {
+    private static func _lists(_ listed: [PDFValue], _ field: Field, store: PDFStore) -> Bool {
+        var chain: [Field] = []
+        var current: Field? = field
+        while let node = current, chain.count < 64 {
+            chain.append(node)
+            current = node.parent
+        }
+        return listed.contains { item in
+            if let num = item.ref { return chain.contains { $0.num == num } }
+            guard let name = store.resolve(item).text else { return false }
+            return field.name == name || field.name.hasPrefix(name + ".")
+        }
+    }
+
+    private func _edit(_ widget: Annot, field: Field, editor: DocumentEditor) {
         end(editor: editor)
-        guard let host = editor.host, let page = widget.page else { return }
+        guard let host = editor.host, let index = widget.page?.index else { return }
         scripts?.focus(widget, editor: editor)
-        let style: InlineEditor.Style = field.kind == .combo ? .combo(widget.choices ?? [])
-            : widget.isPasswordField ? .secure : widget.isMultiline ? .multiline : .line
+        let flags = field.flags
+        let style: InlineEditor.Style = field.kind == .combo ? .combo(field.options.map(\.display))
+            : flags.contains(.password) ? .secure : flags.contains(.multiline) ? .multiline : .line
+        let text = field.kind == .combo ? field.options.first { $0.export == field.string }?.display ?? field.string
+            : secrets[field] ?? field.string
         let inline = InlineEditor(
             style: style,
-            text: field.value,
-            font: widget.fieldFont,
-            alignment: widget.alignment,
-            rect: widget.bounds,
-            page: editor.document.index(for: page),
+            text: text,
+            font: FieldAppearance.font(for: widget, text: text),
+            alignment: FieldAppearance.alignment(of: widget),
+            rect: widget.rect,
+            page: index,
             look: .form
         )
-        inline.maxLength = widget.maximumLength
+        inline.maxLength = field.maxLength ?? 0
         inline.filter = scripts?.keystrokes(field)
         inline.onEnd = { [weak self, weak editor, unowned inline] end in
             guard let self, let editor, editing?.inline === inline else { return }
@@ -212,44 +214,44 @@ final class FormFiller {
         inline.show(in: host)
     }
 
-    private func _focus(_ widget: PDFAnnotation, editor: DocumentEditor) {
+    private func _focus(_ widget: Annot, editor: DocumentEditor) {
         end(editor: editor)
-        guard let host = editor.host, let page = widget.page else { return }
+        guard let host = editor.host, let index = widget.page?.index else { return }
         let view = FocusRing()
         view.onCommand = _commands(widget, editor: editor)
         ring = (view, widget)
-        host.host(view, over: widget.bounds, page: editor.document.index(for: page))
+        host.host(view, over: widget.rect, page: index)
         view.window?.makeFirstResponder(view)
         view.scrollToVisible(view.bounds)
         scripts?.focus(widget, editor: editor)
     }
 
-    private func _pick(_ widget: PDFAnnotation, field: FormField, editor: DocumentEditor) {
+    private func _pick(_ widget: Annot, field: Field, editor: DocumentEditor) {
         end(editor: editor)
-        guard let host = editor.host, let page = widget.page else { return }
-        let picker = ListPicker(options: widget.choices ?? [], selection: field.selection, multiple: field.isMultiSelect)
+        guard let host = editor.host, let index = widget.page?.index else { return }
+        let picker = ListPicker(options: field.options.map(\.display), selection: field.selection, multiple: field.isMultiSelect)
         picker.onChange = { [weak self, weak editor] selection in
             guard let self, let editor else { return }
             set(field, selection: selection, editor: editor)
         }
         picker.onCommand = _commands(widget, editor: editor)
-        picker.table.font = widget.fieldFont
-        let box = ScaledBox(content: picker, base: widget.bounds.size, font: widget.fieldFont)
+        let font = FieldAppearance.font(for: widget, text: field.string)
+        picker.table.font = font
+        let box = ScaledBox(content: picker, base: widget.rect.size, font: font)
         ring = (box, widget)
-        host.host(box, over: widget.bounds, page: editor.document.index(for: page))
+        host.host(box, over: widget.rect, page: index)
         box.window?.makeFirstResponder(picker.table)
         picker.table.scrollRowToVisible(field.selection.first ?? 0)
     }
 
-    /// key commands for focus ring and list picker
-    private func _commands(_ widget: PDFAnnotation, editor: DocumentEditor) -> (Selector) -> Bool {
+    private func _commands(_ widget: Annot, editor: DocumentEditor) -> (Selector) -> Bool {
         { [weak self, weak editor] selector in
             guard let self, let editor else { return false }
             return _command(selector, widget: widget, editor: editor)
         }
     }
 
-    private func _command(_ selector: Selector, widget: PDFAnnotation, editor: DocumentEditor) -> Bool {
+    private func _command(_ selector: Selector, widget: Annot, editor: DocumentEditor) -> Bool {
         switch selector {
         case #selector(NSResponder.insertTab(_:)):
             move(1, from: widget, editor: editor)
@@ -257,7 +259,7 @@ final class FormFiller {
             move(-1, from: widget, editor: editor)
         case #selector(NSResponder.cancelOperation(_:)):
             end(editor: editor)
-        case #selector(NSResponder.insertNewline(_:)) where widget.fieldKind == .list:
+        case #selector(NSResponder.insertNewline(_:)) where widget.field.kind == .list:
             end(editor: editor)
         case #selector(NSResponder.insertNewline(_:)), #selector(NSControl.performClick(_:)):
             activate(widget, editor: editor)
@@ -271,30 +273,30 @@ final class FormFiller {
         return true
     }
 
-    /// arrows move check through radio group
-    private func _cycle(_ delta: Int, from widget: PDFAnnotation, editor: DocumentEditor) -> Bool {
-        guard widget.fieldKind == .radio, let field = FormField(widget, in: editor.document) else { return false }
-        let group = Self.tabOrder(in: editor.document).filter { field.widgets.contains($0) }
-        guard let index = group.firstIndex(where: { $0 === widget }) else { return false }
+    private func _cycle(_ delta: Int, from widget: Annot, editor: DocumentEditor) -> Bool {
+        let field = widget.field
+        guard field.kind == .radio else { return false }
+        let group = Self.tabOrder(in: doc).filter(field.widgets.contains)
+        guard let index = group.firstIndex(of: widget) else { return false }
         let next = group[(index + delta + group.count) % group.count]
         _focus(next, editor: editor)
         set(field, states: field.toggled(next), editor: editor)
         return true
     }
 
-    private func _choose(_ widget: PDFAnnotation, field: FormField, editor: DocumentEditor) {
+    private func _choose(_ widget: Annot, field: Field, editor: DocumentEditor) {
         let menu = NSMenu()
-        let current = field.value
-        for option in widget.choices ?? [] {
-            menu.addItem(ActionItem(option, checked: option == current) { [weak self] in
-                self?.set(field, to: option, editor: editor)
+        let current = field.string
+        for option in field.options {
+            menu.addItem(ActionItem(option.display, checked: option.export == current) { [weak self] in
+                self?.set(field, to: option.export, editor: editor)
             })
         }
         _popUp(menu)
     }
 
-    private func _signatureMenu(_ widget: PDFAnnotation, editor: DocumentEditor) {
-        guard let check = DigitalSigning.check(for: widget, in: editor.document) else {
+    private func _signatureMenu(_ widget: Annot, editor: DocumentEditor) {
+        guard let check = signing.check(for: widget) else {
             return SignatureList.present(into: widget, editor: editor)
         }
         let menu = NSMenu()
@@ -307,9 +309,10 @@ final class FormFiller {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY : 0), in: view)
     }
 
-    private func _push(_ widget: PDFAnnotation, editor: DocumentEditor) {
-        if let action = widget.action as? PDFActionResetForm {
-            reset(editor: editor, names: action.fields, exclude: !action.fieldsIncludedAreCleared)
+    private func _push(_ widget: Annot, editor: DocumentEditor) {
+        let action = doc.store.dict(widget.dict["A"])
+        if doc.store.resolve(action["S"]).name == "ResetForm" {
+            reset(editor: editor, action: action)
         } else {
             editor.follow(widget)
         }

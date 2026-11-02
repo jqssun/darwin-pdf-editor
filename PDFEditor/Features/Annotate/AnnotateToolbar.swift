@@ -1,4 +1,3 @@
-import PDFKit
 import SwiftUI
 
 struct AnnotateToolbar: View {
@@ -49,7 +48,6 @@ struct AnnotateToolbar: View {
         ToolButton(tool.title, symbol: symbol, selected: _active(tool)) { Annotate.toggle(tool, editor: editor, settings: settings) }
     }
 
-    /// chevron next to toggle picks variant
     private func _variants(_ tool: AnnotateTool, @ViewBuilder _ items: () -> some View) -> some View {
         Menu(content: items) { EmptyView() }
             .tool(Text(tool.title))
@@ -59,7 +57,6 @@ struct AnnotateToolbar: View {
 
 struct AnnotateOptions: View {
     @ObservedObject var editor: DocumentEditor
-    // bumped on page changes since pointer selection isn't published
     let revision: Int
     @ObservedObject private var settings = AnnotateSettings.shared
 
@@ -98,7 +95,6 @@ struct AnnotateOptions: View {
 
 private struct TextBoxControls: View {
     @ObservedObject var tool: TextBoxTool
-    // observed so defaults refresh while not editing
     @ObservedObject var settings: AnnotateSettings
     let editor: DocumentEditor
 

@@ -1,12 +1,11 @@
 import AppKit
-import PDFKit
 
 @MainActor
 final class DistanceTool: PageTool {
     unowned let session: MeasureSession
     private var from: CGPoint?
     private var to: CGPoint?
-    private var page: PDFPage?
+    private var page: Page?
     private var index = 0
 
     init(session: MeasureSession) {
@@ -34,13 +33,13 @@ final class DistanceTool: PageTool {
         drag(hit, editor: editor)
         defer { deactivate(editor: editor) }
         guard let from, let to, let page, from.distance(to: to) * hit.zoom >= 25 else { return }
-        session.add(DistanceAnnotation(from: from, to: to), on: page, at: index, name: String(localized: "Distance"))
+        session.add(.distance, [from, to], to: page)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, let from, let to, from != to else { return }
         let caption = session.format.length(from.distance(to: to), units: false)
-        DistanceAnnotation.preview(from: from, to: to, caption: caption, rotation: page.rotation, in: context)
+        MeasureArt.preview(from: from, to: to, caption: caption, rotation: page.rotation, in: context)
     }
 
     func deactivate(editor: DocumentEditor) {
@@ -53,59 +52,53 @@ final class DistanceTool: PageTool {
 
 @MainActor
 final class PolyTool: VertexTool {
-    typealias Kind = PolyMeasureAnnotation.Kind
-
-    let kind: Kind
+    let kind: MeasureKind
     unowned let session: MeasureSession
 
-    init(_ kind: Kind, session: MeasureSession) {
+    init(_ kind: MeasureKind, session: MeasureSession) {
         self.kind = kind
         self.session = session
-        super.init(minimum: kind.minimum, closing: kind == .perimeter ? .explicit : .implicit, hints: kind.hints)
+        super.init(minimum: kind.minimum, closing: kind == .perimeter ? .explicit : .implicit, hints: PolyTool._hints(kind))
     }
 
     override var tint: NSColor {
-        kind.tint
+        kind.tint.ns
     }
 
     override func snap(_ hit: PageHit, from anchor: CGPoint?) -> CGPoint {
         session.snap(hit.point, from: anchor, hit: hit)
     }
 
-    override func finish(_ vertices: [CGPoint], on page: PDFPage, at index: Int, editor: DocumentEditor) {
-        let name = kind == .area ? String(localized: "Area") : String(localized: "Perimeter")
-        session.add(PolyMeasureAnnotation(kind: kind, vertices: vertices), on: page, at: index, name: name)
+    override func finish(_ vertices: [CGPoint], on page: Page, at index: Int, editor: DocumentEditor) {
+        session.add(kind, vertices, to: page)
     }
 
-    override func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    override func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, !vertices.isEmpty else { return }
-        PolyMeasureAnnotation.preview(kind, vertices: vertices, in: context)
+        MeasureArt.preview(kind, vertices: vertices, in: context)
         super.draw(on: page, zoom: zoom, in: context)
         guard dragging, vertices.count > 1, let last = vertices.last else { return }
         let length = session.format.length(vertices[vertices.count - 2].distance(to: last))
-        MeasureCaption(length, color: kind.tint)?.draw(
+        MeasureCaption(length, color: tint)?.draw(
             at: CGPoint(x: last.x + 24 / zoom, y: last.y + 16 / zoom),
             angle: CGFloat(page.rotation) * .pi / 180,
             pill: true,
             in: context
         )
     }
-}
 
-extension PolyMeasureAnnotation.Kind {
-    var hints: VertexTool.Hints {
-        switch self {
-        case .area: VertexTool.Hints(
+    private static func _hints(_ kind: MeasureKind) -> Hints {
+        kind == .area
+            ? Hints(
                 start: "Click on any vertex of the shape you are measuring.",
                 next: "Click the next vertex.",
                 end: "Click Complete to calculate the area."
             )
-        case .perimeter: VertexTool.Hints(
+            : Hints(
                 start: "Click the starting point of the path.",
                 next: "Click the next point.",
                 end: "Click Complete to finish the path."
             )
-        }
     }
 }
 
@@ -121,7 +114,7 @@ final class CalibrateTool: PageTool, ObservableObject {
     @Published var numerator = ""
     @Published var denominator = ""
     private var points: [CGPoint] = []
-    private var page: PDFPage?
+    private var page: Page?
     private var index = 0
     private var previous: MeasureScale?
 
@@ -211,7 +204,7 @@ final class CalibrateTool: PageTool, ObservableObject {
         restart(editor: editor)
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, !points.isEmpty else { return }
         let color = NSColor.controlAccentColor
         context.saveGState()

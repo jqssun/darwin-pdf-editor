@@ -10,8 +10,8 @@ final class EditEncryptionTests: XCTestCase {
             PDFDocumentWriteOption.userPasswordOption: "u"
         ]))
         for password in ["u", "o"] {
-            let reader = try PDFFileReader(data: data, password: password)
-            let content = try PageContent(reader: reader, page: XCTUnwrap(reader.pages.first))
+            let doc = try Doc(data: data, password: password)
+            let content = try PageContent(page: XCTUnwrap(doc.page(at: 0)))
             XCTAssertEqual(content.glyphs.map(\.text).joined(), "secret")
         }
         XCTAssertThrowsError(try PDFFileReader(data: data, password: "wrong"))

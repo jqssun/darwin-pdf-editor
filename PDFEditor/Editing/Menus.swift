@@ -23,7 +23,6 @@ final class ActionItem: NSMenuItem {
     }
 }
 
-/// one item list for context menus and menu bar
 enum MenuNode {
     case action(String, enabled: Bool = true, run: () -> Void)
     case submenu(String, enabled: Bool = true, [MenuNode])

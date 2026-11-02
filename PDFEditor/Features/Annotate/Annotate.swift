@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 @MainActor
 protocol AnnotatingTool: PageTool {
@@ -78,12 +77,12 @@ enum Annotate {
 }
 
 extension ToolKind {
-    var markup: PDFAnnotationSubtype? {
+    var markup: String? {
         switch self {
-        case .highlight: .highlight
-        case .underline: .underline
-        case .squiggly: .squiggly
-        case .strikethrough: .strikeOut
+        case .highlight: "Highlight"
+        case .underline: "Underline"
+        case .squiggly: "Squiggly"
+        case .strikethrough: "StrikeOut"
         default: nil
         }
     }

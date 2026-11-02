@@ -48,12 +48,13 @@ final class EditImageTests: XCTestCase {
         let image = try XCTUnwrap(content.images.first)
         let area = CGRect(x: 200, y: 100, width: 100, height: 100)
 
-        let output = try ContentEditing.crop(image, placed: image.ctm, to: area, in: content)
+        try ContentEditing.crop(image, placed: image.ctm, to: area, in: content)
 
+        let output = try EditFixture.saved(content)
         let after = try PageContent(data: output)
         XCTAssertEqual(after.images.count, 1)
         assertFrame(after.images.first?.frame, area)
-        XCTAssertEqual(after.reader.resolve(after.images[0].ref)["Width"], .int(20))
+        XCTAssertEqual(after.store.resolve(after.images[0].ref)["Width"], .int(20))
         try assertBlue(output, in: area)
         XCTAssertEqual(try EditFixture.pixel(output, at: CGPoint(x: 150, y: 150)), [255, 255, 255])
     }
@@ -64,23 +65,24 @@ final class EditImageTests: XCTestCase {
         assertFrame(image.frame, frame)
         let target = CGRect(x: 50, y: 400, width: 100, height: 50)
 
-        let after = try PageContent(data: ContentEditing.transform(image, to: ContentEditing.moved(image.ctm, to: target), in: content))
+        try ContentEditing.transform(image, to: ContentEditing.moved(image.ctm, to: target), in: content)
 
+        let after = try PageContent(data: EditFixture.saved(content))
         XCTAssertEqual(after.images.count, 1)
         assertFrame(after.images.first?.frame, target)
-        guard case let .ref(num, _)? = after.reader.dict(after.reader.dict(after.page["Resources"])["XObject"])[after.images[0].name] else {
+        guard case let .ref(num, _)? = after.store.dict(after.store.dict(after.page["Resources"])["XObject"])[after.images[0].name] else {
             return XCTFail("image is not referenced")
         }
-        XCTAssertNotNil(after.reader.objects[num]?.dict, "image reference must point straight at the stream")
-        XCTAssertEqual(try after.reader.decoded(after.images[0].ref), try content.reader.decoded(image.ref))
+        XCTAssertNotNil(after.store.object(num)?.dict, "image reference must point straight at the stream")
+        XCTAssertEqual(try after.store.decoded(after.images[0].ref), try content.store.decoded(image.ref))
     }
 
     func testDeletingImageDropsItAndItsData() throws {
         let content = try page()
-        let output = try ContentEditing.delete(XCTUnwrap(content.images.first), in: content)
+        try ContentEditing.delete(XCTUnwrap(content.images.first), in: content)
 
-        let after = try PageContent(data: output)
-        XCTAssertTrue(after.images.isEmpty)
-        XCTAssertFalse(after.reader.objects.values.contains { $0["Subtype"] == .name("Image") })
+        let output = try EditFixture.saved(content)
+        XCTAssertTrue(try PageContent(data: output).images.isEmpty)
+        XCTAssertFalse(try EditFixture.objects(PDFFileReader(data: output)).contains { $0["Subtype"] == .name("Image") })
     }
 }

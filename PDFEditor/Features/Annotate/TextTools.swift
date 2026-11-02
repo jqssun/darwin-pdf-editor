@@ -1,5 +1,4 @@
 import AppKit
-import PDFKit
 
 @MainActor
 class InlineTool: ObservableObject {
@@ -51,11 +50,10 @@ class InlineTool: ObservableObject {
     }
 }
 
-/// run everything through one free text controller with separate defaults
 @MainActor
 final class TextBoxTool: InlineTool, AnnotatingTool {
     let kind: ToolKind
-    private weak var editing: PDFAnnotation?
+    private var editing: Annot?
 
     init(_ kind: ToolKind = .text, settings: AnnotateSettings) {
         self.kind = kind
@@ -103,15 +101,15 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
     override func open(_ hit: PageHit, editor: DocumentEditor) {
         let page = hit.page
         let params = settings[kind]
-        let existing = hit.annotation { $0.type == "FreeText" }
+        let existing = hit.annotation { $0.subtype == "FreeText" }
         let typing = params.attributes
-        let text = existing?.richText
+        let text = existing?.attributedText
             ?? NSAttributedString(string: kind == .date ? DatePresets.string(Date(), format: DatePresets.format) : "", attributes: typing)
-        let rect = existing.map { $0.bounds.turned($0.rotation) } ?? FreeTextLayout.fit(
+        let rect = existing.map { $0.inner.turned($0.rotation) } ?? FreeTextLayout.fit(
             text,
             typing: typing,
             topLeft: CGPoint(x: hit.point.x, y: hit.point.y + params.fontSize / 2 + FreeTextLayout.inset),
-            maxWidth: page.bounds(for: .cropBox).maxX - hit.point.x
+            maxWidth: page.cropBox.maxX - hit.point.x
         )
         let inline = InlineEditor(
             style: .rich,
@@ -123,7 +121,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         )
         inline.rich = text
         inline.typing = text.length > 0 ? text.attributes(at: 0, effectiveRange: nil) : typing
-        let maxWidth = page.bounds(for: .cropBox).maxX - rect.minX
+        let maxWidth = page.cropBox.maxX - rect.minX
         inline.resize = { FreeTextLayout.fit($0, typing: $1, topLeft: CGPoint(x: rect.minX, y: rect.maxY), maxWidth: maxWidth) }
         editing = existing
         editor.redraw(page: hit.index)
@@ -131,40 +129,37 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
             guard let self, let editor else { return }
             editing = nil
             commit(inline.rich, rect: inline.rect, on: page, existing: existing, editor: editor)
-            editor.redraw(page: editor.document.index(for: page))
+            page.index.map(editor.redraw(page:))
         }
     }
 
-    func hides(_ annotation: PDFAnnotation) -> Bool {
-        annotation === editing
+    func hides(_ annotation: Annot) -> Bool {
+        annotation == editing
     }
 
     @discardableResult
-    func commit(
-        _ text: NSAttributedString,
-        rect: CGRect,
-        on page: PDFPage,
-        existing: PDFAnnotation?,
-        editor: DocumentEditor
-    ) -> PDFAnnotation? {
+    func commit(_ text: NSAttributedString, rect: CGRect, on page: Page, existing: Annot?, editor: DocumentEditor) -> Annot? {
         let empty = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let existing else {
             guard !empty else { return nil }
             let params = settings[kind]
-            let annotation = StyledAnnotation(.freeText, bounds: rect, author: settings.author)
-            annotation.richText = text
-            annotation.stroke = params.color
-            annotation.fill = params.fill
-            editor.add([annotation], to: page, name: kind.name)
-            return annotation
+            let annot = Annot.make("FreeText", rect: rect, in: editor.doc, author: settings.author)
+            if kind == .formText || kind == .date { annot.intent = "FreeTextTypeWriter" }
+            annot.attributedText = text
+            annot.stroke = params.color
+            annot.fill = params.fill
+            annot.setBorder(width: 0)
+            AnnotationArt.refresh(annot)
+            editor.add([annot], to: page, name: kind.name)
+            return annot
         }
         if empty {
-            editor.remove([existing], from: page, name: String(localized: "Delete"))
+            editor.remove([existing], name: String(localized: "Delete"))
             return nil
         }
         Properties.change(existing, editor: editor, name: String(localized: "Edit Text")) {
-            $0.richText = text
-            $0.bounds = rect.turned($0.rotation)
+            $0.attributedText = text
+            $0.inner = rect.turned($0.rotation)
         }
         return existing
     }
@@ -174,7 +169,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
 final class NoteTool: InlineTool, AnnotatingTool {
     static let size: CGFloat = 18
     static let popupSize = CGSize(width: 180, height: 120)
-    static let flags = 28
+    static let flags: Annot.Flags = [.print, .noZoom, .noRotate]
 
     var button: AnnotateTool {
         .note
@@ -189,17 +184,16 @@ final class NoteTool: InlineTool, AnnotatingTool {
     }
 
     override func open(_ hit: PageHit, editor: DocumentEditor) {
-        open(hit.annotation { $0.type == "Text" }, at: hit.point, on: hit.page, editor: editor)
+        open(hit.annotation { $0.subtype == "Text" }, at: hit.point, on: hit.page, editor: editor)
     }
 
-    /// edits existing note or starts new one at point
-    func open(_ note: PDFAnnotation?, at point: CGPoint, on page: PDFPage, editor: DocumentEditor) {
+    func open(_ note: Annot?, at point: CGPoint, on page: Page, editor: DocumentEditor) {
         let inline = InlineEditor(
             style: .multiline,
             text: note?.contents ?? "",
             font: .standard,
-            rect: Self.popupRect(beside: note?.bounds ?? Self.noteRect(at: point), in: page.bounds(for: .cropBox)),
-            page: editor.document.index(for: page),
+            rect: Self.popupRect(beside: note?.rect ?? Self.noteRect(at: point), in: page.cropBox),
+            page: page.index ?? 0,
             look: .freeText(color: .black, background: Palette.noteBackground.ns)
         )
         edit(inline, editor: editor) { [weak self, weak editor] inline in
@@ -208,25 +202,24 @@ final class NoteTool: InlineTool, AnnotatingTool {
         }
     }
 
-    func commit(_ text: String, at point: CGPoint, on page: PDFPage, existing: PDFAnnotation?, editor: DocumentEditor) {
+    func commit(_ text: String, at point: CGPoint, on page: Page, existing: Annot?, editor: DocumentEditor) {
         let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let existing {
-            guard !empty else { return editor.remove([existing], from: page, name: String(localized: "Delete")) }
+            guard !empty else { return editor.remove([existing], name: String(localized: "Delete")) }
             return Properties.change(existing, editor: editor, name: String(localized: "Edit Note")) { $0.contents = text }
         }
         guard !empty else { return }
         let rect = Self.noteRect(at: point)
-        let note = StyledAnnotation(.text, bounds: rect, author: settings.author)
+        let note = Annot.make("Text", rect: rect, in: editor.doc, author: settings.author)
         note.contents = text
-        note.iconType = .comment
-        note.color = settings[.note].color.ns
-        note.setValue(NSNumber(value: Self.flags), forAnnotationKey: .flags)
-        note.popup = PDFAnnotation(
-            bounds: Self.popupRect(beside: rect, in: page.bounds(for: .cropBox)),
-            forType: .popup,
-            withProperties: nil
-        )
-        note.popup?.isOpen = false
+        note.icon = "Comment"
+        note.stroke = settings[.note].color
+        note.flags = Self.flags
+        let popup = Annot.make("Popup", rect: Self.popupRect(beside: rect, in: page.cropBox), in: editor.doc)
+        popup["Parent"] = note.ref
+        popup.isOpen = false
+        note["Popup"] = popup.ref
+        AnnotationArt.refresh(note)
         editor.add([note], to: page, name: ToolKind.note.name)
     }
 

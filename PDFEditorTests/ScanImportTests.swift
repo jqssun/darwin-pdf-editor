@@ -1,7 +1,6 @@
 import AppKit
 import ImageIO
 @testable import PDFEditor
-import PDFKit
 import UniformTypeIdentifiers
 import XCTest
 
@@ -29,15 +28,15 @@ final class ScanImportTests: XCTestCase {
 
         let data = try XCTUnwrap(ImagePDF.make([source(png), source(jpeg)]))
 
-        let document = try XCTUnwrap(PDFDocument(data: data))
-        XCTAssertEqual(document.pageCount, 2)
-        XCTAssertEqual(document.page(at: 0)?.bounds(for: .mediaBox), CGRect(x: 0, y: 0, width: 144, height: 72))
-        XCTAssertEqual(document.page(at: 1)?.bounds(for: .mediaBox), CGRect(x: 0, y: 0, width: 100, height: 200))
+        let doc = try Doc(data: data)
+        XCTAssertEqual(doc.pageCount, 2)
+        XCTAssertEqual(doc.page(at: 0)?.mediaBox, CGRect(x: 0, y: 0, width: 144, height: 72))
+        XCTAssertEqual(doc.page(at: 1)?.mediaBox, CGRect(x: 0, y: 0, width: 100, height: 200))
         XCTAssertNotNil(String(data: data, encoding: .isoLatin1)?.range(of: "/DCTDecode"))
     }
 
-    func testNewDocumentFromDataKeepsThePages() {
-        let document = PDFFileDocument(data: ScanFixtures.pdf(CGSize(width: 10, height: 20)))
-        XCTAssertEqual(document.pdf.page(at: 0)?.bounds(for: .mediaBox), CGRect(x: 0, y: 0, width: 10, height: 20))
+    func testNewDocumentFromDataKeepsThePages() throws {
+        let doc = try Doc(data: PDFFileDocument(data: ScanFixtures.pdf(CGSize(width: 10, height: 20))).data)
+        XCTAssertEqual(doc.page(at: 0)?.mediaBox, CGRect(x: 0, y: 0, width: 10, height: 20))
     }
 }

@@ -14,9 +14,9 @@ enum ScanFixtures {
         draw(context)
         context.endPDFPage()
         context.closePDF()
-        guard rotation != 0, let document = PDFDocument(data: data as Data) else { return data as Data }
-        document.page(at: 0)?.rotation = rotation
-        return document.dataRepresentation()!
+        guard rotation != 0, let doc = try? Doc(data: data as Data) else { return data as Data }
+        doc.page(at: 0)?.setRotation(rotation)
+        return doc.store.data()
     }
 
     static func image(_ width: Int, _ height: Int, gray: CGFloat = 1, draw: (CGContext) -> Void = { _ in }) -> CGImage {
@@ -42,12 +42,6 @@ enum ScanFixtures {
         ))
         context.textPosition = point
         CTLineDraw(line, context)
-    }
-
-    static func editor(_ data: Data) -> DocumentEditor {
-        let undo = UndoManager()
-        undo.groupsByEvent = false
-        return DocumentEditor(document: PDFDocument(data: data)!, undoManager: undo)
     }
 
     static func gray(_ image: CGImage, at point: CGPoint) -> UInt8 {
@@ -95,10 +89,12 @@ final class ScanOCRTests: XCTestCase {
                 height: $0.1.height / size.height
             )
         ) }
-        let source = try XCTUnwrap(PageRaster.open(F.pdf(size)))
+        let doc = try Doc(data: F.pdf(size))
+        let source = try XCTUnwrap(doc.page(at: 0))
 
-        let data = try XCTUnwrap(TextLayer.write(words, on: source))
+        try TextLayer.apply(words, to: source)
 
+        let data = source.standalone()
         let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
         let text = try XCTUnwrap(page.string)
         XCTAssertEqual(text, "Hello brave world\nSecond line.")
@@ -143,15 +139,15 @@ final class ScanPageToolsTests: XCTestCase {
     }
 
     func testSplitFollowsRotation() throws {
-        let page = try XCTUnwrap(PageRaster.open(F.pdf(CGSize(width: 600, height: 800), rotation: 90)))
-        let halves = PageEdits.split(page, at: 300).compactMap { PDFDocument(data: $0)?.page(at: 0) }
+        let doc = try Doc(data: F.pdf(CGSize(width: 600, height: 800), rotation: 90))
+        try PageEdits.split(XCTUnwrap(doc.page(at: 0)), at: 300)
         XCTAssertEqual(
-            halves.map { $0.bounds(for: .mediaBox) },
+            doc.pages.map(\.mediaBox),
             [CGRect(x: 0, y: 0, width: 600, height: 300), CGRect(x: 0, y: 300, width: 600, height: 500)]
         )
     }
 
-    private func hit(_ page: PDFPage, _ point: CGPoint, clicks: Int = 1) -> PageHit {
+    private func hit(_ page: Page, _ point: CGPoint, clicks: Int = 1) -> PageHit {
         let event = NSEvent.mouseEvent(
             with: .leftMouseDown,
             location: .zero,

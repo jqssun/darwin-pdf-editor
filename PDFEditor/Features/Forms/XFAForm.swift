@@ -1,11 +1,13 @@
 import Foundation
-import PDFKit
 import SwiftUI
 
-/// datasets kept in sync with acroform values on save
 struct XFAForm {
     enum Kind {
         case hybrid, dynamic
+    }
+
+    enum Notice {
+        case dynamic, unsaved
     }
 
     let kind: Kind
@@ -13,17 +15,18 @@ struct XFAForm {
     private let template: XMLElement?
     private let data: XMLDocument?
 
-    init?(_ reader: PDFFileReader) {
-        let xfa = reader.resolve(reader.acroForm["XFA"])
+    init?(_ doc: Doc) {
+        let store = doc.store
+        let xfa = store.resolve(store.dict(doc.acroForm)["XFA"])
         var packets: [String: Data] = [:]
         var refs: [String: Int] = [:]
         if let items = xfa.array {
             for pair in stride(from: 0, to: items.count - 1, by: 2) {
-                guard let name = reader.resolve(items[pair]).text, let body = try? reader.decoded(items[pair + 1]) else { continue }
+                guard let name = store.resolve(items[pair]).text, let body = try? store.decoded(items[pair + 1]) else { continue }
                 packets[name] = body
                 if let num = items[pair + 1].ref { refs[name] = num }
             }
-        } else if let whole = try? reader.decoded(xfa), let xdp = try? XMLDocument(data: whole) {
+        } else if let whole = try? store.decoded(xfa), let xdp = try? XMLDocument(data: whole) {
             for case let packet as XMLElement in xdp.rootElement()?.children ?? [] {
                 packets[packet.localName ?? ""] = Data(packet.xmlString.utf8)
             }
@@ -42,34 +45,39 @@ struct XFAForm {
         datasets != nil && data != nil
     }
 
-    static func synced(_ file: Data) -> Data {
-        guard file.range(of: Data("/XFA".utf8)) != nil, let reader = try? PDFFileReader(data: file),
-              let form = XFAForm(reader),
-              let num = form.datasets,
-              let root = form.data?.rootElement(), let bound = form._bound(reader) else { return file }
+    static func open(_ doc: Doc) -> Notice? {
+        guard let form = XFAForm(doc) else { return nil }
+        guard form.kind == .hybrid else { return .dynamic }
+        for (field, value) in form.acroValues(doc) {
+            field.load(value)
+        }
+        doc.preparers.append { XFAForm($0)?.sync($0) }
+        return form.canSave ? nil : .unsaved
+    }
+
+    func sync(_ doc: Doc) {
+        guard let num = datasets, let root = data?.rootElement(), let bound = _bound(doc) else { return }
         var changed = false
         for item in bound {
             guard let value = item.field.xfaValue(item.node) else { continue }
             changed = item.data.store(value) || changed
         }
-        guard changed else { return file }
-        let packet = Data(root.xmlString(options: .nodePreserveAll).utf8)
-        return reader.appending([(num, .flate(packet))], to: file)
+        guard changed else { return }
+        doc.store.set(num, .flate(Data(root.xmlString(options: .nodePreserveAll).utf8)))
     }
 
-    /// acroform values held by datasets
-    func acroValues(_ reader: PDFFileReader) -> [String: XFAValue] {
-        (_bound(reader) ?? []).filter { !$0.created }.reduce(into: [:]) { out, item in
-            out[item.field.name] = item.field.acroValue(item.node, stored: item.data.stored)
+    func acroValues(_ doc: Doc) -> [Field: XFAValue] {
+        (_bound(doc) ?? []).filter { !$0.created }.reduce(into: [:]) { out, item in
+            out[item.field] = item.field.acroValue(item.node, stored: item.data.stored)
         }
     }
 
-    private func _bound(_ reader: PDFFileReader) -> [_Bound]? {
+    private func _bound(_ doc: Doc) -> [_Bound]? {
         guard kind == .hybrid, let template,
               let xml = data?.rootElement()?.elements(forLocalName: "data", uri: XMLElement.dataURI).first else { return nil }
         var binder = _Binder(data: xml)
         binder.walk(template, path: "")
-        return _AcroField.all(reader).compactMap { field in
+        return doc.fields.compactMap { field in
             (binder.fields[field.name] ?? binder.fields[_Binder.loose(field.name)]).map { bound in
                 _Bound(field: field, node: bound.node, data: bound.data, created: binder.created.contains(ObjectIdentifier(bound.data)))
             }
@@ -78,7 +86,7 @@ struct XFAForm {
 }
 
 private struct _Bound {
-    let field: _AcroField
+    let field: Field
     let node: XMLElement
     let data: XMLElement
     let created: Bool
@@ -89,65 +97,25 @@ enum XFAValue: Equatable {
     case list([String])
 }
 
-private struct _AcroField {
-    let name: String
-    let type: String?
-    let flags: Int
-    let value: PDFValue
-    let onStates: [String]
-
-    static func all(_ reader: PDFFileReader) -> [_AcroField] {
-        var out: [_AcroField] = []
-        func walk(_ kids: [PDFValue], prefix: String, inherited: [String: PDFValue], depth: Int) {
-            guard depth < 32 else { return }
-            for kid in kids {
-                let dict = reader.dict(kid)
-                guard let part = reader.resolve(dict["T"]).text else { continue }
-                let name = prefix.isEmpty ? part : prefix + "." + part
-                var carried = inherited
-                for key in ["FT", "Ff", "V"] {
-                    if let value = dict[key] { carried[key] = reader.resolve(value) }
-                }
-                let kids = reader.resolve(dict["Kids"]).array ?? []
-                let children = kids.map { reader.dict($0) }
-                if children.contains(where: { $0["T"] != nil }) {
-                    walk(kids, prefix: name, inherited: carried, depth: depth + 1)
-                    continue
-                }
-                let states = (children.isEmpty ? [dict] : children).map { widget in
-                    reader.dict(reader.dict(widget["AP"])["N"]).keys.first { $0 != FormField.off } ?? ""
-                }
-                out.append(_AcroField(
-                    name: name,
-                    type: carried["FT"]?.name,
-                    flags: carried["Ff"]?.int ?? 0,
-                    value: carried["V"] ?? .null,
-                    onStates: states
-                ))
-            }
-        }
-        walk(
-            reader.resolve(reader.acroForm["Fields"]).array ?? [],
-            prefix: "",
-            inherited: [:],
-            depth: 0
-        )
-        return out
+private extension Field {
+    var widgetStates: [String] {
+        widgets.map { $0.onState ?? "" }
     }
 
     func acroValue(_ node: XMLElement, stored: XFAValue) -> XFAValue? {
         let text = if case let .text(text) = stored { text } else { "" }
-        switch type {
-        case "Tx":
+        switch kind {
+        case .text:
             return .text(text)
-        case "Btn" where flags & (1 << 16) == 0:
+        case .checkbox, .radio:
+            let states = widgetStates
             if node.localName == "exclGroup" {
                 let items = node.elements(forLocalName: "field", uri: node.uri).map(\.items.first)
-                guard let index = items.firstIndex(of: text), onStates.indices.contains(index) else { return .text(FormField.off) }
-                return .text(onStates[index])
+                guard let index = items.firstIndex(of: text), states.indices.contains(index) else { return .text(Field.off) }
+                return .text(states[index])
             }
-            return .text(text == node.items.first ?? "1" ? onStates.first ?? FormField.off : FormField.off)
-        case "Ch":
+            return .text(text == node.items.first ?? "1" ? states.first ?? Field.off : Field.off)
+        case .combo, .list:
             if case .list = stored { return stored }
             return node.multiSelect ? .list(text.isEmpty ? [] : [text]) : .text(text)
         default:
@@ -156,27 +124,37 @@ private struct _AcroField {
     }
 
     func xfaValue(_ node: XMLElement) -> XFAValue? {
-        let text = value.name ?? value.text
-        switch type {
-        case "Tx":
-            let string = text ?? ""
+        switch kind {
+        case .text:
             guard node.ui == "numericEdit" else { return .text(string) }
             let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
             return .text(Double(trimmed).map { PDFValue.format($0) } ?? trimmed)
-        case "Btn" where flags & (1 << 16) == 0:
+        case .checkbox, .radio:
+            let on = string != Field.off
             if node.localName == "exclGroup" {
-                guard let text, text != FormField.off, let index = onStates.firstIndex(of: text) else { return .text("") }
+                guard on, let index = widgetStates.firstIndex(of: string) else { return .text("") }
                 let items = node.elements(forLocalName: "field", uri: node.uri)
                 return .text(items.indices.contains(index) ? items[index].items.first ?? "" : "")
             }
             let items = node.items
-            let on = text.map { $0 != FormField.off } ?? false
             return .text(on ? items.first ?? "1" : items.count > 1 ? items[1] : "0")
-        case "Ch":
-            let values = value.array?.compactMap(\.text) ?? text.map { [$0] } ?? []
+        case .combo, .list:
+            let options = options
+            let values = kind == .list ? selection.map { options[$0].export } : [string].filter { !$0.isEmpty }
             return node.multiSelect ? .list(values) : .text(values.first ?? "")
         default:
             return nil
+        }
+    }
+
+    func load(_ xfa: XFAValue) {
+        switch xfa {
+        case let .text(text):
+            if string != text { fill(text) }
+        case let .list(items):
+            let options = options
+            let indices = items.compactMap { item in options.firstIndex { $0.export == item } }.sorted()
+            if indices != selection { select(indices) }
         }
     }
 }
@@ -316,7 +294,6 @@ private extension XMLElement {
         return .list(values.map { $0.stringValue ?? "" })
     }
 
-    /// true when value changed
     func store(_ value: XFAValue) -> Bool {
         let value = value == .list([]) ? .text("") : value
         guard stored != value else { return false }
@@ -333,41 +310,6 @@ private extension XMLElement {
     }
 }
 
-extension XFAForm {
-    enum Notice {
-        case dynamic, unsaved
-    }
-
-    /// dynamic needs acrobat
-    static func open(_ document: PDFDocument) -> (notice: Notice?, values: [String: XFAValue]) {
-        var form: CGPDFDictionaryRef?, xfa: CGPDFObjectRef?
-        guard let catalog = document.documentRef?.catalog, CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form), let form,
-              CGPDFDictionaryGetObject(form, "XFA", &xfa), let sourced = document as? SourcedDocument,
-              let reader = try? PDFFileReader(data: sourced.source, password: sourced.password), let xfa = XFAForm(reader)
-        else { return (
-            nil,
-            [:]
-        ) }
-        if xfa.kind == .dynamic { return (.dynamic, [:]) }
-        return (xfa.canSave ? nil : .unsaved, xfa.acroValues(reader))
-    }
-}
-
-extension FormField {
-    func load(_ xfa: XFAValue) -> Bool {
-        switch xfa {
-        case let .text(text):
-            guard value != text else { return false }
-            apply(text)
-        case let .list(items):
-            let indices = items.compactMap { widgets.first?.optionIndex(of: $0) }.sorted()
-            guard indices != selection else { return false }
-            select(indices)
-        }
-        return true
-    }
-}
-
 struct XFABinding: ViewModifier {
     let editor: DocumentEditor?
     @State private var notice: XFAForm.Notice?
@@ -375,12 +317,7 @@ struct XFABinding: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task(id: editor.map(ObjectIdentifier.init)) {
-                guard let editor else { return }
-                let opened = XFAForm.open(editor.document)
-                for field in FormField.all(in: editor.document) where opened.values[field.name].map(field.load) == true {
-                    field.pages.forEach(editor.redraw)
-                }
-                notice = opened.notice
+                notice = editor?.formFiller.notice
             }
             .alert(
                 notice == .dynamic ? "Dynamic XFA Form" : "Warning",

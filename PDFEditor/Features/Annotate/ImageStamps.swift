@@ -1,9 +1,8 @@
 import AppKit
 import ImageIO
-import PDFKit
 
 struct ImageStamp: Codable, Hashable, Identifiable {
-    static let icon = "/Image"
+    static let intent = "StampImage"
     static let minScale = 6.0
     private static let maxSide = 223.125
 
@@ -15,27 +14,31 @@ struct ImageStamp: Codable, Hashable, Identifiable {
         return size.height > size.width ? min(size.height, maxSide) : min(size.height * maxSide / size.width, size.height)
     }
 
-    static func isImage(_ annotation: PDFAnnotation) -> Bool {
-        guard annotation.type == "Stamp", !annotation.isSignature else { return false }
-        return (annotation as? StyledAnnotation)?.art is ImageSignature || annotation.value(forAnnotationKey: .iconName) as? String == icon
+    static func isImage(_ annot: Annot) -> Bool {
+        annot.subtype == "Stamp" && !annot.isSignature && annot.intent == intent
     }
 
-    static func annotation(_ image: CGImage, uid: String = UUID().uuidString, height: Double? = nil, author: String) -> StyledAnnotation {
+    @MainActor
+    static func annotation(_ image: CGImage, height: Double? = nil, in doc: Doc, author: String) -> Annot? {
         let size = CGSize(width: image.width, height: image.height)
         let height = height ?? scale(for: size)
         let rect = CGRect(x: 0, y: 0, width: height * size.width / max(size.height, 1), height: height)
-        let annotation = StyledAnnotation(.stamp, bounds: rect, author: author)
-        annotation.art = ImageSignature(image: image, uid: uid)
-        annotation.setValue(icon, forAnnotationKey: .iconName)
-        return annotation
+        let annot = AnnotationArt.stamp(ImageSignature(image: image), rect: rect, icon: nil, in: doc, author: author)
+        annot?.intent = intent
+        return annot
     }
 
-    static func image(of annotation: PDFAnnotation) -> CGImage? {
-        switch (annotation as? StyledAnnotation)?.art {
-        case let picture as ImageSignature: picture.image
-        case let snapshot as SnapshotArt: snapshot.image
-        default: SnapshotArt(annotation)?.image
-        }
+    static func image(of annot: Annot) -> CGImage? {
+        guard let form = annot.appearance, let place = Appearance.placement(of: form, in: annot.store, onto: annot.rect) else { return nil }
+        let matrix = [place.a, place.b, place.c, place.d, place.tx, place.ty].map { PDFValue.format($0) }.joined(separator: " ")
+        let body = "q \(matrix) cm /A Do Q"
+        let page: [String: PDFValue] = [
+            "MediaBox": .rect(annot.rect), "Contents": .stream([:], Data(body.utf8)), "Resources": .dict(["XObject": .dict(["A": form])])
+        ]
+        guard let content = try? PageContent(store: annot.store, page: page, num: nil), let first = content.images.first,
+              let raw = ImageCodec.picture(first, in: content) else { return nil }
+        let angle = Double(atan2(first.ctm.b, first.ctm.a)) * 180 / .pi
+        return raw.turned(Int((angle / 90).rounded()) * 90 - annot.rotation)
     }
 }
 
@@ -48,6 +51,7 @@ final class ImageStamps: ObservableObject {
     let directory: URL
     @Published private(set) var stamps: [ImageStamp] = []
     private var images: [String: CGImage] = [:]
+    private var placed: [String: String] = [:]
 
     init(directory: URL) {
         self.directory = directory
@@ -104,10 +108,13 @@ final class ImageStamps: ObservableObject {
         _save()
     }
 
-    func remember(_ annotation: PDFAnnotation) {
-        // next placement reuses resized height
-        guard let id = ((annotation as? StyledAnnotation)?.art as? ImageSignature)?.uid else { return }
-        setScale(annotation.bounds.turned(annotation.rotation).height, for: id)
+    func track(_ annot: Annot, id: String) {
+        if let name = annot.name { placed[name] = id }
+    }
+
+    func remember(_ annot: Annot) {
+        guard let id = annot.name.flatMap({ placed[$0] }) else { return }
+        setScale(annot.rect.turned(annot.rotation).height, for: id)
     }
 
     private var _index: URL {
@@ -129,43 +136,6 @@ final class ImageStamps: ObservableObject {
     private func _save() {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? JSONEncoder().encode(stamps).write(to: _index, options: .atomic)
-    }
-}
-
-struct SnapshotArt: Art {
-    let data: Data
-    let page: CGPDFPage
-    let turn: Int
-
-    init?(_ annotation: PDFAnnotation) {
-        let bounds = annotation.bounds
-        guard bounds.width > 0, bounds.height > 0, let out = PDFCanvas.page(CGRect(origin: .zero, size: bounds.size), draw: { context in
-            context.translateBy(x: -bounds.minX, y: -bounds.minY)
-            annotation.draw(with: .mediaBox, in: context)
-        }), let page = CGPDFDocument.open(out)?.page(at: 1) else { return nil }
-        data = out
-        self.page = page
-        turn = annotation.rotation
-    }
-
-    var image: CGImage? {
-        guard let content = try? PageContent(data: data), let first = content.images.first,
-              let raw = ImageCodec.picture(first, in: content) else { return nil }
-        let angle = Double(atan2(first.ctm.b, first.ctm.a)) * 180 / .pi
-        return raw.turned(Int((angle / 90).rounded()) * 90 - turn)
-    }
-
-    func draw(in rect: CGRect, context: CGContext) {
-        let look = rect.turned(turn)
-        let box = page.getBoxRect(.mediaBox)
-        context.saveGState()
-        context.translateBy(x: rect.midX, y: rect.midY)
-        context.rotate(by: -CGFloat(turn) * .pi / 180)
-        context.translateBy(x: -rect.midX, y: -rect.midY)
-        context.translateBy(x: look.minX, y: look.minY)
-        context.scaleBy(x: look.width / box.width, y: look.height / box.height)
-        context.drawPDFPage(page)
-        context.restoreGState()
     }
 }
 

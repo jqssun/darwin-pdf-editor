@@ -44,7 +44,7 @@ final class EditTextTests: XCTestCase {
         let text = NSMutableAttributedString(attributedString: block.attributed())
         text.replaceCharacters(in: NSRange(location: 4, length: 5), with: "slow")
 
-        let output = try ContentEditing.text(
+        try ContentEditing.text(
             text,
             replacing: block,
             in: content,
@@ -54,6 +54,7 @@ final class EditTextTests: XCTestCase {
             angle: block.angle
         )
 
+        let output = try EditFixture.saved(content)
         let after = try PageContent(data: output)
         let edited = try XCTUnwrap(ContentTextLayout.blocks(after.glyphs).first { $0.lines.count > 1 })
         XCTAssertEqual(edited.attributed().string, body.replacingOccurrences(of: "quick", with: "slow"))

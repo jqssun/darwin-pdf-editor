@@ -29,8 +29,12 @@ extension EditFixture {
         try decodedStreams(PDFFileReader(data: data))
     }
 
+    static func objects(_ reader: PDFFileReader) -> [PDFValue] {
+        reader.entries.keys.compactMap(reader.object)
+    }
+
     static func decodedStreams(_ reader: PDFFileReader) -> String {
-        reader.objects.values.compactMap { value -> String? in
+        objects(reader).compactMap { value -> String? in
             guard case .stream = value, let decoded = try? reader.decoded(value) else { return nil }
             return String(decoding: decoded, as: UTF8.self)
         }.joined(separator: "\n")
@@ -51,8 +55,9 @@ final class EditRedactTests: XCTestCase {
         let content = try PageContent(data: secret)
         let area = content.glyphs[2].bounds.union(content.glyphs[3].bounds).insetBy(dx: 1, dy: 1)
 
-        let output = try XCTUnwrap(Redactor.redact(content, areas: [area], style: .blackout))
+        XCTAssertTrue(try Redactor.redact(content, areas: [area], style: .blackout))
 
+        let output = try EditFixture.saved(content)
         XCTAssertEqual(try PageContent(data: output).glyphs.map(\.text).joined(), "seet word")
         let streams = try EditFixture.decodedStreams(output)
         XCTAssertFalse(streams.contains("secret"))
@@ -63,13 +68,15 @@ final class EditRedactTests: XCTestCase {
         let content = try PageContent(data: secret)
         let area = content.glyphs[0].bounds.union(content.glyphs[5].bounds)
 
-        let output = try XCTUnwrap(Redactor.redact(content, areas: [area], style: .erase))
+        XCTAssertTrue(try Redactor.redact(content, areas: [area], style: .erase))
 
+        let output = try EditFixture.saved(content)
         XCTAssertEqual(try PageContent(data: output).glyphs.map(\.text).joined(), " word")
         XCTAssertEqual(try EditFixture.pixel(output, at: CGPoint(x: area.midX, y: area.midY)), [255, 255, 255])
     }
 
     func testNothingUnderAreaIsNoChange() throws {
-        XCTAssertNil(try Redactor.redact(PageContent(data: secret), areas: [CGRect(x: 10, y: 10, width: 20, height: 20)], style: .blackout))
+        let area = CGRect(x: 10, y: 10, width: 20, height: 20)
+        XCTAssertFalse(try Redactor.redact(PageContent(data: secret), areas: [area], style: .blackout))
     }
 }

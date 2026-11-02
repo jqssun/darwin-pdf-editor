@@ -1,8 +1,6 @@
 import AppKit
-import Metal
+import CoreText
 @testable import PDFEditor
-import PDFKit
-import QuartzCore
 import XCTest
 
 @MainActor
@@ -31,27 +29,26 @@ final class AnnotateTests: XCTestCase {
 
         XCTAssertNil(editor.selectTool.selection)
         let (data, reloaded) = try reload(editor)
-        let highlight = try XCTUnwrap(reloaded.annotations.first)
-        XCTAssertEqual(highlight.type, "Highlight")
-        XCTAssertEqual(highlight.quadRects.count, 1)
+        let highlight = try XCTUnwrap(reloaded.page(at: 0)?.annots.first)
+        XCTAssertEqual(highlight.subtype, "Highlight")
+        XCTAssertEqual(highlight.quads.count, 1)
         XCTAssertTrue(try XCTUnwrap(highlight.stroke).near(.yellow))
-        XCTAssertEqual(highlight.userName, "Tester")
-        XCTAssertEqual((highlight.value(forAnnotationKey: .name) as? String)?.count, 36)
-        XCTAssertNotNil(highlight.creationDate)
+        XCTAssertEqual(highlight.author, "Tester")
+        XCTAssertEqual(highlight.name?.count, 36)
+        XCTAssertNotNil(highlight.created)
+        XCTAssertNotNil(highlight.appearance)
         let raw = text(data)
         XCTAssertTrue(raw.contains("/Subtype /Highlight"))
         XCTAssertTrue(raw.contains("/QuadPoints"))
-        XCTAssertFalse(raw.contains("/PDFEditorOpacity"))
     }
 
     func testEraserLeavesNonInkAnnotations() throws {
         let (editor, page) = try makeEditor(makePDF())
-        let square = PDFAnnotation(bounds: CGRect(x: 40, y: 40, width: 40, height: 40), forType: .square, withProperties: nil)
-        page.addAnnotation(square)
+        page.insert(Annot.make("Square", rect: CGRect(x: 40, y: 40, width: 40, height: 40), in: editor.doc))
         let eraser = EraserTool(settings: settings)
         eraser.begin(hit(page, CGPoint(x: 40, y: 60)), editor: editor)
         eraser.end(hit(page, CGPoint(x: 80, y: 60)), editor: editor)
-        XCTAssertEqual(page.annotations.count, 1)
+        XCTAssertEqual(page.annots.count, 1)
     }
 
     func testCutSplitsSegmentsAtBrushEdge() {
@@ -79,27 +76,28 @@ final class AnnotateTests: XCTestCase {
         let first = StampTool.place(approved, at: CGPoint(x: 100, y: 100), on: page, editor: editor, author: "Tester")
         let second = StampTool.place(approved, at: CGPoint(x: 100, y: 100), on: page, editor: editor, author: "Tester")
 
-        XCTAssertEqual(first.bounds.height, 40)
-        XCTAssertEqual(second.bounds, first.bounds.offsetBy(dx: StampTool.overlapStep, dy: -StampTool.overlapStep))
+        XCTAssertEqual(first.rect.height, 40)
+        XCTAssertEqual(second.rect, first.rect.offsetBy(dx: StampTool.overlapStep, dy: -StampTool.overlapStep))
 
         let (data, reloaded) = try reload(editor)
         let raw = text(data)
         XCTAssertTrue(raw.contains("/Name /SBApproved"))
-        XCTAssertTrue(raw.contains("/PDFEditorStamp"))
-        let stamp = try XCTUnwrap(try StampStyle(XCTUnwrap(reloaded.annotations.first)))
+        XCTAssertTrue(raw.contains("/" + PrivateKey.key(PrivateKey.stamp)))
+        let stamp = try XCTUnwrap(try StampStyle(XCTUnwrap(reloaded.page(at: 0)?.annots.first)))
         XCTAssertEqual(stamp.name, "SBApproved")
         XCTAssertEqual(stamp.shape, .box)
         XCTAssertTrue(try XCTUnwrap(stamp.textColor).near(RGBA(63, 107, 28)))
         XCTAssertTrue(try XCTUnwrap(stamp.start).near(RGBA(242, 247, 234, 216)))
-        XCTAssertGreaterThan(try inkCount(XCTUnwrap(page.annotations.first), page: CGSize(width: 200, height: 200)), 100)
+        XCTAssertGreaterThan(inkCount(first, page: CGSize(width: 200, height: 200)), 100)
     }
 
-    func testPressureCurveFollowsMouseTabletAndTrackpadInput() {
-        XCTAssertEqual(InkPressure.factor(hit(PDFPage(), .zero).event, pressure: nil), 1.1, accuracy: 1e-9)
+    func testPressureCurveFollowsMouseTabletAndTrackpadInput() throws {
+        let (_, page) = try makeEditor(makePDF())
+        XCTAssertEqual(InkPressure.factor(hit(page, .zero).event, pressure: nil), 1.1, accuracy: 1e-9)
         for (pressure, factor) in [(0.0, 0.25), (0.4, 0.5), (0.8, 1.0), (1.0, 1.1)] {
-            XCTAssertEqual(InkPressure.factor(tablet(PDFPage(), .zero, pressure: pressure).event, pressure: nil), factor, accuracy: 1e-6)
+            XCTAssertEqual(InkPressure.factor(tablet(page, .zero, pressure: pressure).event, pressure: nil), factor, accuracy: 1e-6)
         }
-        XCTAssertEqual(InkPressure.factor(tablet(PDFPage(), .zero, pressure: 1, subtype: 3).event, pressure: nil), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(InkPressure.factor(tablet(page, .zero, pressure: 1, subtype: 3).event, pressure: nil), 0.25, accuracy: 1e-9)
     }
 
     func testCloudBumpsReachRadiusBeyondShapeEdges() {
@@ -114,23 +112,21 @@ final class AnnotateTests: XCTestCase {
         XCTAssertEqual(Cloud.outline(rect, ellipse: false, width: 2, intensity: nil).boundingBoxOfPath, rect.insetBy(dx: 1, dy: 1))
     }
 
-    private func makeEditor(_ data: Data) throws -> (DocumentEditor, PDFPage) {
-        let undoManager = UndoManager()
-        undoManager.groupsByEvent = false
-        let editor = try DocumentEditor(document: XCTUnwrap(PDFDocument(data: data)), undoManager: undoManager)
-        return try (editor, XCTUnwrap(editor.document.page(at: 0)))
+    private func makeEditor(_ data: Data) throws -> (DocumentEditor, Page) {
+        let editor = try FormsFixture.editor(data)
+        return try (editor, XCTUnwrap(editor.doc.page(at: 0)))
     }
 
-    private func reload(_ editor: DocumentEditor) throws -> (Data, PDFPage) {
-        let data = try XCTUnwrap(editor.document.dataRepresentation())
-        return try (data, XCTUnwrap(PDFDocument(data: data)?.page(at: 0)))
+    private func reload(_ editor: DocumentEditor) throws -> (Data, Doc) {
+        let data = try editor.doc.saved()
+        return try (data, Doc(data: data))
     }
 
     private func text(_ data: Data) -> String {
         String(decoding: data, as: UTF8.self).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    private func hit(_ page: PDFPage, _ point: CGPoint, time: TimeInterval = 0) -> PageHit {
+    private func hit(_ page: Page, _ point: CGPoint, time: TimeInterval = 0) -> PageHit {
         let event = NSEvent.mouseEvent(
             with: .leftMouseDown,
             location: .zero,
@@ -145,27 +141,14 @@ final class AnnotateTests: XCTestCase {
         return PageHit(page: page, index: 0, point: point, zoom: 1, event: event)
     }
 
-    private func bitmap(_ annotation: PDFAnnotation, page: CGSize) -> CGContext {
-        let context = CGContext(
-            data: nil,
-            width: Int(page.width),
-            height: Int(page.height),
-            bitsPerComponent: 8,
-            bytesPerRow: Int(page.width) * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        annotation.draw(with: .cropBox, in: context)
-        return context
-    }
-
-    private func inkCount(_ annotation: PDFAnnotation, page: CGSize) -> Int {
-        let context = bitmap(annotation, page: page)
+    private func inkCount(_ annot: Annot, page: CGSize) -> Int {
+        let context = ImageCodec.canvas(width: Int(page.width), height: Int(page.height))!
+        AppearanceRenderer().draw(annot, in: context)
         let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
         return (0 ..< Int(page.width * page.height)).count { bytes[$0 * 4 + 3] > 0 }
     }
 
-    private func tablet(_ page: PDFPage, _ point: CGPoint, pressure: Double, subtype: Int64 = 1) -> PageHit {
+    private func tablet(_ page: Page, _ point: CGPoint, pressure: Double, subtype: Int64 = 1) -> PageHit {
         let source = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: .zero, mouseButton: .left)!
         source.setIntegerValueField(.mouseEventSubtype, value: subtype)
         source.setDoubleValueField(.mouseEventPressure, value: pressure)

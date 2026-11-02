@@ -44,12 +44,12 @@ final class MarkupTool: AnnotatingTool {
         deactivate(editor: editor)
     }
 
-    func previews(on page: PDFPage) -> [PDFAnnotation] {
-        preview.filter { $0.page === page }.map(\.new)
+    func previews(on page: Page) -> [Annot] {
+        preview.filter { $0.page == page }.map(\.new)
     }
 
-    func hides(_ annotation: PDFAnnotation) -> Bool {
-        preview.contains { $0.old.contains { $0 === annotation } }
+    func hides(_ annotation: Annot) -> Bool {
+        preview.contains { $0.old.contains(annotation) }
     }
 
     func deactivate(editor: DocumentEditor) {
@@ -57,46 +57,48 @@ final class MarkupTool: AnnotatingTool {
         editor.selectTool.deactivate(editor: editor)
     }
 
-    /// selection redraw covers same pages
     private func _plan(_ editor: DocumentEditor) {
-        preview = editor.selectTool.selection.map { Markup.plan(kind, color: settings[kind].color, to: $0, author: settings.author) } ?? []
+        preview = editor.selectTool.selection.map {
+            Markup.plan(kind, color: settings[kind].color, to: $0, editor: editor, author: settings.author)
+        } ?? []
     }
 }
 
 @MainActor
 enum Markup {
     struct Change {
-        let page: PDFPage
-        let old: [PDFAnnotation]
-        let new: PDFAnnotation
+        let page: Page
+        let old: [Annot]
+        let new: Annot
     }
 
     static func apply(_ kind: ToolKind, color: RGBA, to selection: PDFSelection, editor: DocumentEditor, author: String) {
-        commit(plan(kind, color: color, to: selection, author: author), kind, editor: editor)
+        commit(plan(kind, color: color, to: selection, editor: editor, author: author), kind, editor: editor)
     }
 
-    static func plan(_ kind: ToolKind, color: RGBA, to selection: PDFSelection, author: String) -> [Change] {
-        guard let subtype = kind.markup else { return [] }
-        let type = String(subtype.rawValue.dropFirst())
-        return selection.pages.compactMap { page in
-            let rects = selection.lineRects(on: page).filter { !$0.isEmpty }
-            guard !rects.isEmpty else { return nil }
-            // other colors merge only when fully covered
-            let old = page.annotations.filter {
-                $0.type == type && Geometry.overlaps($0.quadRects, rects)
-                    && ($0.stroke?.near(color) == true || Geometry.contained($0.quadRects, in: rects))
+    static func plan(_ kind: ToolKind, color: RGBA, to selection: PDFSelection, editor: DocumentEditor, author: String) -> [Change] {
+        guard let type = kind.markup else { return [] }
+        return selection.indices.compactMap { index in
+            let rects = selection.lineRects(at: index).filter { !$0.isEmpty }
+            guard !rects.isEmpty, let page = editor.doc.page(at: index) else { return nil }
+            let old = page.annots.filter {
+                let quads = $0.quads.map(\.bounds)
+                return $0.subtype == type && Geometry.overlaps(quads, rects)
+                    && ($0.stroke?.near(color) == true || Geometry.contained(quads, in: rects))
             }
-            let annotation = StyledAnnotation(subtype, bounds: .zero, author: author)
-            annotation.stroke = color
-            annotation.setQuadRects(Geometry.merge(old.flatMap(\.quadRects) + rects))
-            return Change(page: page, old: old, new: annotation)
+            let merged = Geometry.merge(old.flatMap { $0.quads.map(\.bounds) } + rects)
+            let annot = Annot.make(type, rect: merged.reduce(CGRect.null) { $0.union($1) }, in: editor.doc, author: author)
+            annot.stroke = color
+            annot.quads = merged.map(Quad.init)
+            return Change(page: page, old: old, new: annot)
         }
     }
 
     static func commit(_ changes: [Change], _ kind: ToolKind, editor: DocumentEditor) {
         guard !changes.isEmpty else { return }
-        editor.group(kind.name) {
+        editor.perform(kind.name) {
             for change in changes {
+                AnnotationArt.refresh(change.new)
                 editor.replace(change.old, with: [change.new], on: change.page, name: kind.name)
             }
         }

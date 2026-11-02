@@ -100,12 +100,13 @@ struct PDFLexer {
         switch token {
         case let .number(number, isInt):
             guard isInt else { return .real(number) }
+            guard let int = Int(exactly: number) else { return .real(number) }
             let saved = pos
-            if case let (.number(gen, true), _)? = try? next(), case (.keyword("R"), _)? = try? next() {
-                return .ref(Int(number), Int(gen))
+            if case let (.number(gen, true), _)? = try? next(), case (.keyword("R"), _)? = try? next(), let gen = Int(exactly: gen) {
+                return .ref(int, gen)
             }
             pos = saved
-            return .int(Int(number))
+            return .int(int)
         case let .string(data): return .string(data)
         case let .name(name): return .name(name)
         case .arrayOpen:
@@ -143,13 +144,10 @@ struct PDFLexer {
               first == UInt8(ascii: "+") || first == UInt8(ascii: "-") || first == UInt8(ascii: ".") || (0x30 ... 0x39).contains(first)
         else { return nil }
         let text = String(decoding: word, as: UTF8.self)
-        if let int = Int(text) { return .number(Double(int), isInt: true) }
-        if let real = Double(text) { return .number(real, isInt: false) }
-        if text.allSatisfy({ "+-.0123456789".contains($0) }) {
-            let cleaned = text.replacingOccurrences(of: "--", with: "-")
-            return .number(Double(cleaned) ?? 0, isInt: false)
-        }
-        return nil
+        guard text.allSatisfy({ "+-.0123456789".contains($0) }) else { return nil }
+        if let int = Int(text), abs(int) < 1 << 52 { return .number(Double(int), isInt: true) }
+        let real = Double(text) ?? Double(text.replacingOccurrences(of: "--", with: "-")) ?? 0
+        return .number(real.isFinite ? real : 0, isInt: false)
     }
 
     private mutating func _name() -> String {
@@ -237,6 +235,9 @@ struct PDFLexer {
                 default:
                     out.append(escaped)
                 }
+            case 0x0D:
+                if pos < bytes.count, bytes[pos] == 0x0A { pos += 1 }
+                out.append(0x0A)
             default:
                 out.append(byte)
             }

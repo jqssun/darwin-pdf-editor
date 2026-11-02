@@ -76,6 +76,10 @@ enum EditFixture {
         PDFDocument(data: data)?.page(at: 0)?.string ?? ""
     }
 
+    static func saved(_ content: PageContent) throws -> Data {
+        try XCTUnwrap(content.store as? PDFStore).rewritten(.none)
+    }
+
     static func contents(_ data: Data) throws -> String {
         let content = try PageContent(data: data)
         return try String(decoding: XCTUnwrap(content.streams[[]]).data, as: UTF8.self)
@@ -98,7 +102,7 @@ final class EditEngineTests: XCTestCase {
 
     func testFlateRoundTripReadsQuartzStreams() throws {
         let text = Data(String(repeating: "BT (hello) Tj ET\n", count: 50).utf8)
-        XCTAssertEqual(try PDFFileReader.inflate(PDFFileReader.deflate(text)), text)
+        XCTAssertEqual(try PDFFilter.inflate(PDFFilter.deflate(text)), text)
 
         let content = try PageContent(data: EditFixture.quartz { $0.fill(CGRect(x: 10, y: 20, width: 30, height: 40)) })
         XCTAssertEqual(content.paints.map(\.bounds), [CGRect(x: 10, y: 20, width: 30, height: 40)])
@@ -121,7 +125,8 @@ final class EditEngineTests: XCTestCase {
         var builder = PageBuilder(content)
         builder.remove(Array(content.glyphs[2 ..< 4]))
 
-        let output = try builder.build()
+        try builder.build()
+        let output = try EditFixture.saved(content)
         let after = try PageContent(data: output)
 
         XCTAssertEqual(after.glyphs.map(\.text).joined(), "seet word")

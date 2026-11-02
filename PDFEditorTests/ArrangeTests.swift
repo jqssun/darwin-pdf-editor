@@ -1,6 +1,5 @@
 import AppKit
 @testable import PDFEditor
-import PDFKit
 import XCTest
 
 @MainActor
@@ -20,46 +19,14 @@ enum ObjectsFixture {
         return (pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3])
     }
 
-    static func render(_ annotation: PDFAnnotation, size: Int = 300) -> CGContext {
-        let context = ImageCodec.canvas(width: size, height: size)!
-        annotation.draw(with: .cropBox, in: context)
-        return context
-    }
-
-    static func render(_ page: PDFPage, size: Int = 300) -> CGContext {
-        let context = ImageCodec.canvas(width: size, height: size)!
-        page.draw(with: .cropBox, to: context)
-        return context
-    }
-
-    static func hit(_ page: PDFPage, _ point: CGPoint, flags: NSEvent.ModifierFlags = []) -> PageHit {
-        let event = NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: .zero,
-            modifierFlags: flags,
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        )!
-        return PageHit(page: page, index: 0, point: point, zoom: 1, event: event)
-    }
-
-    static func click(_ editor: DocumentEditor, _ page: PDFPage, _ point: CGPoint, flags: NSEvent.ModifierFlags = []) {
-        editor.tool.begin(hit(page, point, flags: flags), editor: editor)
-        editor.tool.end(hit(page, point, flags: flags), editor: editor)
-    }
-
-    static func drag(_ editor: DocumentEditor, _ page: PDFPage, from: CGPoint, to: CGPoint) {
-        editor.tool.begin(hit(page, from), editor: editor)
-        editor.tool.drag(hit(page, to), editor: editor)
-        editor.tool.end(hit(page, to), editor: editor)
-    }
-
     static func reopen(_ editor: DocumentEditor) throws -> DocumentEditor {
-        try FormsFixture.editor(XCTUnwrap(editor.document.dataRepresentation()))
+        try FormsFixture.editor(editor.doc.saved())
+    }
+
+    static func render(_ annot: Annot, size: Int = 300) -> CGContext {
+        let context = ImageCodec.canvas(width: size, height: size)!
+        AppearanceRenderer().draw(annot, in: context)
+        return context
     }
 }
 
@@ -67,50 +34,50 @@ enum ObjectsFixture {
 final class ArrangeTests: XCTestCase {
     func testRotateLeftWritesRotateKeySwapsBoxAndUndoes() throws {
         let editor = try FormsFixture.editor(FormsFixture.blank())
-        let page = try XCTUnwrap(editor.document.page(at: 0))
-        let stamp = ImageStamp.annotation(ObjectsFixture.halves(), author: "Tester")
-        stamp.bounds = CGRect(x: 100, y: 100, width: 80, height: 40)
-        page.addAnnotation(stamp)
+        let page = try XCTUnwrap(editor.doc.page(at: 0))
+        let stamp = try XCTUnwrap(ImageStamp.annotation(ObjectsFixture.halves(), in: editor.doc, author: "Tester"))
+        stamp.rect = CGRect(x: 100, y: 100, width: 80, height: 40)
+        page.insert(stamp)
 
         Arrange.rotate([stamp], .left, editor: editor)
 
         XCTAssertEqual(stamp.rotation, 90)
-        XCTAssertEqual(stamp.bounds, CGRect(x: 120, y: 80, width: 40, height: 80))
+        XCTAssertEqual(stamp.rect, CGRect(x: 120, y: 80, width: 40, height: 80))
         let drawn = ObjectsFixture.render(stamp)
         XCTAssertGreaterThan(ObjectsFixture.color(drawn, at: CGPoint(x: 140, y: 90)).r, 200)
         XCTAssertGreaterThan(ObjectsFixture.color(drawn, at: CGPoint(x: 140, y: 150)).b, 200)
-        let raw = try XCTUnwrap(FormsFixture.object(in: XCTUnwrap(editor.document.dataRepresentation()), containing: "/Subtype /Stamp"))
-        XCTAssertTrue(raw.contains("/Rotate 90"), raw)
+        let doc = try Doc(data: editor.doc.saved())
+        XCTAssertEqual(doc.page(at: 0)?.annots.first?.rotation, 90)
 
         editor.undoManager.undo()
         XCTAssertEqual(stamp.rotation, 0)
-        XCTAssertEqual(stamp.bounds, CGRect(x: 100, y: 100, width: 80, height: 40))
+        XCTAssertEqual(stamp.rect, CGRect(x: 100, y: 100, width: 80, height: 40))
         XCTAssertEqual(editor.undoManager.redoActionName, String(localized: "Rotate"))
     }
 
     func testBringToFrontAndSendToBackReorderSavedAnnotsWithUndo() throws {
         let editor = try FormsFixture.editor(FormsFixture.blank())
-        let page = try XCTUnwrap(editor.document.page(at: 0))
+        let page = try XCTUnwrap(editor.doc.page(at: 0))
         let shapes = ["A", "B", "C"].map { name in
-            let shape = StyledAnnotation(.square, bounds: CGRect(x: 10, y: 10, width: 50, height: 50), author: "")
+            let shape = Annot.make("Square", rect: CGRect(x: 10, y: 10, width: 50, height: 50), in: editor.doc)
             shape.contents = name
+            page.insert(shape)
             return shape
         }
-        shapes.forEach(page.addAnnotation)
 
         Arrange.order(shapes[2], front: false, editor: editor)
-        XCTAssertEqual(page.annotations.map(\.contents), ["C", "A", "B"])
+        XCTAssertEqual(page.annots.map(\.contents), ["C", "A", "B"])
         XCTAssertFalse(Arrange.canSendToBack(shapes[2]))
         Arrange.order(shapes[0], front: true, editor: editor)
-        XCTAssertEqual(page.annotations.map(\.contents), ["C", "B", "A"])
+        XCTAssertEqual(page.annots.map(\.contents), ["C", "B", "A"])
         XCTAssertFalse(Arrange.canBringToFront(shapes[0]))
         let again = try ObjectsFixture.reopen(editor)
-        XCTAssertEqual(again.document.page(at: 0)?.annotations.map(\.contents), ["C", "B", "A"])
+        XCTAssertEqual(again.doc.page(at: 0)?.annots.map(\.contents), ["C", "B", "A"])
 
         editor.undoManager.undo()
-        XCTAssertEqual(page.annotations.map(\.contents), ["C", "A", "B"])
+        XCTAssertEqual(page.annots.map(\.contents), ["C", "A", "B"])
         editor.undoManager.undo()
-        XCTAssertEqual(page.annotations.map(\.contents), ["A", "B", "C"])
+        XCTAssertEqual(page.annots.map(\.contents), ["A", "B", "C"])
     }
 
     func testAlignedRectsMatchEachEdge() {

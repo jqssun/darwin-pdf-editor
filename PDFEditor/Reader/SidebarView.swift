@@ -1,4 +1,3 @@
-import PDFKit
 import SwiftUI
 
 enum SidebarTab: CaseIterable, Identifiable {
@@ -49,13 +48,16 @@ struct SidebarView: View {
 private struct ThumbnailList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
+    @Environment(\.displayScale) private var scale
+    @State private var cache = DrawingCache()
 
     var body: some View {
+        let drawing = cache.drawing(for: editor, generation: model.documentGeneration)
         ScrollViewReader { proxy in
-            List(0 ..< editor.document.pageCount, id: \.self, selection: _selection) { index in
+            List(0 ..< editor.doc.pageCount, id: \.self, selection: _selection) { index in
                 VStack(spacing: 4) {
-                    if let page = editor.document.page(at: index) {
-                        Image(nsImage: page.thumbnail(of: CGSize(width: 160, height: 200), for: .cropBox))
+                    if let page = editor.doc.page(at: index), let image = _thumbnail(page, drawing) {
+                        Image(decorative: image, scale: scale)
                             .resizable()
                             .scaledToFit()
                             .frame(maxHeight: 200)
@@ -69,32 +71,50 @@ private struct ThumbnailList: View {
                 .padding(4)
             }
             .listStyle(.sidebar)
-            // list loses selection on rows it hasn't loaded so keep current page in view
             .onChange(of: model.currentPage, initial: true) { proxy.scrollTo($1) }
         }
     }
 
-    /// getter tracks scrolling and setter only runs on user picks
     private var _selection: Binding<Int?> {
         Binding { model.currentPage } set: { if let page = $0 { model.reveal(page: page) } }
+    }
+
+    private func _thumbnail(_ page: Page, _ drawing: PageDrawing) -> CGImage? {
+        let size = page.displaySize
+        return drawing.image(page, scale: min(160 / max(size.width, 1), 200 / max(size.height, 1)) * scale)
+    }
+}
+
+@MainActor
+private final class DrawingCache {
+    private var held: (generation: Int, drawing: PageDrawing)?
+
+    func drawing(for editor: DocumentEditor, generation: Int) -> PageDrawing {
+        if let held, held.generation == generation, held.drawing.doc === editor.doc { return held.drawing }
+        let drawing = PageDrawing(editor: editor)
+        held = (generation, drawing)
+        return drawing
     }
 }
 
 private struct OutlineList: View {
     @ObservedObject var model: ReaderModel
     let editor: DocumentEditor
-    @State private var selection: PDFOutline?
+    @State private var selection: Outline.ID?
 
     var body: some View {
-        let roots = editor.document.outlineRoot?.children ?? []
+        let roots = Outline.items(in: editor.doc)
         if roots.isEmpty {
             Text("No Outline")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(roots, id: \.self, children: \.branches, selection: $selection) { Text($0.label ?? "") }
+            List(roots, children: \.branches, selection: $selection) { Text($0.title) }
                 .listStyle(.sidebar)
-                .onChange(of: selection) { model.reveal($1?.target) }
+                .onChange(of: selection) { _, id in
+                    let item = roots.flatMap(\.flattened).first { $0.id == id }
+                    if let page = item?.page(in: editor.doc) { model.reveal(page: page) }
+                }
         }
     }
 }
@@ -102,12 +122,12 @@ private struct OutlineList: View {
 private struct AnnotationList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
-    @State private var selection: PDFAnnotation?
+    @State private var selection: Annot?
 
     var body: some View {
-        let groups = (0 ..< editor.document.pageCount).compactMap { index -> (Int, [PDFAnnotation])? in
-            let annotations = editor.document.page(at: index)?.annotations.filter(\.isEditable) ?? []
-            return annotations.isEmpty ? nil : (index, annotations)
+        let groups = editor.doc.pages.enumerated().compactMap { index, page -> (Int, [Annot])? in
+            let annots = page.annots.filter(\.isEditable)
+            return annots.isEmpty ? nil : (index, annots)
         }
         if groups.isEmpty {
             Text("No Annotations")
@@ -115,12 +135,12 @@ private struct AnnotationList: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List(selection: $selection) {
-                ForEach(groups, id: \.0) { index, annotations in
+                ForEach(groups, id: \.0) { index, annots in
                     Section("Page \(index + 1)") {
-                        ForEach(annotations, id: \.self) { annotation in
+                        ForEach(annots, id: \.self) { annot in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(ToolKind(annotation)?.name ?? annotation.type ?? "")
-                                if let contents = annotation.contents, !contents.isEmpty {
+                                Text(ToolKind(annot)?.name ?? annot.subtype)
+                                if let contents = annot.contents, !contents.isEmpty {
                                     Text(contents)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -132,20 +152,13 @@ private struct AnnotationList: View {
                 }
             }
             .listStyle(.sidebar)
-            .onChange(of: selection) { model.reveal($1?.page) }
+            .onChange(of: selection) { if let page = $1?.page?.index { model.reveal(page: page) } }
         }
     }
 }
 
-private extension ReaderModel {
-    func reveal(_ page: PDFPage?) {
-        if let page, let editor { reveal(page: editor.document.index(for: page)) }
-    }
-}
-
-private extension PDFOutline {
-    /// nil on leaves so list shows no disclosure
-    var branches: [PDFOutline]? {
-        numberOfChildren == 0 ? nil : children
+private extension Outline {
+    var branches: [Outline]? {
+        children.isEmpty ? nil : children
     }
 }

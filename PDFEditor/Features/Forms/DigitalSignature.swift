@@ -1,20 +1,6 @@
 import Foundation
 import Security
 
-struct SignatureField {
-    let name: String
-    let ref: Int
-    let widgets: [Int]
-    let value: Int?
-    let lock: [String: PDFValue]?
-}
-
-struct TaggedAnnotation {
-    let page: Int
-    let annot: Int
-    let value: String
-}
-
 struct SignatureCheck: Equatable {
     let field: String
     let signer: String?
@@ -24,176 +10,79 @@ struct SignatureCheck: Equatable {
     let complete: Bool
 }
 
-extension PDFFileReader {
-    var signatureFields: [SignatureField] {
-        var out: [SignatureField] = []
-        _collectFields(resolve(acroForm["Fields"]).array ?? [], prefix: "", type: nil, into: &out, depth: 0)
-        return out
-    }
-
-    func annotations(tagged key: String) -> [TaggedAnnotation] {
-        annotationRefs.compactMap { page, num in
-            resolve(dict(.ref(num, 0))[key]).text.map { TaggedAnnotation(page: page, annot: num, value: $0) }
-        }
-    }
-
-    private func _collectFields(_ kids: [PDFValue], prefix: String, type: String?, into out: inout [SignatureField], depth: Int) {
-        guard depth < 32 else { return }
-        for kid in kids {
-            guard let num = kid.ref else { continue }
-            let field = dict(kid)
-            let name = resolve(field["T"]).text.map { prefix.isEmpty ? $0 : prefix + "." + $0 } ?? prefix
-            let kind = resolve(field["FT"]).name ?? type
-            let children = resolve(field["Kids"]).array ?? []
-            if children.contains(where: { dict($0)["T"] != nil }) {
-                _collectFields(children, prefix: name, type: kind, into: &out, depth: depth + 1)
-                continue
-            }
-            guard kind == "Sig" else { continue }
-            let widgets = children.isEmpty ? [num] : children.compactMap(\.ref)
-            let value = field["V"]?.ref
-            out.append(SignatureField(name: name, ref: num, widgets: widgets, value: value, lock: resolve(field["Lock"]).dict))
-        }
-    }
-}
-
 enum DigitalSignature {
     struct Failure: LocalizedError {
         let errorDescription: String?
     }
 
-    static let tag = "PDFEditorDigital"
-    private static let placeholder = "[0 9999999999 9999999999 9999999999]"
-
-    static func checks(in data: Data) -> [SignatureCheck] {
-        guard data.range(of: Data("ByteRange".utf8)) != nil, let reader = try? PDFFileReader(data: data) else { return [] }
-        return reader.signatureFields.compactMap { field in
-            guard let sig = field.value.map({ reader.dict(.ref($0, 0)) }),
-                  let range = sig["ByteRange"]?.array?.compactMap(\.int), range.count == 4,
-                  let contents = sig["Contents"]?.data else { return nil }
-            return _check(field.name, contents: contents, range: range, in: data)
-        }
+    struct Pending {
+        let field: Int
+        let sig: Int
+        let marker: Data
+        let identity: SecIdentity
     }
 
-    static func sign(_ data: Data, field name: String, identity: SecIdentity, date: Date) throws -> Data {
-        let reader = try PDFFileReader(data: data)
-        guard let field = reader.signatureFields.first(where: { $0.name == name && $0.value == nil }),
-              case let .ref(root, _)? = reader.trailer["Root"]
-        else { throw Failure(errorDescription: String(localized: "Signature field not found.")) }
+    private static let placeholder = "[0 9999999999 9999999999 9999999999]"
+
+    static func dictionary(for field: Field, identity: SecIdentity, date: Date, marker: Data) -> [String: PDFValue] {
         var cert: SecCertificate?
         SecIdentityCopyCertificate(identity, &cert)
         let capacity = 8192 + 4 * (cert.map { (SecCertificateCopyData($0) as Data).count } ?? 2048)
-        var next = reader.nextNumber
-        func number() -> Int {
-            next += 1
-            return next - 1
-        }
-        let stamps = reader.annotations(tagged: tag).filter { $0.value == name }
-        var changes = _unstamp(stamps, reader: reader)
-        func edit(_ num: Int, _ change: (inout [String: PDFValue]) -> Void) {
-            var value = changes[num]?.dict ?? reader.dict(.ref(num, 0))
-            change(&value)
-            changes[num] = .dict(value)
-        }
-
-        let sig = number()
         var info: [String: PDFValue] = [
             "Type": .name("Sig"),
             "Filter": .name("Adobe.PPKLite"),
             "SubFilter": .name("adbe.pkcs7.detached"),
             "ByteRange": .array([.int(0), .int(9_999_999_999), .int(9_999_999_999), .int(9_999_999_999)]),
-            "Contents": .string(Data(count: capacity)),
-            "M": .string(Data(PDFDate.string(from: date).utf8))
+            "Contents": .string(marker + Data(count: capacity - marker.count)),
+            "M": PDFDate.value(date)
         ]
-        if let lock = field.lock {
-            var params: [String: PDFValue] = ["Type": .name("TransformParams"), "Action": lock["Action"] ?? .name("All"), "V": .name("1.2")]
-            params["Fields"] = lock["Fields"].map { reader.resolve($0) }
+        let store = field.store
+        let lock = field.lock
+        if !lock.isEmpty, let root = store.root {
+            var params: [String: PDFValue] = [
+                "Type": .name("TransformParams"),
+                "Action": store.resolve(lock["Action"] ?? .name("All")),
+                "V": .name("1.2")
+            ]
+            params["Fields"] = lock["Fields"].map { .array(store.array($0).map { store.resolve($0) }) }
             info["Reference"] = .array([.dict([
-                "Type": .name("SigRef"),
-                "TransformMethod": .name("FieldMDP"),
-                "TransformParams": .dict(params),
-                "Data": .ref(root, 0)
+                "Type": .name("SigRef"), "TransformMethod": .name("FieldMDP"), "TransformParams": .dict(params), "Data": root,
+                "DigestMethod": .name("SHA256")
             ])])
         }
-        changes[sig] = .dict(info)
-        edit(field.ref) { $0["V"] = .ref(sig, 0) }
+        return info
+    }
 
-        let widget = field.widgets[0]
-        if let stamp = stamps.first, let look = _appearance(
-            reader.dict(.ref(stamp.annot, 0)),
-            widget: reader.dict(.ref(widget, 0)),
-            reader: reader
-        ) {
-            let ap = number()
-            changes[ap] = look
-            edit(widget) { $0["AP"] = .dict(["N": .ref(ap, 0)]) }
-        }
-        if let form = reader.dict(.ref(root, 0))["AcroForm"]?.ref {
-            edit(form) { $0["SigFlags"] = .int(3) }
-        } else {
-            edit(root) { catalog in
-                var form = reader.dict(catalog["AcroForm"])
-                form["SigFlags"] = .int(3)
-                catalog["AcroForm"] = .dict(form)
-            }
-        }
-
-        var out = reader.appending(changes.sorted { $0.key < $1.key }, to: data)
-        guard let header = out.range(of: Data("\n\(sig) 0 obj\n".utf8), in: data.count ..< out.count),
-              let slot = out.range(of: Data(placeholder.utf8), in: header.upperBound ..< out.count),
-              let open = out.range(of: Data("/Contents <".utf8), in: header.upperBound ..< out.count)
-        else { throw Failure(errorDescription: nil) }
-        let start = open.upperBound - 1, end = start + capacity * 2 + 2
+    static func sign(_ data: Data, _ pending: Pending) throws -> Data {
+        var out = data
+        let tag = Data(("<" + pending.marker.map { String(format: "%02X", $0) }.joined()).utf8)
+        guard let open = out.range(of: tag, options: .backwards),
+              let slot = out.range(of: Data(placeholder.utf8), options: .backwards, in: max(0, open.lowerBound - 4096) ..< open.lowerBound),
+              let close = out[open.upperBound...].firstIndex(of: UInt8(ascii: ">"))
+        else { throw Failure(errorDescription: String(localized: "Signature placeholder not found.")) }
+        let start = open.lowerBound, end = close + 1
         var range = "[0 \(start) \(end) \(out.count - end)"
         range += String(repeating: " ", count: placeholder.count - range.count - 1) + "]"
         out.replaceSubrange(slot, with: Data(range.utf8))
         var pos = 0
-        let der = try _element([UInt8](_cms(out[..<start] + out[end...], identity: identity)), at: &pos)
-        guard der.count <= capacity else { throw Failure(errorDescription: nil) }
+        let der = try _element([UInt8](_cms(out[..<start] + out[end...], identity: pending.identity)), at: &pos)
+        guard der.count * 2 <= end - start - 2
+        else { throw Failure(errorDescription: String(localized: "Signature is too large for its reserved space.")) }
         let hex = der.map { String(format: "%02X", $0) }.joined()
         out.replaceSubrange(start + 1 ..< start + 1 + hex.utf8.count, with: Data(hex.utf8))
         return out
     }
 
-    static func unstamped(_ data: Data, fields: Set<String>) -> Data {
-        guard !fields.isEmpty, let reader = try? PDFFileReader(data: data) else { return data }
-        let stamps = reader.annotations(tagged: tag).filter { fields.contains($0.value) }
-        return reader.appending(_unstamp(stamps, reader: reader).sorted { $0.key < $1.key }, to: data)
-    }
-
-    private static func _unstamp(_ stamps: [TaggedAnnotation], reader: PDFFileReader) -> [Int: PDFValue] {
-        var changes: [Int: PDFValue] = [:]
-        for page in Set(stamps.map(\.page)) {
-            let removed = Set(stamps.filter { $0.page == page }.map(\.annot))
-            let info = reader.dict(.ref(page, 0))
-            let kept = (reader.resolve(info["Annots"]).array ?? []).filter { item in
-                item.ref.map { !removed.contains($0) } ?? true
-            }
-            if let list = info["Annots"]?.ref {
-                changes[list] = .array(kept)
-            } else {
-                changes[page] = .dict(info.merging(["Annots": .array(kept)]) { _, new in new })
-            }
+    static func checks(in doc: Doc) -> [SignatureCheck] {
+        guard let bytes = doc.store.reader?.bytes else { return [] }
+        let data = Data(bytes)
+        let store = doc.store
+        return doc.fields.filter { $0.type == "Sig" }.compactMap { field in
+            guard let sig = field.value?.dict,
+                  let range = store.resolve(sig["ByteRange"]).array?.compactMap({ store.resolve($0).int }), range.count == 4,
+                  let contents = store.resolve(sig["Contents"]).data else { return nil }
+            return _check(field.name, contents: contents, range: range, in: data)
         }
-        return changes
-    }
-
-    private static func _appearance(_ stamp: [String: PDFValue], widget: [String: PDFValue], reader: PDFFileReader) -> PDFValue? {
-        guard case let .ref(form, _)? = reader.dict(stamp["AP"])["N"],
-              let bbox = reader.resolve(reader.dict(.ref(form, 0))["BBox"]).rect,
-              let rect = reader.resolve(stamp["Rect"]).rect,
-              let target = reader.resolve(widget["Rect"]).rect,
-              bbox.width > 0, bbox.height > 0 else { return nil }
-        let box = bbox.applying(reader.resolve(reader.dict(.ref(form, 0))["Matrix"]).matrix ?? .identity)
-        let sx = rect.width / box.width, sy = rect.height / box.height
-        let place = [sx, 0, 0, sy, rect.minX - box.minX * sx - target.minX, rect.minY - box.minY * sy - target.minY]
-        let content = "q " + place.map { PDFValue.format($0) }.joined(separator: " ") + " cm /S Do Q"
-        return .stream([
-            "Type": .name("XObject"),
-            "Subtype": .name("Form"),
-            "BBox": .array([.int(0), .int(0), .real(target.width), .real(target.height)]),
-            "Resources": .dict(["XObject": .dict(["S": .ref(form, 0)])])
-        ], Data(content.utf8))
     }
 
     private static func _cms(_ content: Data, identity: SecIdentity) throws -> Data {
@@ -219,7 +108,6 @@ enum DigitalSignature {
         return out as Data
     }
 
-    /// cms encoder writes ber indefinite lengths
     private static func _element(_ bytes: [UInt8], at pos: inout Int) -> [UInt8] {
         let start = pos
         pos += 1

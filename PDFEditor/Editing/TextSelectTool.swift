@@ -12,29 +12,31 @@ final class TextSelectTool: PageTool {
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         anchor = hit
+        let page = editor.textPage(at: hit.index)
         switch hit.event.clickCount {
         case 2:
-            _select(hit.page.selectionForWord(at: hit.point), editor: editor)
+            _select(page?.selectionForWord(at: hit.point), editor: editor)
         case 3:
-            _select(hit.page.selectionForLine(at: hit.point), editor: editor)
+            _select(page?.selectionForLine(at: hit.point), editor: editor)
         default:
             _select(nil, editor: editor)
         }
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard let anchor, anchor.event.clickCount < 2 else { return }
-        _select(editor.document.selection(from: anchor.page, at: anchor.point, to: hit.page, at: hit.point), editor: editor)
+        guard let anchor, anchor.event.clickCount < 2, let from = editor.textPage(at: anchor.index),
+              let to = editor.textPage(at: hit.index) else { return }
+        _select(editor.text.selection(from: from, at: anchor.point, to: to, at: hit.point), editor: editor)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         anchor = nil
     }
 
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        guard let selection, selection.pages.contains(page) else { return }
+    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
+        guard let selection, let index = page.index else { return }
         context.setFillColor(NSColor.selectedTextBackgroundColor.withAlphaComponent(0.5).cgColor)
-        context.fill(selection.lineRects(on: page))
+        context.fill(selection.lineRects(at: index))
     }
 
     func deactivate(editor: DocumentEditor) {
@@ -42,20 +44,24 @@ final class TextSelectTool: PageTool {
     }
 
     private func _select(_ next: PDFSelection?, editor: DocumentEditor) {
-        let touched = (selection?.pages ?? []) + (next?.pages ?? [])
+        let touched = Set((selection?.indices ?? []) + (next?.indices ?? []))
         selection = next.flatMap { $0.string?.isEmpty == false ? $0 : nil }
-        for page in touched {
-            editor.redraw(page: editor.document.index(for: page))
-        }
+        touched.forEach(editor.redraw(page:))
     }
 }
 
 extension PDFSelection {
-    func lineRects(on page: PDFPage) -> [CGRect] {
-        selectionsByLine().filter { $0.pages.contains(page) }.map { $0.bounds(for: page) }
+    var indices: [Int] {
+        pages.compactMap { page in page.document?.index(for: page) }
     }
 
-    func lineRects(in document: PDFDocument) -> [Int: [CGRect]] {
-        pages.reduce(into: [:]) { out, page in out[document.index(for: page), default: []] += lineRects(on: page) }
+    func lineRects(at index: Int) -> [CGRect] {
+        selectionsByLine().flatMap { line in
+            line.pages.filter { $0.document?.index(for: $0) == index }.map { line.bounds(for: $0) }
+        }
+    }
+
+    var lineRects: [Int: [CGRect]] {
+        Dictionary(indices.map { ($0, lineRects(at: $0)) }) { first, _ in first }
     }
 }

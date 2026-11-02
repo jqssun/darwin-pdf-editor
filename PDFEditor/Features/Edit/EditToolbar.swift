@@ -1,4 +1,3 @@
-import PDFKit
 import SwiftUI
 
 struct EditToolbar: View {
@@ -22,7 +21,7 @@ struct EditOptions: View {
             switch tool {
             case .text: TextControls(session: session)
             case .image: ImageControls(session: session, tool: session.image)
-            case .link: LinkControls(session: session, tool: session.link).id(session.link.selected.map(ObjectIdentifier.init))
+            case .link: LinkControls(session: session, tool: session.link).id(session.link.selected)
             case .redact: RedactControls(session: session)
             }
         }

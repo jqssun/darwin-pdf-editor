@@ -29,7 +29,7 @@ struct ExportCommands: Commands {
         CommandGroup(replacing: .printItem) {
             Button("Print…") { actions.print() }
                 .keyboardShortcut("p")
-                .disabled(model?.editor?.document.allowsPrinting != true)
+                .disabled(model?.editor == nil)
         }
     }
 

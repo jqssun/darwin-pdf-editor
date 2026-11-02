@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import PDFKit
 
-/// per mode state owned by editor
 @MainActor
 protocol EditorSession: AnyObject {
     associatedtype Tool: CaseIterable & Equatable
@@ -23,7 +22,6 @@ extension EditorSession {
         if let page = page(tool) { editor.use(page, in: Self.mode) }
     }
 
-    /// clicking selected tool goes back to pointer
     func toggle(_ tool: Tool) {
         if self.tool == tool {
             editor.use(editor.pointer)
@@ -35,8 +33,9 @@ extension EditorSession {
 
 @MainActor
 final class DocumentEditor: ObservableObject {
-    let document: PDFDocument
+    let doc: Doc
     let undoManager: UndoManager
+    let renderer = AppearanceRenderer()
     let pageChanged = PassthroughSubject<Int, Never>()
     let contentChanged = PassthroughSubject<Void, Never>()
     let navigation = PassthroughSubject<Int, Never>()
@@ -46,16 +45,21 @@ final class DocumentEditor: ObservableObject {
     weak var host: PageHosting?
     @Published private(set) var tool: PageTool
     @Published private(set) var mode: EditorMode?
+    private(set) var text: PDFDocument
     private var sessions: [ObjectIdentifier: any EditorSession] = [:]
+    private var live = false
 
-    init(document: PDFDocument, undoManager: UndoManager) {
-        self.document = document
+    init(doc: Doc, undoManager: UndoManager) {
+        self.doc = doc
         self.undoManager = undoManager
-        document.delegate = AnnotationClasses.shared
-        document.loadRichText()
+        text = Self._text(doc)
         pointer = PointerTool(text: selectTool)
         tool = pointer
-        formFiller = FormFiller(document: document)
+        formFiller = FormFiller(doc: doc)
+    }
+
+    var store: PDFStore {
+        doc.store
     }
 
     func session<S: EditorSession>(_ type: S.Type) -> S {
@@ -70,7 +74,6 @@ final class DocumentEditor: ObservableObject {
         use(pointer)
     }
 
-    /// enters mode first
     func use(_ next: PageTool, in mode: EditorMode) {
         if self.mode != mode { choose(mode) }
         use(next)
@@ -82,118 +85,80 @@ final class DocumentEditor: ObservableObject {
         tool = next
     }
 
-    func follow(_ link: PDFAnnotation) {
-        switch link.action {
-        case let action as PDFActionGoTo:
-            if let page = action.destination.page {
-                navigation.send(document.index(for: page))
-            }
-        case let action as PDFActionURL:
-            if let url = action.url {
+    func textPage(at index: Int) -> PDFPage? {
+        text.page(at: index)
+    }
+
+    func follow(_ link: Annot) {
+        if let action = link.dict["A"] {
+            run(action)
+        } else if let target = doc.destination(link.dict["Dest"]) {
+            navigation.send(target.page)
+        }
+    }
+
+    func run(_ action: PDFValue) {
+        let info = store.dict(action)
+        switch store.resolve(info["S"]).name {
+        case "URI":
+            if let raw = store.resolve(info["URI"]).data, let url = URL(string: String(decoding: raw, as: UTF8.self)) {
                 NSWorkspace.shared.open(url)
             }
+        case "GoTo":
+            if let target = doc.destination(info["D"]) { navigation.send(target.page) }
+        case "Named":
+            let current = host?.visibleCenter?.index ?? 0
+            let next: Int? = switch store.resolve(info["N"]).name {
+            case "NextPage": current + 1
+            case "PrevPage": current - 1
+            case "FirstPage": 0
+            case "LastPage": doc.pageCount - 1
+            default: nil
+            }
+            if let next, doc.pages.indices.contains(next) { navigation.send(next) }
         default:
-            if let page = link.destination?.page {
-                navigation.send(document.index(for: page))
-            }
+            break
         }
     }
 
-    @discardableResult
-    func replacePages(_ swaps: [(old: PDFPage, data: [Data])], name: String, then: ([[PDFPage]]) -> Void = { _ in }) -> [[PDFPage]]? {
-        let sources = swaps.map { $0.data.compactMap(PDFDocument.init(data:)) }
-        let pages = sources.map { $0.compactMap { $0.page(at: 0) } }
-        guard document.allowsDocumentAssembly, zip(swaps, pages).allSatisfy({ $0.data.count == $1.count }) else {
-            NSSound.beep()
-            return nil
+    func perform(_ name: String, _ body: () throws -> Void) rethrows {
+        guard !store.isRecording else {
+            try body()
+            return
         }
-        let changes = zip(swaps, pages).filter { !$1.isEmpty && $0.old.document === document }.map { (old: $0.old, new: $1) }
-        for change in changes {
-            change.new.forEach { $0.rotation = change.old.rotation }
+        store.begin()
+        do {
+            try body()
+        } catch {
+            store.apply(store.end())
+            throw error
         }
-        guard let first = changes.first else { return pages }
-        withExtendedLifetime(sources) {
-            group(name) {
-                perform(name, on: document.index(for: first.old), change: { $0._swap(changes) }, revert: { $0._unswap(changes) })
-                then(pages)
-            }
-        }
-        return pages
+        _finish(name)
     }
 
-    private func _swap(_ swaps: [(old: PDFPage, new: [PDFPage])]) {
-        for (old, new) in swaps {
-            let index = document.index(for: old)
-            for annotation in old.annotations {
-                let center = CGPoint(x: annotation.bounds.midX, y: annotation.bounds.midY)
-                old.removeAnnotation(annotation)
-                (new.first { $0.bounds(for: .cropBox).contains(center) } ?? new[0]).addAnnotation(annotation)
-            }
-            document.removePage(at: index)
-            for (offset, page) in new.enumerated() {
-                document.insert(page, at: index + offset)
-            }
-        }
-        contentChanged.send()
+    func begin() {
+        guard !store.isRecording else { return }
+        store.begin()
+        live = true
     }
 
-    private func _unswap(_ swaps: [(old: PDFPage, new: [PDFPage])]) {
-        for (old, new) in swaps.reversed() {
-            let index = document.index(for: new[0])
-            for page in new {
-                for annotation in page.annotations {
-                    page.removeAnnotation(annotation)
-                    old.addAnnotation(annotation)
-                }
-                document.removePage(at: index)
-            }
-            document.insert(old, at: index)
-        }
-        contentChanged.send()
+    func commit(_ name: String) {
+        guard live else { return }
+        live = false
+        _finish(name)
     }
 
-    /// one undo step swapping annotations on page
-    func replace(_ old: [PDFAnnotation], with new: [PDFAnnotation], on page: PDFPage, name: String) {
-        let detach = { (annotation: PDFAnnotation) in
-            annotation.popup.map(page.removeAnnotation)
-            page.removeAnnotation(annotation)
-        }
-        perform(name, on: document.index(for: page), change: { _ in
-            old.forEach(detach)
-            new.forEach(page.addAnnotation)
-        }, revert: { _ in
-            new.reversed().forEach(detach)
-            old.forEach(page.addAnnotation)
-        })
+    func cancel() {
+        guard live else { return }
+        live = false
+        let diff = store.end()
+        _changed(previous: store.apply(diff))
     }
 
-    func add(_ new: [PDFAnnotation], to page: PDFPage, name: String) {
-        replace([], with: new, on: page, name: name)
+    var dirty: Set<Int> {
+        live ? store.touched : []
     }
 
-    func remove(_ old: [PDFAnnotation], from page: PDFPage, name: String) {
-        replace(old, with: [], on: page, name: name)
-    }
-
-    func reshape(
-        _ annotations: [PDFAnnotation],
-        on index: Int,
-        name: String,
-        from before: [AnnotationShape]? = nil,
-        _ change: () -> Void = {}
-    ) {
-        let before = before ?? annotations.map(AnnotationShape.init)
-        change()
-        let after = annotations.map(AnnotationShape.init)
-        perform(
-            name,
-            on: index,
-            change: { _ in zip(annotations, after).forEach { $1.restore($0) } },
-            revert: { _ in zip(annotations, before).forEach { $1.restore($0) } }
-        )
-    }
-
-    /// several changes as one undo step
     func group(_ name: String, _ body: () -> Void) {
         undoManager.beginUndoGrouping()
         body()
@@ -201,20 +166,100 @@ final class DocumentEditor: ObservableObject {
         undoManager.endUndoGrouping()
     }
 
+    func add(_ annots: [Annot], to page: Page, name: String) {
+        replace([], with: annots, on: page, name: name)
+    }
+
+    func remove(_ annots: [Annot], name: String) {
+        perform(name) {
+            for annot in annots {
+                let page = annot.page
+                annot.popup.map { page?.remove($0) }
+                page?.remove(annot)
+            }
+        }
+    }
+
+    func replace(_ old: [Annot], with new: [Annot], on page: Page, name: String) {
+        perform(name) {
+            for annot in old {
+                annot.popup.map(page.remove)
+                page.remove(annot)
+            }
+            for annot in new {
+                page.insert(annot)
+                if let popup = annot.popup { page.insert(popup) }
+            }
+        }
+    }
+
     func redraw(page: Int) {
         pageChanged.send(page)
     }
 
-    func perform(_ name: String, on page: Int, change: @escaping (DocumentEditor) -> Void, revert: @escaping (DocumentEditor) -> Void) {
-        change(self)
+    private func _finish(_ name: String) {
+        _refresh(store.touched)
+        let diff = store.end()
+        guard !diff.isEmpty else { return }
+        _register(diff, name: name)
+        _changed(previous: diff)
+    }
+
+    private func _register(_ diff: PDFStore.Diff, name: String) {
         let grouped = !undoManager.isUndoing && !undoManager.isRedoing
         if grouped { undoManager.beginUndoGrouping() }
         undoManager.registerUndo(withTarget: self) { editor in
-            editor.perform(name, on: page, change: revert, revert: change)
+            let inverse = editor.store.apply(diff)
+            editor._register(inverse, name: name)
+            editor._changed(previous: inverse)
         }
         undoManager.setActionName(name)
         if grouped { undoManager.endUndoGrouping() }
+    }
+
+    private func _refresh(_ touched: Set<Int>) {
+        let ignored: Set = ["AP", "M", "P", "Popup", "Parent", "NM", "AS"]
+        for num in touched.sorted() {
+            guard let new = store.object(num)?.dict, new["Subtype"] != nil, new["Rect"] != nil,
+                  store.resolve(new["Subtype"]).name != "Widget" else { continue }
+            let old = store.original(num)?.dict ?? [:]
+            guard new["AP"] == nil || new.contains(where: { !ignored.contains($0.key) && old[$0.key] != $0.value })
+                || old.contains(where: { !ignored.contains($0.key) && new[$0.key] == nil }) else { continue }
+            let annot = Annot(num: num, doc: doc)
+            annot.touch()
+            AnnotationArt.refresh(annot)
+        }
+    }
+
+    private func _changed(previous: PDFStore.Diff) {
+        let touched = previous.touched
+        let tree = doc.affectsTree(touched)
+        if tree { doc.reload() }
+        var content = tree
+        var pages: Set<Int> = []
+        let keys = ["Contents", "Resources", "MediaBox", "CropBox", "Rotate", "UserUnit"]
+        for num in touched {
+            let old = previous.previous(num, in: store)?.dict
+            let new = store.object(num)?.dict
+            if let page = doc.page(num: num) {
+                if keys.contains(where: { old?[$0] != new?[$0] }) { content = true }
+                if let index = page.index { pages.insert(index) }
+            } else if let index = doc.owner(of: num)?.index {
+                pages.insert(index)
+            }
+        }
+        if content {
+            renderer.reset()
+            text = Self._text(doc)
+            contentChanged.send()
+        }
+        pages.forEach(pageChanged.send)
         objectWillChange.send()
-        pageChanged.send(page)
+    }
+
+    private static func _text(_ doc: Doc) -> PDFDocument {
+        let text = PDFDocument(data: doc.store.data()) ?? PDFDocument()
+        text.unlock(withPassword: doc.password)
+        return text
     }
 }
