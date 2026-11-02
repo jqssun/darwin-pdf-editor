@@ -10,9 +10,13 @@ extension PDFStore {
     }
 
     func data() -> Data {
-        guard let reader, let start = reader.startxref, !rewrite else { return rewritten() }
+        guard let reader, let start = reader.startxref else { return rewritten() }
         if _changed(since: reader).isEmpty, trailer == reader.trailer { return Data(reader.bytes) }
         return _appended(to: reader, previous: start)
+    }
+
+    func saved() -> Data {
+        rewrite ? rewritten() : data()
     }
 
     func rewritten(_ protection: Protection = .kept) -> Data {

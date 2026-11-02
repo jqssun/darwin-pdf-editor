@@ -19,20 +19,27 @@ struct PDFLexer {
         self.pos = pos
     }
 
+    private static let _kinds: [UInt8] = {
+        var kinds = [UInt8](repeating: 0, count: 256)
+        for byte in [0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20] {
+            kinds[byte] = 1
+        }
+        for byte in "()<>[]{}/%".utf8 {
+            kinds[Int(byte)] = 2
+        }
+        return kinds
+    }()
+
     static func isWhite(_ byte: UInt8) -> Bool {
-        byte == 0x20 || byte == 0x0A || byte == 0x0D || byte == 0x09 || byte == 0x0C || byte == 0x00
+        _kinds[Int(byte)] == 1
     }
 
     static func isDelimiter(_ byte: UInt8) -> Bool {
-        switch byte {
-        case UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: "<"), UInt8(ascii: ">"), UInt8(ascii: "["), UInt8(ascii: "]"),
-             UInt8(ascii: "{"), UInt8(ascii: "}"), UInt8(ascii: "/"), UInt8(ascii: "%"): true
-        default: false
-        }
+        _kinds[Int(byte)] == 2
     }
 
     static func isRegular(_ byte: UInt8) -> Bool {
-        !isWhite(byte) && !isDelimiter(byte)
+        _kinds[Int(byte)] == 0
     }
 
     mutating func skipWhite() {

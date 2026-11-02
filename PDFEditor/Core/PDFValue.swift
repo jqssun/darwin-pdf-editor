@@ -198,10 +198,10 @@ extension PDFValue {
 
     func write(to out: inout Data) {
         switch self {
-        case .null: out.append(contentsOf: Array("null".utf8))
-        case let .bool(value): out.append(contentsOf: Array((value ? "true" : "false").utf8))
-        case let .int(value): out.append(contentsOf: Array(String(value).utf8))
-        case let .real(value): out.append(contentsOf: Array(Self.format(value.isFinite ? value : 0).utf8))
+        case .null: out.append(contentsOf: "null".utf8)
+        case let .bool(value): out.append(contentsOf: (value ? "true" : "false").utf8)
+        case let .int(value): out.append(contentsOf: String(value).utf8)
+        case let .real(value): out.append(contentsOf: Self.format(value.isFinite ? value : 0).utf8)
         case let .string(value): Self._writeString(value, to: &out)
         case let .name(value): Self._writeName(value, to: &out)
         case let .array(items):
@@ -213,14 +213,14 @@ extension PDFValue {
             out.append(UInt8(ascii: "]"))
         case let .dict(entries):
             Self._writeDict(entries, to: &out)
-        case let .ref(num, gen): out.append(contentsOf: Array("\(num) \(gen) R".utf8))
+        case let .ref(num, gen): out.append(contentsOf: "\(num) \(gen) R".utf8)
         case let .stream(entries, data):
             var dict = entries
             dict["Length"] = .int(data.count)
             Self._writeDict(dict, to: &out)
-            out.append(contentsOf: Array("\nstream\n".utf8))
+            out.append(contentsOf: "\nstream\n".utf8)
             out.append(data)
-            out.append(contentsOf: Array("\nendstream".utf8))
+            out.append(contentsOf: "\nendstream".utf8)
         }
     }
 
@@ -236,14 +236,14 @@ extension PDFValue {
     }
 
     private static func _writeDict(_ entries: [String: PDFValue], to out: inout Data) {
-        out.append(contentsOf: Array("<<".utf8))
+        out.append(contentsOf: "<<".utf8)
         for key in entries.keys.sorted() {
             _writeName(key, to: &out)
             out.append(UInt8(ascii: " "))
             entries[key]!.write(to: &out)
             out.append(UInt8(ascii: " "))
         }
-        out.append(contentsOf: Array(">>".utf8))
+        out.append(contentsOf: ">>".utf8)
     }
 
     private static func _writeName(_ name: String, to out: inout Data) {
@@ -258,11 +258,16 @@ extension PDFValue {
         }
     }
 
+    private static let _digits = Array("0123456789ABCDEF".utf8)
+
     private static func _writeString(_ data: Data, to out: inout Data) {
         out.append(UInt8(ascii: "<"))
-        for byte in data {
-            out.append(contentsOf: Array(String(format: "%02X", byte).utf8))
+        var hex = [UInt8](repeating: 0, count: data.count * 2)
+        for (index, byte) in data.enumerated() {
+            hex[index * 2] = _digits[Int(byte >> 4)]
+            hex[index * 2 + 1] = _digits[Int(byte & 0x0F)]
         }
+        out.append(contentsOf: hex)
         out.append(UInt8(ascii: ">"))
     }
 }

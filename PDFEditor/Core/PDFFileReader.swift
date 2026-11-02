@@ -43,6 +43,7 @@ final class PDFFileReader: PDFObjects {
     private(set) var entries: [Int: Entry] = [:]
     private(set) var security: SecurityHandler?
     private(set) var startxref: Int?
+    private(set) var size = 0
     private(set) var usesStreams = false
     private var cache: [Int: PDFValue] = [:]
     private var packs: [Int: _Pack] = [:]
@@ -82,14 +83,11 @@ final class PDFFileReader: PDFObjects {
             trailer["Root"] = .ref(root, generation(root))
         }
         guard !dict(trailer["Root"]).isEmpty else { throw Unsupported() }
+        size = max(trailer["Size"]?.int ?? 0, (entries.keys.max() ?? 0) + 1)
     }
 
     var isRepaired: Bool {
         startxref == nil
-    }
-
-    var size: Int {
-        max(trailer["Size"]?.int ?? 0, (entries.keys.max() ?? 0) + 1)
     }
 
     func generation(_ num: Int) -> Int {

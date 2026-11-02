@@ -26,16 +26,18 @@ struct DigitalStamp: Art {
 
 @MainActor
 final class DigitalSigning {
+    private final class _Queue: @unchecked Sendable {
+        var items: [Int: DigitalSignature.Pending] = [:]
+        weak var undo: UndoManager?
+    }
+
     private unowned let doc: Doc
-    private var pending: [Int: DigitalSignature.Pending] = [:]
+    private let queue = _Queue()
     private var verified: (base: ObjectIdentifier?, checks: [SignatureCheck])?
-    private weak var undo: UndoManager?
 
     init(doc: Doc) {
         self.doc = doc
-        doc.finishers.append { [weak self] _, data in
-            try MainActor.assumeIsolated { try self?._finish(data) } ?? data
-        }
+        doc.finishers.append { [queue] doc, data in try Self._finish(data, doc: doc, queue: queue) }
     }
 
     var checks: [SignatureCheck] {
@@ -84,26 +86,29 @@ final class DigitalSigning {
             doc.updateForm { $0["SigFlags"] = .int(3) }
             field.locked.forEach { $0.flags.insert(.readOnly) }
         }
-        pending[widget.num] = DigitalSignature.Pending(field: field.num, sig: sig, marker: marker, identity: identity)
-        undo = editor.undoManager
+        queue.items[widget.num] = DigitalSignature.Pending(field: field.num, sig: sig, marker: marker, identity: identity)
+        queue.undo = editor.undoManager
     }
 
     private var _live: [DigitalSignature.Pending] {
-        let store = doc.store
-        return pending.values.filter { store.dict(store.ref($0.field))["V"]?.ref == $0.sig }
+        Self._live(queue, doc: doc)
     }
 
-    private func _finish(_ data: Data) throws -> Data {
-        let live = _live
+    private nonisolated static func _live(_ queue: _Queue, doc: Doc) -> [DigitalSignature.Pending] {
+        let store = doc.store
+        return queue.items.values.filter { store.dict(store.ref($0.field))["V"]?.ref == $0.sig }
+    }
+
+    private nonisolated static func _finish(_ data: Data, doc: Doc, queue: _Queue) throws -> Data {
+        let live = _live(queue, doc: doc)
         guard !live.isEmpty else { return data }
         var out = data
         for item in live {
             out = try DigitalSignature.sign(out, item)
         }
-        pending = [:]
+        queue.items = [:]
         try doc.rebase(out)
-        undo?.removeAllActions()
-        verified = nil
+        DispatchQueue.main.async { queue.undo?.removeAllActions() }
         return out
     }
 

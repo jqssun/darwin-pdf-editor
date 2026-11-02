@@ -28,7 +28,7 @@ final class PDFFileDocument: ReferenceFileDocument, @unchecked Sendable {
 
     func snapshot(contentType: UTType) throws -> Data {
         guard let doc else { return data }
-        return Thread.isMainThread ? try doc.saved() : try DispatchQueue.main.sync { try doc.saved() }
+        return try doc.saved()
     }
 
     func fileWrapper(snapshot: Data, configuration: WriteConfiguration) throws -> FileWrapper {

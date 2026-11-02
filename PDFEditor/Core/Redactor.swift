@@ -9,18 +9,24 @@ enum RedactStyle: Int {
 enum Redactor {
     static func redact(_ doc: Doc, areas: [Page: [CGRect]], style: RedactStyle, text: Bool) -> Int {
         let pages = doc.pages
-        var drawn = Dictionary(uniqueKeysWithValues: pages.map { ($0, _drawn($0)) })
-        let streams = Dictionary(uniqueKeysWithValues: pages.map { ($0, _streams($0)) })
+        var memo: [Int: Set<Int>] = [:]
+        let refs = Dictionary(uniqueKeysWithValues: pages.map { ($0, _referenced($0, memo: &memo)) })
+        let near = areas.keys.flatMap { page in [-1, 1].compactMap { step in page.index.flatMap { doc.page(at: $0 + step) } } }
+        let involved = Set(areas.keys).union(near).union(pages.filter { page in
+            areas.keys.contains { $0 != page && refs[$0]?.isDisjoint(with: refs[page] ?? []) == false }
+        })
+        var drawn = Dictionary(uniqueKeysWithValues: involved.map { ($0, _drawn($0)) })
+        let streams = Dictionary(uniqueKeysWithValues: involved.map { ($0, _streams($0)) })
         var users: [Int: Int] = [:]
         for num in drawn.values.flatMap(\.self) {
             users[num, default: 0] += 1
         }
-        let held = _held(doc)
+        let held = _held(doc, among: Set(areas.keys.flatMap { drawn[$0] ?? [] }), memo: &memo)
         let sharing = Dictionary(uniqueKeysWithValues: areas.keys.map { page in
             let own = streams[page] ?? [], used = drawn[page] ?? []
             return (
                 page,
-                pages.filter { $0 != page && !(own.isDisjoint(with: streams[$0] ?? []) && used.isDisjoint(with: drawn[$0] ?? [])) }
+                involved.filter { $0 != page && !(own.isDisjoint(with: streams[$0] ?? []) && used.isDisjoint(with: drawn[$0] ?? [])) }
             )
         })
         var hit: Set<Page> = []
@@ -218,13 +224,17 @@ enum Redactor {
         return out
     }
 
-    private static func _held(_ doc: Doc) -> Set<Int> {
+    private static func _held(_ doc: Doc, among targets: Set<Int>, memo: inout [Int: Set<Int>]) -> Set<Int> {
         let store = doc.store
         var out: Set<Int> = []
         for annot in doc.pages.flatMap(\.annots) {
             for entry in store.dict(annot.dict["AP"]).values {
                 let forms = if case .stream = store.resolve(entry) { [entry] } else { Array(store.dict(entry).values) }
-                for form in forms where form.ref.map({ out.insert($0).inserted }) == true {
+                for form in forms {
+                    var named: Set<Int> = form.ref.map { [$0] } ?? []
+                    _xobjects(store.dict(store.resolve(form)["Resources"]), store: store, into: &named, memo: &memo, depth: 0)
+                    guard !named.isDisjoint(with: targets) else { continue }
+                    if let num = form.ref { out.insert(num) }
                     _form(form, resources: [:], store: store, into: &out, depth: 0)
                 }
             }
@@ -232,13 +242,101 @@ enum Redactor {
         return out
     }
 
+    /// content streams and xobjects
+    private static func _referenced(_ page: Page, memo: inout [Int: Set<Int>]) -> Set<Int> {
+        var out = _streams(page)
+        _xobjects(page.resources, store: page.store, into: &out, memo: &memo, depth: 0)
+        return out
+    }
+
+    private static func _xobjects(
+        _ resources: [String: PDFValue],
+        store: PDFStore,
+        into out: inout Set<Int>,
+        memo: inout [Int: Set<Int>],
+        depth: Int
+    ) {
+        guard depth < 8 else { return }
+        for ref in store.dict(resources["XObject"]).values {
+            guard let num = ref.ref, out.insert(num).inserted else { continue }
+            if let known = memo[num] {
+                out.formUnion(known)
+                continue
+            }
+            var inner: Set<Int> = []
+            let object = store.resolve(ref)
+            if store.resolve(object["Subtype"]).name == "Form" {
+                _xobjects(store.dict(object["Resources"]), store: store, into: &inner, memo: &memo, depth: depth + 1)
+            }
+            memo[num] = inner
+            out.formUnion(inner)
+        }
+    }
+
     private static func _scan(_ data: Data, resources: [String: PDFValue], store: PDFStore, into out: inout Set<Int>, depth: Int) {
-        guard depth < 8, let ops = try? ContentStream.ops(data) else { return }
+        guard depth < 8 else { return }
         let objects = store.dict(resources["XObject"])
-        for op in ops where op.name == "Do" {
-            guard let ref = op.operands.first?.name.flatMap({ objects[$0] }), let num = ref.ref, out.insert(num).inserted else { continue }
+        for name in _painted(data) {
+            guard let ref = objects[name], let num = ref.ref, out.insert(num).inserted else { continue }
             _form(ref, resources: resources, store: store, into: &out, depth: depth + 1)
         }
+    }
+
+    private static func _painted(_ data: Data) -> Set<String> {
+        let bytes = [UInt8](data)
+        var out: Set<String> = []
+        var last: String?
+        var index = 0
+        func word(at start: Int) -> Int {
+            var end = start
+            while end < bytes.count, PDFLexer.isRegular(bytes[end]) {
+                end += 1
+            }
+            return end
+        }
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "/"):
+                let end = word(at: index + 1)
+                last = String(decoding: bytes[index + 1 ..< end], as: UTF8.self)
+                index = end
+            case UInt8(ascii: "("):
+                var depth = 0
+                while index < bytes.count {
+                    switch bytes[index] {
+                    case UInt8(ascii: "\\"): index += 1
+                    case UInt8(ascii: "("): depth += 1
+                    case UInt8(ascii: ")"): depth -= 1
+                    default: break
+                    }
+                    index += 1
+                    if depth == 0 { break }
+                }
+            case UInt8(ascii: "%"):
+                while index < bytes.count, bytes[index] != 0x0A, bytes[index] != 0x0D {
+                    index += 1
+                }
+            case let byte where PDFLexer.isRegular(byte):
+                let end = word(at: index)
+                if end - index == 2, bytes[index] == UInt8(ascii: "D"), bytes[index + 1] == UInt8(ascii: "o"), let name = last {
+                    out.insert(name)
+                } else if end - index == 2, bytes[index] == UInt8(ascii: "I"), bytes[index + 1] == UInt8(ascii: "D") {
+                    var stop = end + 1
+                    while stop + 2 < bytes.count,
+                          !(PDFLexer.isWhite(bytes[stop - 1]) && bytes[stop] == UInt8(ascii: "E") && bytes[stop + 1] == UInt8(ascii: "I")
+                              && !PDFLexer.isRegular(bytes[stop + 2]))
+                    {
+                        stop += 1
+                    }
+                    index = stop + 2
+                    continue
+                }
+                index = end
+            default:
+                index += 1
+            }
+        }
+        return out
     }
 
     private static func _form(_ ref: PDFValue, resources: [String: PDFValue], store: PDFStore, into out: inout Set<Int>, depth: Int) {

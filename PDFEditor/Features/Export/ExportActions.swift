@@ -167,7 +167,7 @@ struct ExportActions {
             _fail(ExportError.pendingSignature)
             return nil
         }
-        guard let copy = try? Doc(data: doc.store.data(), password: doc.password) else {
+        guard let copy = try? Doc(data: doc.store.saved(), password: doc.password) else {
             _fail(CocoaError(.fileReadCorruptFile))
             return nil
         }

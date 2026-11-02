@@ -25,8 +25,8 @@ final class Doc {
         return try withExtendedLifetime(doc) { try doc.page(at: 0).map(body) }
     }
 
-    var preparers: [(Doc) -> Void] = []
-    var finishers: [(Doc, Data) throws -> Data] = []
+    var preparers: [@Sendable (Doc) -> Void] = []
+    var finishers: [@Sendable (Doc, Data) throws -> Data] = []
 
     var pageCount: Int {
         order.count
@@ -38,7 +38,7 @@ final class Doc {
 
     func saved() throws -> Data {
         preparers.forEach { $0(self) }
-        return try finishers.reduce(store.data()) { try $1(self, $0) }
+        return try finishers.reduce(store.saved()) { try $1(self, $0) }
     }
 
     func rebase(_ data: Data) throws {
