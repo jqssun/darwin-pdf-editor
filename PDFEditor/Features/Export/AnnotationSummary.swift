@@ -1,4 +1,4 @@
-import PDFKit
+import Foundation
 import UniformTypeIdentifiers
 
 struct AnnotationSummary {
@@ -42,7 +42,7 @@ struct AnnotationSummary {
                 .filter { Self.styles[$0.subtype] != nil || $0.subtype == "FreeText" || $0.subtype == "Text" }
                 .sorted { ($0.rect.maxY, -$0.rect.minX) > ($1.rect.maxY, -$1.rect.minX) }
             for annot in annots {
-                guard let item = Self._item(annot, on: editor.textPage(at: index), index: index) else { continue }
+                guard let item = Self._item(annot, editor: editor, index: index) else { continue }
                 let title = sections.last { $0.page <= index }?.title
                 if let last = groups.last, last.title == title {
                     groups[groups.count - 1].items.append(item)
@@ -115,23 +115,15 @@ struct AnnotationSummary {
         return out + "</div></body></html>\n"
     }
 
-    private static func _item(_ annot: Annot, on page: PDFPage?, index: Int) -> Item? {
+    @MainActor
+    private static func _item(_ annot: Annot, editor: DocumentEditor, index: Int) -> Item? {
         let style = styles[annot.subtype]
-        let quote = style == nil ? nil : page.flatMap { _marked(annot, on: $0) }
+        let quote = style == nil ? nil : editor.markedText(annot)
         let note = annot.contents.flatMap { $0.isEmpty ? nil : $0 }
         guard quote != nil || note != nil else { return nil }
         let date = annot.modified?.formatted(date: .abbreviated, time: .shortened)
         let details = [annot.author, date].compactMap(\.self).joined(separator: ", ")
         return Item(style: style, quote: quote, note: note, page: index + 1, details: details.isEmpty ? nil : details)
-    }
-
-    private static func _marked(_ annot: Annot, on page: PDFPage) -> String? {
-        let rects = annot.quads.map(\.bounds)
-        let text = (rects.isEmpty ? [annot.rect] : rects)
-            .compactMap { page.selection(for: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        return text.isEmpty ? nil : text
     }
 
     private static func _sections(of doc: Doc) -> [(page: Int, title: String)] {

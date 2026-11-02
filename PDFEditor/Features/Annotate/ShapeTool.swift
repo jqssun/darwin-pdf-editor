@@ -29,33 +29,33 @@ final class ShapeTool: AnnotatingTool {
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         page = hit.page
-        start = hit.point
-        current = hit.point
+        start = hit.point.clamped(in: hit.page.cropBox)
+        current = start
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
         guard hit.page == page else { return }
-        current = _constrain(hit.point, shift: hit.event.modifierFlags.contains(.shift))
+        current = _point(hit)
         editor.redraw(page: hit.index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         guard let page else { return }
         if hit.page == page {
-            current = _constrain(hit.point, shift: hit.event.modifierFlags.contains(.shift))
+            current = _point(hit)
         }
         self.page = nil
         var (a, b) = (start, current)
         if a.distance(to: b) < 2 / hit.zoom {
-            let half = Self.defaultSize / 2
-            (a, b) = kind.isLine ? (CGPoint(x: a.x - half, y: a.y), CGPoint(x: a.x + half, y: a.y)) : (
-                CGPoint(x: a.x - half, y: a.y - half),
-                CGPoint(x: a.x + half, y: a.y + half)
-            )
+            let size = Self.defaultSize, half = size / 2
+            let box = CGRect(x: a.x - half, y: kind.isLine ? a.y : a.y - half, width: size, height: kind.isLine ? 0 : size)
+                .clamped(in: page.cropBox)
+            (a, b) = (CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY))
         }
         let annot = make(from: a, to: b, params: settings[kind.params], in: editor.doc, author: settings.author)
         AnnotationArt.refresh(annot)
         editor.add([annot], to: page, name: kind.params.name)
+        editor.select([annot])
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
@@ -94,6 +94,10 @@ final class ShapeTool: AnnotatingTool {
         annot.stroke = params.faded(params.color, kind: tool)
         annot.setBorder(width: params.width, dash: params.border.dash)
         return annot
+    }
+
+    private func _point(_ hit: PageHit) -> CGPoint {
+        _constrain(hit.point, shift: hit.event.modifierFlags.contains(.shift)).clamped(in: hit.page.cropBox)
     }
 
     private func _constrain(_ point: CGPoint, shift: Bool) -> CGPoint {

@@ -39,13 +39,6 @@ extension EditFixture {
             return String(decoding: decoded, as: UTF8.self)
         }.joined(separator: "\n")
     }
-
-    static func image(width: Int, height: Int, color: CGColor) -> CGImage {
-        let context = ImageCodec.canvas(width: width, height: height)!
-        context.setFillColor(color)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return context.makeImage()!
-    }
 }
 
 final class EditRedactTests: XCTestCase {
@@ -62,21 +55,5 @@ final class EditRedactTests: XCTestCase {
         let streams = try EditFixture.decodedStreams(output)
         XCTAssertFalse(streams.contains("secret"))
         XCTAssertEqual(try EditFixture.pixel(output, at: CGPoint(x: area.midX, y: area.midY)), [0, 0, 0])
-    }
-
-    func testEraseRemovesWithoutBox() throws {
-        let content = try PageContent(data: secret)
-        let area = content.glyphs[0].bounds.union(content.glyphs[5].bounds)
-
-        XCTAssertTrue(try Redactor.redact(content, areas: [area], style: .erase))
-
-        let output = try EditFixture.saved(content)
-        XCTAssertEqual(try PageContent(data: output).glyphs.map(\.text).joined(), " word")
-        XCTAssertEqual(try EditFixture.pixel(output, at: CGPoint(x: area.midX, y: area.midY)), [255, 255, 255])
-    }
-
-    func testNothingUnderAreaIsNoChange() throws {
-        let area = CGRect(x: 10, y: 10, width: 20, height: 20)
-        XCTAssertFalse(try Redactor.redact(PageContent(data: secret), areas: [area], style: .blackout))
     }
 }

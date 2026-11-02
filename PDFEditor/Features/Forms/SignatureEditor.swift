@@ -58,7 +58,7 @@ struct SignatureEditor: View {
     @State private var input = Input.mouse
     @State private var name = ""
     @State private var font = SignatureFonts.names[0]
-    @State private var color = SignatureDefaults.palette.count - 1
+    @State private var color = RGBA.black
     @State private var image: CGImage?
     @StateObject private var draft = InkDraft()
 
@@ -90,18 +90,11 @@ struct SignatureEditor: View {
             }
             HStack {
                 if image == nil {
-                    ForEach(SignatureDefaults.palette.indices, id: \.self) { index in
-                        Button {
-                            color = index
-                            draft.canvas.color = SignatureDefaults.palette[index]
-                        } label: {
-                            Circle()
-                                .fill(Color(nsColor: SignatureDefaults.palette[index]))
-                                .frame(width: 18, height: 18)
-                                .overlay(Circle().stroke(Color.accentColor, lineWidth: color == index ? 2 : 0).padding(-3))
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    ColorWell(color: Binding(get: { color }, set: {
+                        color = $0
+                        draft.canvas.color = $0.ns
+                    }))
+                    .help("Color")
                 }
                 if input == .keyboard, image == nil {
                     Picker("Font", selection: $font) {
@@ -143,7 +136,7 @@ struct SignatureEditor: View {
             TextField("Type your name", text: $name)
                 .textFieldStyle(.plain)
                 .font(.custom(font, size: 36))
-                .foregroundStyle(Color(nsColor: SignatureDefaults.palette[color]))
+                .foregroundStyle(Color(nsColor: color.ns))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
         } else {
@@ -166,7 +159,7 @@ struct SignatureEditor: View {
         }
         if input == .keyboard {
             let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : TextSignature(name: text, fontName: font, color: SignatureDefaults.palette[color], uid: uid)
+            return text.isEmpty ? nil : TextSignature(name: text, fontName: font, color: color.ns, uid: uid)
         }
         guard !draft.isEmpty, let ink = draft.canvas.signature() else { return nil }
         return InkSignature(paths: ink.paths, size: ink.size, color: ink.color, uid: uid)
@@ -184,18 +177,18 @@ struct SignatureEditor: View {
             input = .keyboard
             name = text.name
             font = text.fontName
-            color = SignatureDefaults.palette.firstIndex(of: text.color) ?? color
+            color = RGBA(text.color)
         case let picture as ImageSignature:
             image = picture.image
         case let ink as InkSignature:
             DispatchQueue.main.async {
                 draft.canvas.load(ink)
             }
-            color = SignatureDefaults.palette.firstIndex(of: ink.color) ?? color
+            color = RGBA(ink.color)
         default:
             break
         }
-        draft.canvas.color = SignatureDefaults.palette[color]
+        draft.canvas.color = color.ns
     }
 
     private func _openImage() {

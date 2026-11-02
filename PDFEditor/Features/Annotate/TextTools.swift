@@ -91,8 +91,6 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
             settings[kind] = next
             return
         }
-        settings[kind].custom = next.custom
-        settings[kind].fillCustom = next.fillCustom
         if next.fill != old.fill {
             Properties.change(editing, editor: editor) { $0.fill = next.fill.visible ? next.fill : nil }
         }
@@ -143,7 +141,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         guard let existing else {
             guard !empty else { return nil }
             let params = settings[kind]
-            let annot = Annot.make("FreeText", rect: rect, in: editor.doc, author: settings.author)
+            let annot = Annot.make("FreeText", rect: rect.clamped(in: page.cropBox), in: editor.doc, author: settings.author)
             if kind == .formText || kind == .date { annot.intent = "FreeTextTypeWriter" }
             annot.attributedText = text
             annot.stroke = params.color
@@ -159,7 +157,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         }
         Properties.change(existing, editor: editor, name: String(localized: "Edit Text")) {
             $0.attributedText = text
-            $0.inner = rect.turned($0.rotation)
+            $0.inner = rect.turned($0.rotation).clamped(in: page.cropBox)
         }
         return existing
     }
@@ -194,7 +192,7 @@ final class NoteTool: InlineTool, AnnotatingTool {
             font: .standard,
             rect: Self.popupRect(beside: note?.rect ?? Self.noteRect(at: point), in: page.cropBox),
             page: page.index ?? 0,
-            look: .freeText(color: .black, background: Palette.noteBackground.ns)
+            look: .freeText(color: .black, background: RGBA.noteBackground.ns)
         )
         edit(inline, editor: editor) { [weak self, weak editor] inline in
             guard let self, let editor else { return }
@@ -205,8 +203,8 @@ final class NoteTool: InlineTool, AnnotatingTool {
     func commit(_ text: String, at point: CGPoint, on page: Page, existing: Annot?, editor: DocumentEditor) {
         let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let existing {
-            guard !empty else { return editor.remove([existing], name: String(localized: "Delete")) }
-            return Properties.change(existing, editor: editor, name: String(localized: "Edit Note")) { $0.contents = text }
+            guard !empty || existing.subtype != "Text" else { return editor.remove([existing], name: String(localized: "Delete")) }
+            return Properties.change(existing, editor: editor, name: String(localized: "Edit Note")) { $0.contents = empty ? nil : text }
         }
         guard !empty else { return }
         let rect = Self.noteRect(at: point)

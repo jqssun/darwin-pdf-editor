@@ -12,11 +12,6 @@ protocol Signature: NSObject, NSSecureCoding, Art {
 enum SignatureDefaults {
     static let width: CGFloat = 1.5
     static let pdfScale: CGFloat = 36
-    static let palette: [NSColor] = [
-        NSColor(srgbRed: 28 / 255, green: 53 / 255, blue: 175 / 255, alpha: 1),
-        NSColor(srgbRed: 92 / 255, green: 25 / 255, blue: 118 / 255, alpha: 1),
-        .black
-    ]
     static let fontSize: CGFloat = 12
 }
 

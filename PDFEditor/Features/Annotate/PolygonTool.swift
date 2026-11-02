@@ -47,6 +47,7 @@ final class PolygonTool: VertexTool, AnnotatingTool {
         let annot = _make(vertices, in: editor.doc)
         AnnotationArt.refresh(annot)
         editor.add([annot], to: page, name: shape.params.name)
+        editor.select([annot])
     }
 
     override func draw(on page: Page, zoom: CGFloat, in context: CGContext) {

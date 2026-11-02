@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-struct Page: Hashable, Identifiable {
+struct Page: Hashable, Identifiable, PrivateData {
     static let inheritable = ["Resources", "MediaBox", "CropBox", "Rotate"]
     static let letter = CGRect(x: 0, y: 0, width: 612, height: 792)
 
@@ -99,6 +99,11 @@ struct Page: Hashable, Identifiable {
 
     func setBox(_ key: String, to rect: CGRect?) {
         store.update(ref) { $0[key] = rect.map(PDFValue.rect) }
+    }
+
+    var isBookmarked: Bool {
+        get { custom(PrivateKey.bookmark) == .bool(true) }
+        nonmutating set { setCustom(PrivateKey.bookmark, newValue ? .bool(true) : nil) }
     }
 
     var annots: [Annot] {

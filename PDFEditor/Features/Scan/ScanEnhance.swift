@@ -45,25 +45,35 @@ struct EnhanceSettings: Equatable {
 }
 
 struct EnhancedScan: @unchecked Sendable {
-    let image: CGImage
-    let key: OpKey
-    let ctm: CGAffineTransform
+    struct Picture {
+        let image: CGImage
+        let key: OpKey
+        let ctm: CGAffineTransform
+    }
+
+    let picture: Picture?
     let box: CGRect?
 }
 
 enum ScanEnhance {
     static func enhance(_ data: Data, settings: EnhanceSettings) -> EnhancedScan? {
         guard settings.isValid, let content = try? PageContent(data: data), let page = PageRaster.open(data) else { return nil }
-        guard let scan = content.scan(masks: false) else { return nil }
+        let picture = content.scan(masks: false).flatMap { _picture($0, in: content, settings: settings) }
+        let box = settings.size.map { box($0, on: page) }
+        guard picture != nil || box != nil else { return nil }
+        return EnhancedScan(picture: picture, box: box)
+    }
+
+    private static func _picture(_ scan: ContentImage, in content: PageContent, settings: EnhanceSettings) -> EnhancedScan.Picture? {
         guard let decoded = ImageCodec.picture(scan, in: content),
               var bitmap = ScanBitmap(decoded, gray: content.components(content.store.dict(scan.ref)["ColorSpace"]) == 1, paper: true)
         else { return nil }
         if settings.flatten {
             bitmap = ScanDeskew.straighten(ScanDewarp.flatten(bitmap))
         }
-        bitmap = ScanFilter.apply(settings.filter, to: bitmap) ?? bitmap
-        guard let image = bitmap.image else { return nil }
-        return EnhancedScan(image: image, key: scan.key, ctm: scan.ctm, box: settings.size.map { box($0, on: page) })
+        let filtered = ScanFilter.apply(settings.filter, to: bitmap)
+        guard settings.flatten || filtered != nil, let image = (filtered ?? bitmap).image else { return nil }
+        return EnhancedScan.Picture(image: image, key: scan.key, ctm: scan.ctm)
     }
 
     static func apply(_ scan: EnhancedScan, to page: Page) throws {
@@ -71,20 +81,19 @@ enum ScanEnhance {
             page.setBox("MediaBox", to: box)
             page.setBox("CropBox", to: box)
         }
+        guard let picture = scan.picture else { return }
         var builder = try PageBuilder(PageContent(page: page))
-        guard let object = ImageCodec.xobject(scan.image, into: &builder) else { throw ScanError.content }
-        if let original = builder.content.images.first(where: { $0.key == scan.key }) {
+        guard let object = ImageCodec.xobject(picture.image, into: &builder) else { throw ScanError.content }
+        if let original = builder.content.images.first(where: { $0.key == picture.key }) {
             ImageCodec.keep(original.ref, in: object, store: builder.store)
         }
-        builder.images[scan.key] = object
+        builder.images[picture.key] = object
         try builder.build()
     }
 
     static func box(_ size: CGSize, on page: CGPDFPage) -> CGRect {
-        let crop = page.getBoxRect(.cropBox)
-        let content = ContentDetector.contentRect(of: page) ?? crop
-        let center = CGPoint(x: content.midX, y: content.midY).applying(page.displayTransform)
-        let display = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
-        return display.applying(page.displayTransform.inverted()).standardized
+        let display = page.displaySize
+        let origin = CGPoint(x: (display.width - size.width) / 2, y: (display.height - size.height) / 2)
+        return CGRect(origin: origin, size: size).applying(page.displayTransform.inverted()).standardized
     }
 }

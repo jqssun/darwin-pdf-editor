@@ -1,13 +1,21 @@
 import CoreGraphics
 
-struct PageFrame {
+struct PageFrame: Equatable {
     var index: Int
     var rect: CGRect
+    var row: CGRect
 }
 
 struct Layout {
     var frames: [PageFrame]
     var content: CGSize
+}
+
+extension [PageFrame] {
+    subscript(page page: Int) -> PageFrame? {
+        guard let first = first?.index, indices.contains(page - first) else { return nil }
+        return self[page - first]
+    }
 }
 
 enum PageLayout {
@@ -20,27 +28,57 @@ enum PageLayout {
         min(maxZoom, max(minZoom, zoom))
     }
 
-    static func layout(pageSizes: [CGSize], zoom: CGFloat) -> Layout {
-        let widest = (pageSizes.map(\.width).max() ?? 0) * zoom
-        let contentWidth = (widest + margin * 2).rounded()
+    static func rows(count: Int, display: PageDisplay) -> [Range<Int>] {
+        guard display == .twoPages else { return (0 ..< count).map { $0 ..< $0 + 1 } }
+        return stride(from: -1, to: count, by: 2).map { max($0, 0) ..< min($0 + 2, count) }
+    }
+
+    static func span(_ sizes: ArraySlice<CGSize>) -> CGSize {
+        CGSize(width: sizes.reduce(0) { $0 + $1.width }, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    static func layout(pageSizes: [CGSize], rows: ArraySlice<Range<Int>>, zoom: CGFloat) -> Layout {
+        let extents = rows.map { row in
+            let size = span(pageSizes[row])
+            return CGSize(width: size.width * zoom + _gaps(row), height: size.height * zoom)
+        }
+        let contentWidth = ((extents.map(\.width).max() ?? 0) + margin * 2).rounded()
         var frames: [PageFrame] = []
-        frames.reserveCapacity(pageSizes.count)
+        frames.reserveCapacity(rows.reduce(0) { $0 + $1.count })
         var y = margin
-        for (index, size) in pageSizes.enumerated() {
-            let scaled = CGSize(width: size.width * zoom, height: size.height * zoom)
-            let x = ((contentWidth - scaled.width) / 2).rounded(.down)
-            frames.append(PageFrame(index: index, rect: CGRect(origin: CGPoint(x: x, y: y), size: scaled)))
-            y += scaled.height.rounded(.up) + gap
+        for (row, extent) in zip(rows, extents) {
+            var x = ((contentWidth - extent.width) / 2).rounded(.down)
+            let band = CGRect(origin: CGPoint(x: x, y: y), size: extent)
+            for index in row {
+                let size = CGSize(width: pageSizes[index].width * zoom, height: pageSizes[index].height * zoom)
+                let origin = CGPoint(x: x.rounded(.down), y: y + ((extent.height - size.height) / 2).rounded(.down))
+                frames.append(PageFrame(index: index, rect: CGRect(origin: origin, size: size), row: band))
+                x += size.width + gap
+            }
+            y += extent.height.rounded(.up) + gap
         }
         guard !frames.isEmpty else { return Layout(frames: [], content: .zero) }
         return Layout(frames: frames, content: CGSize(width: contentWidth, height: y - gap + margin))
     }
 
+    static func fit(pageSizes: [CGSize], rows: [Range<Int>], in viewport: CGSize) -> (width: CGFloat, page: CGFloat)? {
+        guard viewport.width > 0, viewport.height > 0 else { return nil }
+        var width = CGFloat.infinity
+        var height = CGFloat.infinity
+        for row in rows {
+            let size = span(pageSizes[row])
+            if size.width > 0 { width = min(width, (viewport.width - margin * 2 - _gaps(row)) / size.width) }
+            if size.height > 0 { height = min(height, (viewport.height - margin * 2) / size.height) }
+        }
+        guard width.isFinite else { return nil }
+        return (clamp(width), clamp(min(width, height)))
+    }
+
     static func intersectingFrames(_ frames: [PageFrame], region: CGRect) -> [PageFrame] {
         guard !frames.isEmpty, !region.isNull, !region.isEmpty else { return [] }
         var intersecting: [PageFrame] = []
-        for frame in frames[_first(frames) { $0.maxY > region.minY }...] {
-            if frame.rect.minY >= region.maxY { break }
+        for frame in frames[_first(frames) { $0.row.maxY > region.minY }...] {
+            if frame.row.minY >= region.maxY { break }
             if frame.rect.intersects(region) {
                 intersecting.append(frame)
             }
@@ -48,17 +86,29 @@ enum PageLayout {
         return intersecting
     }
 
-    static func frameIndex(containingY y: CGFloat, frames: [PageFrame]) -> Int? {
-        let index = _first(frames) { $0.maxY >= y }
-        return index < frames.count ? index : nil
+    static func frameIndex(at point: CGPoint, frames: [PageFrame]) -> Int? {
+        guard !frames.isEmpty else { return nil }
+        let first = min(_first(frames) { $0.row.maxY >= point.y }, frames.count - 1)
+        let row = frames[first].row
+        return frames.indices[first...].prefix { frames[$0].row == row }.min {
+            _distance(point.x, frames[$0].rect) < _distance(point.x, frames[$1].rect)
+        }
     }
 
-    private static func _first(_ frames: [PageFrame], where test: (CGRect) -> Bool) -> Int {
+    private static func _gaps(_ row: Range<Int>) -> CGFloat {
+        gap * CGFloat(row.count - 1)
+    }
+
+    private static func _distance(_ x: CGFloat, _ rect: CGRect) -> CGFloat {
+        max(rect.minX - x, x - rect.maxX, 0)
+    }
+
+    private static func _first(_ frames: [PageFrame], where test: (PageFrame) -> Bool) -> Int {
         var lower = 0
         var upper = frames.count
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            if test(frames[middle].rect) {
+            if test(frames[middle]) {
                 upper = middle
             } else {
                 lower = middle + 1

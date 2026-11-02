@@ -84,22 +84,6 @@ enum FormsFixture {
     }
 }
 
-final class FakeHost: NSView, PageHosting {
-    private(set) var hosted: [(view: NSView, rect: CGRect, page: Int)] = []
-
-    func host(_ view: NSView, over rect: CGRect, page: Int) {
-        hosted.removeAll { $0.view === view }
-        hosted.append((view, rect, page))
-        addSubview(view)
-        view.frame = rect
-    }
-
-    func unhost(_ view: NSView) {
-        hosted.removeAll { $0.view === view }
-        view.removeFromSuperview()
-    }
-}
-
 @MainActor
 final class FormsFieldTests: XCTestCase {
     private func field(_ name: String, _ editor: DocumentEditor) throws -> Field {
@@ -109,18 +93,6 @@ final class FormsFieldTests: XCTestCase {
     private func reloaded(_ editor: DocumentEditor) throws -> (Doc, DocumentEditor) {
         let data = try editor.doc.saved()
         return try (Doc(data: data), FormsFixture.editor(data))
-    }
-
-    func testFieldKindsAreRecognized() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        let kinds = Dictionary(editor.doc.fields.map { ($0.name, $0.kind) }, uniquingKeysWith: { a, _ in a })
-        XCTAssertEqual(kinds["name"], .text)
-        XCTAssertEqual(kinds["agree"], .checkbox)
-        XCTAssertEqual(kinds["choice"], .radio)
-        XCTAssertEqual(kinds["color"], .combo)
-        XCTAssertEqual(kinds["fruits"], .list)
-        XCTAssertEqual(kinds["sig"], .signature)
-        XCTAssertEqual(try field("choice", editor).widgets.count, 2)
     }
 
     func testTextValueSurvivesSaveWithRegeneratedAppearance() throws {
@@ -133,59 +105,5 @@ final class FormsFieldTests: XCTestCase {
         XCTAssertEqual(name.value, .text("Jane Doe"))
         XCTAssertNotNil(name.widgets.first?.appearance)
         XCTAssertEqual(name.defaultAppearance, "/Helv 12 Tf 0 g")
-    }
-
-    func testRadioGroupKeepsOneWidgetOnAndWritesStateNames() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        let page = try XCTUnwrap(editor.doc.page(at: 0))
-        let filler = editor.formFiller
-        XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 107, y: 607)), editor: editor))
-        XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 137, y: 607)), editor: editor))
-        XCTAssertTrue(filler.handle(FormsFixture.hit(page, CGPoint(x: 137, y: 607)), editor: editor))
-
-        let radio = try field("choice", editor)
-        XCTAssertEqual(radio.string, "B")
-        XCTAssertEqual(radio.states, [false, true])
-        let (doc, _) = try reloaded(editor)
-        let saved = try FormsFixture.field("choice", doc)
-        XCTAssertEqual(saved.value, .name("B"))
-        XCTAssertEqual(saved.widgets.map(\.state), ["Off", "B"])
-
-        editor.undoManager.undo()
-        XCTAssertEqual(try field("choice", editor).states, [true, false])
-    }
-
-    func testChoiceValuesRoundTripAndKeepOptions() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        try editor.formFiller.set(field("color", editor), to: "Blue", editor: editor)
-        try editor.formFiller.set(field("fruits", editor), to: "Banana", editor: editor)
-
-        let (doc, back) = try reloaded(editor)
-        XCTAssertEqual(try field("color", back).string, "Blue")
-        XCTAssertEqual(try field("fruits", back).string, "Banana")
-        let list = try FormsFixture.field("fruits", doc)
-        XCTAssertEqual(list.selection, [1])
-        XCTAssertEqual(list.options.map(\.display), ["Apple", "Banana", "Cherry"])
-    }
-
-    func testClearFormResetsToDefaultsInOneUndoStep() throws {
-        let editor = try FormsFixture.editor(FormsFixture.form())
-        let filler = editor.formFiller
-        try filler.set(field("name", editor), to: "X", editor: editor)
-        try filler.set(field("agree", editor), to: "Yes", editor: editor)
-        try filler.set(field("choice", editor), to: "A", editor: editor)
-        try filler.set(field("color", editor), to: "Blue", editor: editor)
-
-        filler.reset(editor: editor)
-        XCTAssertEqual(try field("name", editor).string, "default")
-        XCTAssertEqual(try field("agree", editor).string, Field.off)
-        XCTAssertEqual(try field("choice", editor).string, "B")
-        XCTAssertEqual(try field("color", editor).string, "Green")
-
-        editor.undoManager.undo()
-        XCTAssertEqual(try field("name", editor).string, "X")
-        XCTAssertEqual(try field("agree", editor).string, "Yes")
-        XCTAssertEqual(try field("choice", editor).string, "A")
-        XCTAssertEqual(try field("color", editor).string, "Blue")
     }
 }

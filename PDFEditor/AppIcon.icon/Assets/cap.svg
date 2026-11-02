@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
+<linearGradient id="side" gradientUnits="userSpaceOnUse" x1="286" y1="0" x2="738" y2="0">
+ <stop offset="0" stop-color="#0c0c0e"/><stop offset="0.2" stop-color="#2a2a2e"/>
+ <stop offset="0.4" stop-color="#3e3e43"/><stop offset="0.62" stop-color="#29292c"/>
+ <stop offset="0.86" stop-color="#151517"/><stop offset="1" stop-color="#09090a"/>
+</linearGradient>
+<linearGradient id="shade" gradientUnits="userSpaceOnUse" x1="0" y1="208" x2="0" y2="474">
+ <stop offset="0" stop-color="#fff" stop-opacity="0.10"/><stop offset="0.2" stop-color="#fff" stop-opacity="0"/>
+ <stop offset="0.75" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.4"/>
+</linearGradient>
+<radialGradient id="top" cx="0.5" cy="0.5" r="0.5">
+ <stop offset="0" stop-color="#1b1b1e"/><stop offset="0.7" stop-color="#202023"/>
+ <stop offset="0.86" stop-color="#55555b"/><stop offset="0.95" stop-color="#3a3a3e"/><stop offset="1" stop-color="#1c1c1f"/>
+</radialGradient>
+<linearGradient id="topsheen" x1="0" y1="0" x2="0" y2="1">
+ <stop offset="0" stop-color="#fff" stop-opacity="0.16"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="lip" x1="0" y1="0" x2="0" y2="1">
+ <stop offset="0" stop-color="#111113"/><stop offset="0.7" stop-color="#2e2e32"/><stop offset="1" stop-color="#5a5a60"/>
+</linearGradient>
+<linearGradient id="sheen" gradientUnits="userSpaceOnUse" x1="286" y1="0" x2="738" y2="0">
+ <stop offset="0.22" stop-color="#fff" stop-opacity="0"/><stop offset="0.36" stop-color="#fff" stop-opacity="0.12"/>
+ <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
+ <stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#26262a"/>
+</linearGradient>
+<linearGradient id="groove" x1="0" y1="0" x2="0" y2="1">
+ <stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="0.5" stop-color="#000" stop-opacity="0.55"/>
+ <stop offset="1" stop-color="#000" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="ridge" x1="0" y1="0" x2="0" y2="1">
+ <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.14"/>
+ <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+</linearGradient></defs>
+<path d="M286,208 L286,396 A226,78 0 0 0 738,396 L738,208 Z" fill="url(#side)"/>
+<ellipse cx="293.7" cy="328.2" rx="2.3" ry="66.0" fill="url(#groove)"/><ellipse cx="290.0" cy="328.2" rx="1.2" ry="59.4" fill="url(#ridge)"/><ellipse cx="316.3" cy="347.0" rx="4.5" ry="66.0" fill="url(#groove)"/><ellipse cx="309.1" cy="347.0" rx="2.3" ry="59.4" fill="url(#ridge)"/><ellipse cx="352.2" cy="363.2" rx="6.4" ry="66.0" fill="url(#groove)"/><ellipse cx="342.0" cy="363.2" rx="3.2" ry="59.4" fill="url(#ridge)"/><ellipse cx="399.0" cy="375.5" rx="7.8" ry="66.0" fill="url(#groove)"/><ellipse cx="386.5" cy="375.5" rx="3.9" ry="59.4" fill="url(#ridge)"/><ellipse cx="453.5" cy="383.3" rx="8.7" ry="66.0" fill="url(#groove)"/><ellipse cx="439.6" cy="383.3" rx="4.3" ry="59.4" fill="url(#ridge)"/><ellipse cx="512.0" cy="386.0" rx="9.0" ry="66.0" fill="url(#groove)"/><ellipse cx="497.6" cy="386.0" rx="4.5" ry="59.4" fill="url(#ridge)"/><ellipse cx="570.5" cy="383.3" rx="8.7" ry="66.0" fill="url(#groove)"/><ellipse cx="556.6" cy="383.3" rx="4.3" ry="59.4" fill="url(#ridge)"/><ellipse cx="625.0" cy="375.5" rx="7.8" ry="66.0" fill="url(#groove)"/><ellipse cx="612.5" cy="375.5" rx="3.9" ry="59.4" fill="url(#ridge)"/><ellipse cx="671.8" cy="363.2" rx="6.4" ry="66.0" fill="url(#groove)"/><ellipse cx="661.6" cy="363.2" rx="3.2" ry="59.4" fill="url(#ridge)"/><ellipse cx="707.7" cy="347.0" rx="4.5" ry="66.0" fill="url(#groove)"/><ellipse cx="700.5" cy="347.0" rx="2.3" ry="59.4" fill="url(#ridge)"/><ellipse cx="730.3" cy="328.2" rx="2.3" ry="66.0" fill="url(#groove)"/><ellipse cx="726.6" cy="328.2" rx="1.2" ry="59.4" fill="url(#ridge)"/>
+<path d="M286,208 L286,396 A226,78 0 0 0 738,396 L738,208 Z" fill="url(#sheen)"/>
+<path d="M286,208 L286,396 A226,78 0 0 0 738,396 L738,208 Z" fill="url(#shade)"/>
+<path d="M286,396 A226,78 0 0 0 738,396" fill="none" stroke="#fff" stroke-opacity="0.14" stroke-width="3"/>
+<ellipse cx="512" cy="208" rx="226" ry="78" fill="url(#top)"/>
+<ellipse cx="512" cy="208" rx="226" ry="78" fill="url(#topsheen)"/>
+<ellipse cx="512" cy="206" rx="150" ry="54" fill="url(#lip)"/>
+<ellipse cx="512" cy="204" rx="138" ry="48" fill="url(#wall)"/></svg>

@@ -59,6 +59,8 @@ enum PageRange: String {
 
 @MainActor
 final class ScanJob: ObservableObject {
+    typealias Work = @Sendable (Int, Data, CGPDFPage) throws -> Outcome
+
     enum Outcome {
         case words([RecognizedWord])
         case area(CGRect)
@@ -71,53 +73,51 @@ final class ScanJob: ObservableObject {
     @Published private(set) var done = 0
     @Published private(set) var finishing = false
     @Published private(set) var cancelled = false
-    fileprivate var task: Task<Void, Never>?
+    private let queue = OperationQueue()
+    private var results: [Result<Outcome, Error>]
+    private var waiter: CheckedContinuation<[Result<Outcome, Error>]?, Never>?
 
     init(total: Int) {
         self.total = total
+        results = Array(repeating: .success(.skip), count: total)
+        queue.maxConcurrentOperationCount = 5
     }
 
     func cancel() {
         cancelled = true
-        task?.cancel()
+        queue.cancelAllOperations()
+        _resume(nil)
     }
 
-    nonisolated static func process(
-        _ sources: [Data],
-        work: @escaping @Sendable (Int, Data, CGPDFPage) async throws -> Outcome,
-        progress: @escaping @Sendable (Int) async -> Void
-    ) async -> [Result<Outcome, Error>] {
-        await withTaskGroup(of: (Int, Result<Outcome, Error>).self) { group in
-            var results = [Result<Outcome, Error>](repeating: .success(.skip), count: sources.count)
-            var next = 0, finished = 0
-            while finished < sources.count {
-                while next < sources.count, next - finished < 2, !Task.isCancelled {
-                    let position = next, source = sources[position]
-                    group.addTask {
-                        guard let page = PageRaster.open(source) else { return (position, .failure(ScanError.content)) }
-                        do {
-                            return try await (position, .success(work(position, source, page)))
-                        } catch {
-                            return (position, .failure(error))
-                        }
+    fileprivate func run(_ sources: [Data], work: @escaping Work) async -> [Result<Outcome, Error>]? {
+        await withCheckedContinuation { waiter in
+            self.waiter = waiter
+            for (position, source) in sources.enumerated() {
+                queue.addOperation { [weak self] in
+                    let result = Result {
+                        guard let page = PageRaster.open(source) else { throw ScanError.content }
+                        return try work(position, source, page)
                     }
-                    next += 1
+                    Task { @MainActor in self?._record(result, at: position) }
                 }
-                guard let (position, result) = await group.next() else { break }
-                results[position] = result
-                finished += 1
-                await progress(finished)
             }
-            return results
         }
-    }
-
-    fileprivate func advance(_ count: Int) {
-        done = count
     }
 
     fileprivate func finish() {
         finishing = true
+    }
+
+    private func _record(_ result: Result<Outcome, Error>, at position: Int) {
+        guard waiter != nil else { return }
+        results[position] = result
+        done += 1
+        if done == total { _resume(results) }
+    }
+
+    private func _resume(_ value: [Result<Outcome, Error>]?) {
+        waiter?.resume(returning: value)
+        waiter = nil
     }
 }
 
@@ -164,7 +164,7 @@ final class ScanSession: ObservableObject, EditorSession {
         didSet { _resize() }
     }
 
-    @Published var paper = PaperSize.a4 {
+    @Published var paper = PaperSize.groups[0][0] {
         didSet { _resize() }
     }
 
@@ -172,8 +172,8 @@ final class ScanSession: ObservableObject, EditorSession {
         didSet { _resize() }
     }
 
-    @Published var fill = Color.white {
-        didSet { clearer.fill = NSColor(fill).cgColor }
+    @Published var fill = RGBA.white {
+        didSet { clearer.fill = fill.cg }
     }
 
     @Published var level: OCRLevel {
@@ -250,15 +250,11 @@ final class ScanSession: ObservableObject, EditorSession {
     func run(_ tool: ScanTool, pages: [Page]) {
         switch tool {
         case .recognize:
-            let blank = pages.filter { !recognizer.hasText($0) }
-            if blank.count < pages.count {
-                notice = String(localized: "\(pages.count - blank.count) pages already have text and were skipped.")
-            }
             let languages = languages, level = level
-            _start(tool, blank) { _, source, page in
+            _start(tool, pages) { _, source, page in
                 let dpi = max(300, (try? PageContent(data: source))?.scan()?.dpi ?? 0)
                 guard let image = PageRaster.render(page, dpi: dpi) else { throw ScanError.content }
-                let words = try await TextRecognizer.recognize(image, languages: languages, level: level)
+                let words = try TextRecognizer.recognize(image, languages: languages, level: level)
                 return words.isEmpty ? .skip : .words(words)
             }
         case .split:
@@ -285,28 +281,18 @@ final class ScanSession: ObservableObject, EditorSession {
         }
     }
 
-    private func _start(
-        _ tool: ScanTool,
-        _ pages: [Page],
-        work: @escaping @Sendable (Int, Data, CGPDFPage) async throws -> ScanJob.Outcome
-    ) {
+    private func _start(_ tool: ScanTool, _ pages: [Page], work: @escaping ScanJob.Work) {
         guard job == nil, !pages.isEmpty else { return }
         let sources = pages.map { $0.standalone() }
         let job = ScanJob(total: pages.count)
         self.job = job
-        job.task = Task { [weak self] in
-            let results = await ScanJob.process(sources, work: work) { count in
-                await job.advance(count)
-            }
-            if !Task.isCancelled {
+        Task { [weak self] in
+            if let results = await job.run(sources, work: work) {
                 job.finish()
                 await Task.yield()
+                self?._apply(tool, Array(zip(pages, results)))
             }
-            guard let self else { return }
-            if !Task.isCancelled {
-                _apply(tool, Array(zip(pages, results)))
-            }
-            self.job = nil
+            self?.job = nil
         }
     }
 

@@ -53,6 +53,8 @@ final class AnnotationOverlay: NSView {
         if !multiplied { editor.tool.drawUnder(on: page, zoom: zoom, in: context) }
         let previews = editor.tool.previews(on: page)
         let dirty = editor.dirty
+        context.saveGState()
+        context.clip(to: page.cropBox)
         for annot in page.annots + previews
             where annot.isVisible && AnnotationArt.multiplies(annot) == multiplied && !editor.tool.hides(annot)
         {
@@ -65,6 +67,7 @@ final class AnnotationOverlay: NSView {
             }
             context.restoreGState()
         }
+        context.restoreGState()
     }
 }
 

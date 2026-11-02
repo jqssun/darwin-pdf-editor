@@ -1,51 +1,45 @@
 import AppKit
 
+struct TextPlacement {
+    var left: CGFloat
+    var top: CGFloat
+    var width: CGFloat?
+    var angle: CGFloat
+    var vertical = false
+    var ascent: CGFloat?
+}
+
+extension TextPlacement {
+    init(centering text: NSAttributedString, at point: CGPoint, width: CGFloat?, angle: CGFloat, vertical: Bool) {
+        let size = ContentEditing.size(of: text, width: width, vertical: vertical)
+        let flow = vertical ? CGSize(width: size.height, height: size.width) : size
+        let local = point.applying(CGAffineTransform(rotationAngle: -angle))
+        self.init(left: local.x - flow.width / 2, top: local.y + flow.height / 2, width: width, angle: angle, vertical: vertical)
+    }
+}
+
 enum ContentEditing {
     static func text(
         _ text: NSAttributedString,
         replacing block: ContentTextBlock?,
         in content: PageContent,
-        left: CGFloat,
-        top: CGFloat?,
-        width: CGFloat?,
-        angle: CGFloat
+        at place: TextPlacement
     ) throws {
         var builder = PageBuilder(content)
         if let block { builder.remove(block.glyphs) }
         if !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let vertical = block?.vertical ?? false
-            let layout = try _form(text, width: width, vertical: vertical, into: &builder)
-            let orient = CGAffineTransform(rotationAngle: vertical ? .pi / 2 : 0)
+            let layout = try _form(text, width: place.width, vertical: place.vertical, into: &builder)
+            let orient = CGAffineTransform(rotationAngle: place.vertical ? .pi / 2 : 0)
             let anchor = layout.anchor.applying(orient)
-            let baseline = block?.lines.first?.baseline ?? (top ?? 0) - (layout.height - layout.anchor.y)
+            let baseline = place.top - (place.ascent ?? layout.ascent)
             let skew = block?.skew ?? 0
             let matrix = orient
-                .concatenating(CGAffineTransform(translationX: left - anchor.x, y: baseline - anchor.y))
+                .concatenating(CGAffineTransform(translationX: place.left - anchor.x, y: baseline - anchor.y))
                 .concatenating(CGAffineTransform(a: 1, b: 0, c: skew, d: 1, tx: -skew * baseline, ty: 0))
-                .concatenating(CGAffineTransform(rotationAngle: angle))
+                .concatenating(CGAffineTransform(rotationAngle: place.angle))
             builder.appended = _draw(layout.name, ctm: matrix)
         }
         try builder.build()
-    }
-
-    static func text(
-        _ text: NSAttributedString,
-        centeredAt point: CGPoint,
-        width: CGFloat?,
-        angle: CGFloat,
-        in content: PageContent
-    ) throws {
-        let size = size(of: text, width: width)
-        let local = point.applying(CGAffineTransform(rotationAngle: -angle))
-        try self.text(
-            text,
-            replacing: nil,
-            in: content,
-            left: local.x - size.width / 2,
-            top: local.y + size.height / 2,
-            width: width,
-            angle: angle
-        )
     }
 
     static func without(_ glyphs: [ContentGlyph], in content: PageContent) throws {
@@ -55,18 +49,16 @@ enum ContentEditing {
     }
 
     static func size(of text: NSAttributedString, width: CGFloat?, vertical: Bool = false) -> CGSize {
-        let setter = CTFramesetterCreateWithAttributedString(text)
         let open = CGFloat.greatestFiniteMagnitude
-        let fit = CTFramesetterSuggestFrameSizeWithConstraints(
-            setter,
-            CFRange(),
-            _progression(vertical),
-            vertical ? CGSize(width: open, height: width ?? open) : CGSize(width: width ?? open, height: open),
-            nil
-        )
+        let box = vertical ? CGSize(width: open, height: width ?? open) : CGSize(width: width ?? open, height: open)
+        let fit = _fit(text, in: box, vertical: vertical)
         return vertical
             ? CGSize(width: ceil(fit.width) + 2, height: width ?? ceil(fit.height) + 1)
             : CGSize(width: width ?? ceil(fit.width) + 1, height: ceil(fit.height) + 2)
+    }
+
+    static func minWidth(of text: NSAttributedString) -> CGFloat {
+        ceil(_fit(text, in: CGSize(width: 1, height: CGFloat.greatestFiniteMagnitude)).width)
     }
 
     static func delete(_ image: ContentImage, in content: PageContent) throws {
@@ -170,12 +162,22 @@ enum ContentEditing {
         }
     }
 
+    private static func _fit(_ text: NSAttributedString, in box: CGSize, vertical: Bool = false) -> CGSize {
+        CTFramesetterSuggestFrameSizeWithConstraints(
+            CTFramesetterCreateWithAttributedString(text),
+            CFRange(),
+            _progression(vertical),
+            box,
+            nil
+        )
+    }
+
     private static func _progression(_ vertical: Bool) -> CFDictionary? {
         vertical ? [kCTFrameProgressionAttributeName: CTFrameProgression.rightToLeft.rawValue] as CFDictionary : nil
     }
 
     private static func _form(_ text: NSAttributedString, width: CGFloat?, vertical: Bool, into builder: inout PageBuilder) throws
-        -> (name: String, height: CGFloat, anchor: CGPoint)
+        -> (name: String, ascent: CGFloat, anchor: CGPoint)
     {
         let string = NSMutableAttributedString(attributedString: text)
         let whole = NSRange(location: 0, length: string.length)
@@ -205,7 +207,7 @@ enum ContentEditing {
         }) else { throw PDFFileReader.Unsupported() }
         return (
             builder.xobject(form, prefix: "Form"),
-            size.height,
+            vertical ? size.width - origin.x : size.height - origin.y,
             vertical ? CGPoint(x: origin.x, y: size.height) : CGPoint(x: 0, y: origin.y)
         )
     }

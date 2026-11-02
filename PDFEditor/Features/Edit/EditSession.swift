@@ -32,6 +32,7 @@ enum EditSettings {
     static let redactStyle = "PDFEditor.edit.redactStyle"
     static let linkType = "PDFEditor.edit.linkType"
     static let style = "PDFEditor.edit.textStyle"
+    static let lines = "PDFEditor.edit.textLines"
 
     static var defaultFontName: String {
         Locale.current.language.languageCode == .japanese && NSFont(name: "HiraMinPro-W3", size: 12) != nil ? "HiraMinPro-W3" : "Helvetica"
@@ -222,11 +223,12 @@ final class EditSession: ObservableObject, EditorSession {
             image.select(last, on: page, index: index)
         case let .picture(picture, size):
             image.insert((picture, size), in: nil, at: point, index: index, name: name)
-        case let .text(text, width, angle):
+        case let .text(text, width, angle, vertical):
             let angle = angle ?? CGFloat(page.rotation) * .pi / 180
             let box = content.cropBox.applying(CGAffineTransform(rotationAngle: -angle))
             let wrap = ContentEditing.size(of: text, width: nil).width > box.width - 72 ? box.width - 72 : nil
-            commit(on: page, name: name) { try ContentEditing.text(text, centeredAt: point, width: width ?? wrap, angle: angle, in: $0) }
+            let place = TextPlacement(centering: text, at: point, width: width ?? wrap, angle: angle, vertical: vertical)
+            commit(on: page, name: name) { try ContentEditing.text(text, replacing: nil, in: $0, at: place) }
         }
     }
 

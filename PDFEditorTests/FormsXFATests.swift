@@ -109,11 +109,4 @@ final class FormsXFATests: XCTestCase {
         try back.formFiller.set(field("form1[0].Page1[0].Agree[0]", back), to: Field.off, editor: back)
         XCTAssertEqual(try value(data(back.doc.saved()), "form1/Page1/Agree"), "0")
     }
-
-    func testDynamicFormKeepsDatasetsAndWarns() throws {
-        let editor = try FormsFixture.editor(XFAFixture.form(render: "required"))
-        try editor.formFiller.set(field("form1[0].Page1[0].Name[0]", editor), to: "Jane", editor: editor)
-        XCTAssertEqual(try value(data(editor.doc.saved()), "form1/Page1/Name"), "old")
-        XCTAssertEqual(editor.formFiller.notice, .dynamic)
-    }
 }

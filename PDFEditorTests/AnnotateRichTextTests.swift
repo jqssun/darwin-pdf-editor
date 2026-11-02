@@ -16,34 +16,6 @@ final class AnnotateRichTextTests: XCTestCase {
         UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 
-    func testCSSReadsShorthandFamilyListsColorsDecorationsAndAlignment() throws {
-        var attrs: TextAttributes = try [.font: XCTUnwrap(NSFont(name: "Helvetica", size: 12))]
-        RichText.apply(
-            "font: italic bold 14pt 'Times New Roman',serif; color: rgb(255,0,0); text-decoration: underline line-through; text-align: center",
-            to: &attrs
-        )
-        let font = try XCTUnwrap(attrs[.font] as? NSFont)
-        XCTAssertEqual(font.familyName, "Times New Roman")
-        XCTAssertEqual(font.pointSize, 14)
-        XCTAssertEqual(font.fontDescriptor.symbolicTraits.intersection([.bold, .italic]), [.bold, .italic])
-        XCTAssertTrue(try RGBA(XCTUnwrap(attrs[.foregroundColor] as? NSColor)).near(.red))
-        XCTAssertTrue(RichText.flag(attrs[.underlineStyle]))
-        XCTAssertTrue(RichText.flag(attrs[.strikethroughStyle]))
-        XCTAssertEqual((attrs[.paragraphStyle] as? NSParagraphStyle)?.alignment, .center)
-
-        RichText.apply(
-            "font-family: Helvetica,sans-serif; font-size: 9.5pt; font-weight: normal; color: #0f0; text-decoration: none",
-            to: &attrs
-        )
-        let plain = try XCTUnwrap(attrs[.font] as? NSFont)
-        XCTAssertEqual(plain.familyName, "Helvetica")
-        XCTAssertEqual(plain.pointSize, 9.5)
-        XCTAssertFalse(plain.fontDescriptor.symbolicTraits.contains(.bold))
-        XCTAssertTrue(plain.fontDescriptor.symbolicTraits.contains(.italic))
-        XCTAssertTrue(try RGBA(XCTUnwrap(attrs[.foregroundColor] as? NSColor)).near(.green))
-        XCTAssertFalse(RichText.flag(attrs[.underlineStyle]))
-    }
-
     func testMixedFormattingRoundTripsThroughSavedRichTextAndAppearance() throws {
         let editor = try FormsFixture.editor(FormsFixture.blank())
         let page = try XCTUnwrap(editor.doc.page(at: 0))

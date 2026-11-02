@@ -47,20 +47,21 @@ extension ToolParams {
             let text = NSMutableAttributedString(attributedString: annot.attributedText)
             text.restyle(NSRange(location: 0, length: text.length)) { restyle($0, from: old) }
             let upright = annot.inner.turned(annot.rotation)
+            let crop = annot.page?.cropBox
             let fitted = FreeTextLayout.fit(
                 text,
                 typing: restyle(annot.textAttributes, from: old),
                 topLeft: CGPoint(x: upright.minX, y: upright.maxY),
-                maxWidth: (annot.page?.cropBox.maxX ?? upright.maxX) - upright.minX
-            )
+                maxWidth: (crop?.maxX ?? upright.maxX) - upright.minX
+            ).turned(annot.rotation)
             annot.attributedText = text
-            annot.inner = fitted.turned(annot.rotation)
+            annot.inner = crop.map { fitted.clamped(in: $0) } ?? fitted
             annot.stroke = color
             annot.fill = fill
             return
         }
         annot.stroke = faded(color, kind: kind)
-        if kind.fillPalette != nil {
+        if kind.hasFill {
             annot.fill = faded(fill, kind: kind)
         }
         if kind.hasWidth || kind.hasBorder {

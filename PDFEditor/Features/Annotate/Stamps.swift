@@ -365,7 +365,7 @@ final class StampTool: AnnotatingTool {
         while page.annots.contains(where: { $0.subtype == "Stamp" && $0.rect.equalTo(rect) }) {
             rect = rect.offsetBy(dx: overlapStep, dy: -overlapStep)
         }
-        annot.rect = rect
+        annot.rect = rect.clamped(in: page.cropBox)
         AnnotationArt.refresh(annot)
         editor.add([annot], to: page, name: name)
         return annot

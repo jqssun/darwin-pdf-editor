@@ -72,12 +72,13 @@ struct ModeToolbar: View {
     }
 
     private func _bar(_ tools: some View, _ options: some View) -> some View {
-        VStack(spacing: 0) {
-            FlowLayout { tools }
+        let flow = FlowLayout(lineHeight: _controlHeight)
+        return VStack(spacing: 0) {
+            flow { tools }
             Divider()
-            FlowLayout { options }
+            flow { options }
         }
-        .labelStyle(.titleAndIcon)
+        .labelStyle(.tool)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar)
         .onReceive(editor.pageChanged) { _ in revision &+= 1 }
@@ -87,10 +88,10 @@ struct ModeToolbar: View {
 struct FlowLayout: SwiftUI.Layout {
     var spacing: CGFloat = 12
     var lineSpacing: CGFloat = 6
+    var lineHeight: CGFloat = 0
     var inset = EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        guard !subviews.isEmpty else { return .zero }
         let lines = _lines(proposal, subviews)
         return CGSize(
             width: (lines.map(\.width).max() ?? 0) + inset.leading + inset.trailing,
@@ -119,14 +120,15 @@ struct FlowLayout: SwiftUI.Layout {
     private func _lines(_ proposal: ProposedViewSize, _ subviews: Subviews) -> [Line] {
         let limit = max((proposal.width ?? .infinity) - inset.leading - inset.trailing, 0)
         let height = proposal.height.map { max($0 - inset.top - inset.bottom, 0) }
+        let empty = Line(height: lineHeight)
         var lines: [Line] = []
-        var line = Line()
+        var line = empty
         for (index, view) in subviews.enumerated() {
             var size = view.sizeThatFits(.unspecified)
             if size.width > limit { size = view.sizeThatFits(ProposedViewSize(width: limit, height: height)) }
             if !line.items.isEmpty, line.width + spacing + size.width > limit {
                 lines.append(line)
-                line = Line()
+                line = empty
             }
             line.width += (line.items.isEmpty ? 0 : spacing) + size.width
             line.height = max(line.height, size.height)
@@ -204,7 +206,26 @@ extension View {
             .menuStyle(.borderlessButton)
             .toggleStyle(.button)
             .fixedSize()
-            .padding(4)
+            .padding(.horizontal, 4)
+            .frame(height: _controlHeight)
             .help(help)
     }
 }
+
+struct ToolLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.icon.frame(height: _lineHeight)
+            configuration.title
+        }
+    }
+}
+
+extension LabelStyle where Self == ToolLabelStyle {
+    static var tool: Self {
+        ToolLabelStyle()
+    }
+}
+
+@MainActor private let _controlHeight = NSButton(title: "", target: nil, action: nil).intrinsicContentSize.height
+@MainActor private let _lineHeight = NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: NSFont.systemFontSize))

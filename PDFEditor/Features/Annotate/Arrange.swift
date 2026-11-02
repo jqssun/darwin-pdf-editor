@@ -133,25 +133,33 @@ enum Arrange {
         return [
             .action(String(localized: "Crop Image"), enabled: canCrop(annots)) { single.map { crop($0, editor: editor) } },
             .action(String(localized: "Delete"), enabled: !annots.isEmpty) { editor.pointer.delete(editor: editor) },
-            .submenu(String(localized: "Rotate"), enabled: canRotate(annots), QuarterTurn.allCases.map { turn in
-                .action(turn.title) { rotate(annots, turn, editor: editor) }
-            }),
-            .submenu(String(localized: "Align"), enabled: canAlign(annots), AnnotationAlignment.allCases.flatMap { alignment in
-                (alignment == .top ? [MenuNode.divider] : []) +
-                    [.action(alignment.title) { align(annots, to: alignment, editor: editor) }]
-            }),
-            .divider,
-            .action(String(localized: "Bring to Front"), enabled: single.map(canBringToFront) ?? false) {
-                single.map { order($0, front: true, editor: editor) }
-            },
-            .action(String(localized: "Send to Back"), enabled: single.map(canSendToBack) ?? false) {
-                single.map { order($0, front: false, editor: editor) }
-            }
-        ]
+            rotateItem(annots, editor: editor),
+            alignItem(annots, editor: editor),
+            .divider
+        ] + orderItems(single, editor: editor)
     }
 
-    static func menu(for annots: [Annot], editor: DocumentEditor) -> NSMenu? {
-        annots.isEmpty ? nil : NSMenu(nodes: items(for: annots, editor: editor))
+    static func rotateItem(_ annots: [Annot], editor: DocumentEditor) -> MenuNode {
+        .submenu(String(localized: "Rotate"), enabled: canRotate(annots), QuarterTurn.allCases.map { turn in
+            .action(turn.title) { rotate(annots, turn, editor: editor) }
+        })
+    }
+
+    static func alignItem(_ annots: [Annot], editor: DocumentEditor) -> MenuNode {
+        .submenu(String(localized: "Align"), enabled: canAlign(annots), AnnotationAlignment.allCases.flatMap { alignment in
+            (alignment == .top ? [MenuNode.divider] : []) + [.action(alignment.title) { align(annots, to: alignment, editor: editor) }]
+        })
+    }
+
+    static func orderItems(_ annot: Annot?, editor: DocumentEditor) -> [MenuNode] {
+        [
+            .action(String(localized: "Bring to Front"), enabled: annot.map(canBringToFront) ?? false) {
+                annot.map { order($0, front: true, editor: editor) }
+            },
+            .action(String(localized: "Send to Back"), enabled: annot.map(canSendToBack) ?? false) {
+                annot.map { order($0, front: false, editor: editor) }
+            }
+        ]
     }
 
     private static func _stack(_ page: Page) -> [Annot] {

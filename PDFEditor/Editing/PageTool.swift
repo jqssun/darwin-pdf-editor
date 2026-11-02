@@ -48,6 +48,17 @@ final class KeyBindings: NSResponder {
     override func insertText(_ string: Any) {
         claimed = (string as? String).map(text) == true || claimed
     }
+
+    static let nudges: [Selector: CGVector] = [
+        #selector(NSResponder.moveLeft(_:)): CGVector(dx: -1, dy: 0),
+        #selector(NSResponder.moveRight(_:)): CGVector(dx: 1, dy: 0),
+        #selector(NSResponder.moveDown(_:)): CGVector(dx: 0, dy: -1),
+        #selector(NSResponder.moveUp(_:)): CGVector(dx: 0, dy: 1),
+        #selector(NSResponder.moveLeftAndModifySelection(_:)): CGVector(dx: -10, dy: 0),
+        #selector(NSResponder.moveRightAndModifySelection(_:)): CGVector(dx: 10, dy: 0),
+        #selector(NSResponder.moveDownAndModifySelection(_:)): CGVector(dx: 0, dy: -10),
+        #selector(NSResponder.moveUpAndModifySelection(_:)): CGVector(dx: 0, dy: 10)
+    ]
 }
 
 enum PageCommand {
@@ -57,6 +68,8 @@ enum PageCommand {
 @MainActor
 protocol PageTool: AnyObject {
     var cursor: NSCursor { get }
+    var undo: UndoManager? { get }
+    func hover(_ hit: PageHit?, editor: DocumentEditor) -> NSCursor?
     func begin(_ hit: PageHit, editor: DocumentEditor)
     func drag(_ hit: PageHit, editor: DocumentEditor)
     func end(_ hit: PageHit, editor: DocumentEditor)
@@ -74,6 +87,14 @@ protocol PageTool: AnyObject {
 }
 
 extension PageTool {
+    var undo: UndoManager? {
+        nil
+    }
+
+    func hover(_ hit: PageHit?, editor: DocumentEditor) -> NSCursor? {
+        nil
+    }
+
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {}
 
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {}

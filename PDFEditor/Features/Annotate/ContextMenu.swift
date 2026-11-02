@@ -1,0 +1,89 @@
+import AppKit
+import PDFKit
+
+@MainActor
+enum ContextMenu {
+    static func annotations(_ annots: [Annot], editor: DocumentEditor) -> [MenuNode] {
+        guard let annot = annots.first else { return [] }
+        guard annots.count == 1 else {
+            return _copyDelete(annots, editor: editor)
+                + (Arrange.canRotate(annots) ? [Arrange.rotateItem(annots, editor: editor)] : [])
+                + (Arrange.canAlign(annots) ? [Arrange.alignItem(annots, editor: editor)] : [])
+        }
+        guard !annot.isSignature else { return _copyDelete(annots, editor: editor) }
+        let items = _items(annot, editor: editor)
+        return items.isEmpty ? [] : Arrange.orderItems(annot, editor: editor) + [.divider] + items
+    }
+
+    static func text(_ selection: PDFSelection, editor: DocumentEditor) -> NSMenu {
+        let settings = AnnotateSettings.shared
+        let marks: [ToolKind] = [.highlight, .underline, .squiggly, .strikethrough]
+        return NSMenu(nodes: [
+            .action(String(localized: "Copy")) { editor.selectTool.copy() },
+            .divider,
+            .action(ToolKind.note.name) {
+                let color = settings[.highlight].color
+                let changes = Markup.plan(.highlight, color: color, to: selection, editor: editor, author: settings.author)
+                Markup.commit(changes, .highlight, editor: editor)
+                if let added = changes.first?.new { editor.pointer.note(added, editor: editor) }
+            }
+        ] + marks.map { kind in
+            .action(kind.name) { Markup.apply(kind, color: settings[kind].color, to: selection, editor: editor, author: settings.author) }
+        })
+    }
+
+    static func page(_ hit: PageHit, editor: DocumentEditor) -> NSMenu {
+        let paste: [MenuNode] = AnnotationClipboard.canPaste() ? [
+            .action(String(localized: "Paste")) { AnnotationClipboard.paste(at: hit.point, on: hit.page, editor: editor) },
+            .divider
+        ] : []
+        return NSMenu(nodes: paste + [
+            .action(ToolKind.note.name) { editor.pointer.note(at: hit, editor: editor) },
+            .action(ToolKind.text.name) { editor.pointer.type(at: hit, editor: editor) }
+        ])
+    }
+
+    private static func _items(_ annot: Annot, editor: DocumentEditor) -> [MenuNode] {
+        let basic = _copyDelete([annot], editor: editor)
+        switch annot.subtype {
+        case "Ink", "Square", "Circle", "PolyLine", "Polygon":
+            return basic
+        case "FreeText":
+            return basic + [Arrange.rotateItem([annot], editor: editor)]
+        case "Stamp":
+            return (ImageStamp.isImage(annot) ? [_save(annot)] : []) + basic + [Arrange.rotateItem([annot], editor: editor)]
+        case "Line":
+            let ends = annot.endings
+            guard ends.start != ends.end else { return basic }
+            return basic + [.divider, .action(String(localized: "Flip Arrow")) {
+                Properties.change(annot, editor: editor, name: String(localized: "Flip Arrow")) { $0.endings = (ends.end, ends.start) }
+            }]
+        case "Highlight", "Underline", "Squiggly", "StrikeOut":
+            let marked = editor.markedText(annot)
+            return [
+                .action(ToolKind.note.name) { editor.pointer.note(annot, editor: editor) },
+                .action(String(localized: "Copy"), enabled: marked != nil) { if let marked { NSPasteboard.general.write(marked) } },
+                .divider,
+                _delete([annot], editor: editor)
+            ]
+        default:
+            return []
+        }
+    }
+
+    private static func _copyDelete(_ annots: [Annot], editor: DocumentEditor) -> [MenuNode] {
+        (AnnotationClipboard.canCopy(annots) ? [.action(String(localized: "Copy")) { AnnotationClipboard.write(annots) }] : [])
+            + [_delete(annots, editor: editor)]
+    }
+
+    private static func _delete(_ annots: [Annot], editor: DocumentEditor) -> MenuNode {
+        .action(String(localized: "Delete")) { editor.remove(annots, name: String(localized: "Delete")) }
+    }
+
+    private static func _save(_ annot: Annot) -> MenuNode {
+        .action(String(localized: "Save…")) {
+            guard let image = ImageStamp.image(of: annot), let index = annot.page?.index else { return }
+            image.save(page: index)
+        }
+    }
+}

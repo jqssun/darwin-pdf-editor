@@ -46,24 +46,10 @@ enum Annotate {
         select(.shapes, editor: editor, settings: settings)
     }
 
-    static func select(_ style: UnderlineStyle, editor: DocumentEditor, settings: AnnotateSettings = .shared) {
-        settings.underline = style
-        select(.underline, editor: editor, settings: settings)
-    }
-
-    static func color(_ slot: Int?, editor: DocumentEditor, settings: AnnotateSettings = .shared) {
-        guard let kind = active(in: editor)?.params, let palette = kind.palette else { return }
-        if let slot, palette.colors.indices.contains(slot) {
-            settings[kind].color = palette.colors[slot]
-        } else if slot == nil, palette.custom != nil {
-            settings[kind].color = settings[kind].custom
-        }
-    }
-
     static func make(_ button: AnnotateTool, settings: AnnotateSettings) -> AnnotatingTool {
         switch button {
         case .highlight: MarkupTool(.highlight, settings: settings)
-        case .underline: MarkupTool(settings.underline == .straight ? .underline : .squiggly, settings: settings)
+        case .underline: MarkupTool(settings.squiggly ? .squiggly : .underline, settings: settings)
         case .strikethrough: MarkupTool(.strikethrough, settings: settings)
         case .pen: PenTool(settings: settings)
         case .eraser: EraserTool(settings: settings)

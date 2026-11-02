@@ -46,6 +46,7 @@ final class PointerTool: PageTool {
 
     let text: TextSelectTool
     private lazy var notes = NoteTool(settings: .shared)
+    private lazy var texts = TextBoxTool(settings: .shared)
     private(set) var selection: [Annot] = []
     private(set) var selectedIndex = 0
     private var gesture: Gesture?
@@ -66,7 +67,7 @@ final class PointerTool: PageTool {
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
-        if notes.finish(hit) { return }
+        if notes.finish(hit) || texts.finish(hit) { return }
         if let selected, selected.page == hit.page, selected.isResizable, let handle = FrameHandle.at(
             hit.point,
             around: selected.rect,
@@ -122,9 +123,10 @@ final class PointerTool: PageTool {
                 editor.begin()
                 live = true
             }
-            let dx = hit.point.x - drag.start.x, dy = hit.point.y - drag.start.y
-            for (annotation, shape) in zip(selection, original) {
-                shape.apply(to: annotation, bounds: drag.handle == nil ? shape.bounds.offsetBy(dx: dx, dy: dy) : drag.frame(at: hit.point))
+            if drag.handle == nil {
+                _move(original, by: CGVector(dx: hit.point.x - drag.start.x, dy: hit.point.y - drag.start.y))
+            } else if let annotation = selected, let shape = original.first, let crop = annotation.page?.cropBox {
+                shape.apply(to: annotation, bounds: drag.frame(at: crop.contains(drag.original) ? hit.point.clamped(in: crop) : hit.point))
             }
             editor.redraw(page: selectedIndex)
         case let .marquee(start, page):
@@ -158,7 +160,7 @@ final class PointerTool: PageTool {
             guard let index = page.index else { return }
             let picked = page.annots.filter { Self.selectable($0) && $0.rect.intersects(rect) }
             let base = hit.event.modifierFlags.contains(.command) && index == selectedIndex ? selection : []
-            _set(base.filter { !picked.contains($0) } + picked.filter { !base.contains($0) }, on: index, editor: editor)
+            select(base.filter { !picked.contains($0) } + picked.filter { !base.contains($0) }, on: index, editor: editor)
         case let .link(annotation):
             editor.follow(annotation)
         case nil:
@@ -168,7 +170,7 @@ final class PointerTool: PageTool {
 
     func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
         guard !selection.isEmpty else { return false }
-        if let step = Self._nudges[selector] {
+        if let step = KeyBindings.nudges[selector] {
             _nudge(by: step, editor: editor)
             return true
         }
@@ -180,29 +182,69 @@ final class PointerTool: PageTool {
         return true
     }
 
-    private static let _nudges: [Selector: CGVector] = [
-        #selector(NSResponder.moveLeft(_:)): CGVector(dx: -1, dy: 0),
-        #selector(NSResponder.moveRight(_:)): CGVector(dx: 1, dy: 0),
-        #selector(NSResponder.moveDown(_:)): CGVector(dx: 0, dy: -1),
-        #selector(NSResponder.moveUp(_:)): CGVector(dx: 0, dy: 1),
-        #selector(NSResponder.moveLeftAndModifySelection(_:)): CGVector(dx: -10, dy: 0),
-        #selector(NSResponder.moveRightAndModifySelection(_:)): CGVector(dx: 10, dy: 0),
-        #selector(NSResponder.moveDownAndModifySelection(_:)): CGVector(dx: 0, dy: -10),
-        #selector(NSResponder.moveUpAndModifySelection(_:)): CGVector(dx: 0, dy: 10)
-    ]
-
     func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu? {
         notes.field?.commit()
-        if let annotation = _annotation(at: hit), annotation.subtype != "Link", !selection.contains(annotation) {
-            select(annotation, on: hit.index, editor: editor)
+        texts.field?.commit()
+        let target = _annotation(at: hit).flatMap { Self.selectable($0) ? $0 : nil }
+        if let target, !selection.contains(target) { select(target, on: hit.index, editor: editor) }
+        let grouped = selection.count > 1 && hit.index == selectedIndex
+            && selection.reduce(CGRect.null) { $0.union($1.rect) }.contains(hit.point)
+        if target != nil || grouped {
+            let nodes = ContextMenu.annotations(selection, editor: editor)
+            return nodes.isEmpty ? nil : NSMenu(nodes: nodes)
         }
-        return Arrange.menu(for: selection, editor: editor)
+        deselect(editor: editor)
+        if !text.contains(hit) {
+            if _onText(hit, editor: editor) { text.selectWord(hit, editor: editor) } else { text.deactivate(editor: editor) }
+        }
+        if let selection = text.selection { return ContextMenu.text(selection, editor: editor) }
+        return ContextMenu.page(hit, editor: editor)
+    }
+
+    func can(_ command: PageCommand, editor: DocumentEditor) -> Bool {
+        switch command {
+        case .copy, .cut: AnnotationClipboard.canCopy(selection)
+        case .paste: AnnotationClipboard.canPaste()
+        case .delete: !selection.isEmpty
+        case .pasteAndMatchStyle, .duplicate: false
+        }
+    }
+
+    func perform(_ command: PageCommand, editor: DocumentEditor) {
+        switch command {
+        case .copy:
+            AnnotationClipboard.write(selection)
+        case .cut:
+            AnnotationClipboard.write(selection)
+            delete(editor: editor, name: String(localized: "Cut"))
+        case .paste:
+            guard let spot = editor.host?.visibleCenter, let page = editor.doc.page(at: spot.index) else { return }
+            AnnotationClipboard.paste(at: spot.point, on: page, editor: editor)
+        case .delete:
+            delete(editor: editor)
+        case .pasteAndMatchStyle, .duplicate:
+            break
+        }
+    }
+
+    func note(_ annot: Annot, editor: DocumentEditor) {
+        guard let page = annot.page else { return }
+        notes.open(annot, at: CGPoint(x: annot.rect.midX, y: annot.rect.midY), on: page, editor: editor)
+    }
+
+    func note(at hit: PageHit, editor: DocumentEditor) {
+        notes.open(nil, at: hit.point, on: hit.page, editor: editor)
+    }
+
+    func type(at hit: PageHit, editor: DocumentEditor) {
+        texts.open(hit, editor: editor)
     }
 
     func deactivate(editor: DocumentEditor) {
         deselect(editor: editor)
         text.deactivate(editor: editor)
         notes.deactivate(editor: editor)
+        texts.deactivate(editor: editor)
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
@@ -215,31 +257,20 @@ final class PointerTool: PageTool {
             context.stroke(marquee.rect)
         }
         for annotation in selection where annotation.page == page {
-            FrameHandle.draw(around: annotation.rect, zoom: zoom, in: context, handles: selection.count == 1 && annotation.isResizable)
+            FrameHandle.draw(
+                around: annotation.rect,
+                zoom: zoom,
+                in: context,
+                handles: selection.count == 1 && annotation.isResizable ? FrameHandle.allCases : []
+            )
         }
     }
 
     func select(_ annotation: Annot, on index: Int, editor: DocumentEditor) {
-        _set([annotation], on: index, editor: editor)
+        select([annotation], on: index, editor: editor)
     }
 
-    func deselect(editor: DocumentEditor) {
-        guard !selection.isEmpty else { return }
-        _set([], on: selectedIndex, editor: editor)
-    }
-
-    func delete(editor: DocumentEditor) {
-        guard !selection.isEmpty else { return }
-        let removed = selection
-        deselect(editor: editor)
-        editor.remove(removed, name: String(localized: "Delete"))
-    }
-
-    static func selectable(_ annotation: Annot) -> Bool {
-        annotation.isVisible && annotation.isEditable
-    }
-
-    private func _set(_ annotations: [Annot], on index: Int, editor: DocumentEditor) {
+    func select(_ annotations: [Annot], on index: Int, editor: DocumentEditor) {
         let previous = selectedIndex
         selection = annotations
         selectedIndex = index
@@ -248,9 +279,30 @@ final class PointerTool: PageTool {
         editor.redraw(page: index)
     }
 
+    func deselect(editor: DocumentEditor) {
+        guard !selection.isEmpty else { return }
+        select([], on: selectedIndex, editor: editor)
+    }
+
+    func delete(editor: DocumentEditor, name: String = String(localized: "Delete")) {
+        guard !selection.isEmpty else { return }
+        let removed = selection
+        deselect(editor: editor)
+        editor.remove(removed, name: name)
+    }
+
+    func prune(editor: DocumentEditor) {
+        let kept = selection.filter { $0.page != nil }
+        if kept.count < selection.count { select(kept, on: selectedIndex, editor: editor) }
+    }
+
+    static func selectable(_ annotation: Annot) -> Bool {
+        annotation.isVisible && annotation.isEditable
+    }
+
     private func _toggle(_ annotation: Annot, on index: Int, editor: DocumentEditor) {
         guard index == selectedIndex else { return select(annotation, on: index, editor: editor) }
-        _set(selection.contains(annotation) ? selection.filter { $0 != annotation } : selection + [annotation], on: index, editor: editor)
+        select(selection.contains(annotation) ? selection.filter { $0 != annotation } : selection + [annotation], on: index, editor: editor)
     }
 
     private func _grab(_ drag: FrameDrag) {
@@ -259,11 +311,18 @@ final class PointerTool: PageTool {
     }
 
     private func _nudge(by step: CGVector, editor: DocumentEditor) {
-        editor.perform(String(localized: "Move")) {
-            for annotation in selection {
-                let shape = AnnotationShape(annotation)
-                shape.apply(to: annotation, bounds: shape.bounds.offsetBy(dx: step.dx, dy: step.dy))
-            }
+        editor.perform(String(localized: "Move")) { _move(selection.map(AnnotationShape.init), by: step) }
+    }
+
+    private func _move(_ shapes: [AnnotationShape], by step: CGVector) {
+        guard let crop = selection.first?.page?.cropBox else { return }
+        let union = shapes.reduce(CGRect.null) { $0.union($1.bounds) }
+        var moved = union.offsetBy(dx: step.dx, dy: step.dy)
+        if moved.width <= crop.width, moved.height <= crop.height {
+            moved = moved.clamped(in: crop)
+        }
+        for (annotation, shape) in zip(selection, shapes) {
+            shape.apply(to: annotation, bounds: shape.bounds.offsetBy(dx: moved.minX - union.minX, dy: moved.minY - union.minY))
         }
     }
 

@@ -19,6 +19,8 @@ struct ReaderView: View {
                 if model.file == nil {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if model.contactSheet, let editor = model.editor {
+                    ContactSheet(model: model, editor: editor)
                 } else {
                     DocumentScrollRepresentable(model: model)
                 }

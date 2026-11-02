@@ -43,26 +43,13 @@ enum TextRecognizer {
         return (name ?? language).capitalized(with: .current)
     }
 
-    static func recognize(
-        _ image: CGImage,
-        languages: [String],
-        level: OCRLevel,
-        progress: @escaping @Sendable (Double) -> Void = { _ in }
-    ) async throws -> [RecognizedWord] {
+    static func recognize(_ image: CGImage, languages: [String], level: OCRLevel) throws -> [RecognizedWord] {
         let request = VNRecognizeTextRequest()
         request.revision = VNRecognizeTextRequest.currentRevision
         request.recognitionLevel = level.vision
         request.recognitionLanguages = languages
         request.usesLanguageCorrection = true
-        request.progressHandler = { _, fraction, _ in progress(fraction) }
-        let box = _Request(request)
-        try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            try VNImageRequestHandler(cgImage: image).perform([box.request])
-            try Task.checkCancellation()
-        } onCancel: {
-            box.request.cancel()
-        }
+        try VNImageRequestHandler(cgImage: image).perform([request])
         return (request.results ?? []).flatMap(_words)
     }
 
@@ -78,14 +65,6 @@ enum TextRecognizer {
     private static func _code(_ language: String) -> String {
         Locale(identifier: language).language.languageCode?.identifier ?? language
     }
-
-    private final class _Request: @unchecked Sendable {
-        let request: VNRecognizeTextRequest
-
-        init(_ request: VNRecognizeTextRequest) {
-            self.request = request
-        }
-    }
 }
 
 enum TextLayer {
@@ -94,7 +73,12 @@ enum TextLayer {
         let font = CTFontCreateWithName("Helvetica" as CFString, 1, nil)
         let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font)
         do {
-            try page.overlay { context in
+            let content = try PageContent(page: page)
+            var builder = PageBuilder(content)
+            if content.scan() != nil {
+                builder.remove(content.glyphs.filter(\.invisible))
+            }
+            try builder.overlay(page.cropBox) { context in
                 context.concatenate(back)
                 context.setTextDrawingMode(.invisible)
                 for word in words {
@@ -120,6 +104,7 @@ enum TextLayer {
                     context.restoreGState()
                 }
             }
+            try builder.build()
         } catch {
             throw ScanError.render
         }

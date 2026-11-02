@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 enum ContentClip {
     case images(PageContent)
     case picture(CGImage, size: CGSize)
-    case text(NSAttributedString, width: CGFloat?, angle: CGFloat?)
+    case text(NSAttributedString, width: CGFloat?, angle: CGFloat?, vertical: Bool = false)
 }
 
 extension NSPasteboard.PasteboardType {

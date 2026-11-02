@@ -11,6 +11,7 @@ enum PrivateKey {
     static let signature = "Signature"
     static let digital = "Digital"
     static let rotate = "Rotate"
+    static let bookmark = "Bookmark"
 
     static var prefix: String {
         UserDefaults.standard.string(forKey: defaultsKey).flatMap { isValid($0) ? $0 : nil } ?? fallback
@@ -22,6 +23,21 @@ enum PrivateKey {
 
     static func key(_ name: String) -> String {
         prefix + "_" + name
+    }
+}
+
+protocol PrivateData {
+    var store: PDFStore { get }
+    var ref: PDFValue { get }
+}
+
+extension PrivateData {
+    func custom(_ key: String) -> PDFValue? {
+        store.dict(ref)[PrivateKey.key(key)].map(store.resolve)
+    }
+
+    func setCustom(_ key: String, _ value: PDFValue?) {
+        store.update(ref) { $0[PrivateKey.key(key)] = value }
     }
 }
 
@@ -59,7 +75,7 @@ struct Quad: Hashable {
     }
 }
 
-struct Annot: Hashable, Identifiable {
+struct Annot: Hashable, Identifiable, PrivateData {
     struct Flags: OptionSet, Hashable {
         let rawValue: Int
         static let invisible = Flags(rawValue: 1)
@@ -388,14 +404,6 @@ struct Annot: Hashable, Identifiable {
     var blend: String? {
         if let name = value("BM").name { return name == "Normal" || name == "Compatible" ? nil : name }
         return subtype == "Highlight" ? "Multiply" : nil
-    }
-
-    func custom(_ key: String) -> PDFValue? {
-        dict[PrivateKey.key(key)].map(store.resolve)
-    }
-
-    func setCustom(_ key: String, _ value: PDFValue?) {
-        self[PrivateKey.key(key)] = value
     }
 
     var isSignature: Bool {

@@ -43,10 +43,29 @@ final class TextSelectTool: PageTool {
         _select(nil, editor: editor)
     }
 
+    func contains(_ hit: PageHit) -> Bool {
+        selection?.lineRects(at: hit.index).contains { $0.contains(hit.point) } == true
+    }
+
+    func selectWord(_ hit: PageHit, editor: DocumentEditor) {
+        _select(editor.textPage(at: hit.index)?.selectionForWord(at: hit.point), editor: editor)
+    }
+
+    func copy() {
+        if let text = selection?.string { NSPasteboard.general.write(text) }
+    }
+
     private func _select(_ next: PDFSelection?, editor: DocumentEditor) {
         let touched = Set((selection?.indices ?? []) + (next?.indices ?? []))
         selection = next.flatMap { $0.string?.isEmpty == false ? $0 : nil }
         touched.forEach(editor.redraw(page:))
+    }
+}
+
+extension NSPasteboard {
+    func write(_ string: String) {
+        clearContents()
+        setString(string, forType: .string)
     }
 }
 

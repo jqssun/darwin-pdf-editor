@@ -258,12 +258,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     func export() {
         guard let selected, let content = session.content(of: selected.page), let picture = ImageCodec.picture(selected.image, in: content)
         else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        let file = NSApp.keyWindow?.representedURL?.deletingPathExtension().lastPathComponent
-        panel.nameFieldStringValue = String(localized: "Image from \(file ?? String(localized: "Untitled")), page \(selected.index + 1)")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? picture.data(as: .png)?.write(to: url)
+        picture.save(page: selected.index)
     }
 
     private func _endCrop() {

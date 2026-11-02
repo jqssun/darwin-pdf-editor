@@ -50,7 +50,8 @@ final class FormFiller {
     }
 
     static func widget(at point: CGPoint, on page: Page) -> Annot? {
-        page.annots.last { $0.rect.contains(point) && $0.isActive }
+        let top = page.annots.last { $0.rect.contains(point) && ($0.isActive || PointerTool.selectable($0)) }
+        return top?.isActive == true ? top : nil
     }
 
     func activate(_ widget: Annot, editor: DocumentEditor) {

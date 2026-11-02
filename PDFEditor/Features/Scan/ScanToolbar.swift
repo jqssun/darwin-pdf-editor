@@ -49,8 +49,8 @@ struct ScanOptions: View {
         case .crop:
             _apply(tool).help("Crops pages to their content. Drag the frame to adjust.")
         case .margins:
-            ColorPicker("Color", selection: $session.fill)
-                .fixedSize()
+            Text("Color")
+            ColorWell(color: $session.fill)
             _apply(tool).help("Fills page margins with color to free up space for notes and improve your printing experience.")
         case .recognize:
             Text(_status)

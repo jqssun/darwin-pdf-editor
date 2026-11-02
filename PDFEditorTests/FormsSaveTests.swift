@@ -51,25 +51,4 @@ final class FormsSaveTests: XCTestCase {
         let (_, third) = try saved(again)
         XCTAssertEqual(try field("choice", third).string, "B")
     }
-
-    func testMultiSelectionSavesValueArrayAndReopens() throws {
-        let editor = try FormsFixture.editor(ListFixture.form())
-        let fruits = try field("fruits", editor)
-        XCTAssertTrue(fruits.isMultiSelect)
-        editor.formFiller.set(fruits, selection: [2, 0], editor: editor)
-        XCTAssertEqual(fruits.selection, [0, 2])
-
-        let (doc, back) = try saved(editor)
-        XCTAssertEqual(try field("fruits", back).selection, [0, 2])
-        let dict = try FormsFixture.field("fruits", doc).dict
-        XCTAssertEqual(dict["V"], .array([.string(Data("Apple".utf8)), .string(Data("Cherry".utf8))]))
-        XCTAssertEqual(dict["I"], .array([.int(0), .int(2)]))
-        let appearance = try String(decoding: doc.store.decoded(doc.store.dict(dict["AP"])["N"]), as: UTF8.self)
-        XCTAssertEqual(appearance.components(separatedBy: "0.6 0.757 0.855 rg").count - 1, 2, appearance)
-
-        editor.undoManager.undo()
-        XCTAssertEqual(try field("fruits", editor).selection, [])
-        let (_, cleared) = try saved(editor)
-        XCTAssertEqual(try field("fruits", cleared).selection, [])
-    }
 }

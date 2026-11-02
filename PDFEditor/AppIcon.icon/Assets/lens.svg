@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
+<clipPath id="hole"><ellipse cx="512" cy="204" rx="138" ry="48"/></clipPath>
+<clipPath id="lens"><ellipse cx="512" cy="218" rx="126" ry="42"/></clipPath>
+<radialGradient id="vig" cx="0.5" cy="0.55" r="0.55">
+ <stop offset="0.5" stop-color="#e2382f" stop-opacity="0"/><stop offset="1" stop-color="#c92a22" stop-opacity="0.6"/>
+</radialGradient></defs>
+<g clip-path="url(#hole)"><g clip-path="url(#lens)">
+ <ellipse cx="512" cy="218" rx="126" ry="42" fill="#fff4ee"/>
+ <path d="M372,206 Q512,198 652,206 L652,232 Q512,240 372,232 Z" fill="#ffd60a"/>
+ <path d="M362,219 L476,219 M508,219 L604,219" stroke="#8f1d18" stroke-opacity="0.7" stroke-width="12" stroke-linecap="round"/>
+ <ellipse cx="512" cy="218" rx="126" ry="42" fill="url(#vig)"/>
+ <path d="M394,222 A118,36 0 0 0 630,222" fill="none" stroke="#fff" stroke-opacity="0.75" stroke-width="4"/>
+ <ellipse cx="462" cy="200" rx="46" ry="9" fill="#fff" fill-opacity="0.55"/>
+</g></g></svg>

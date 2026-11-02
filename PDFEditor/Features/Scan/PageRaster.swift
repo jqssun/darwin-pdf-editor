@@ -26,14 +26,12 @@ enum PageRaster {
 extension PageContent {
     func scan(masks: Bool = true) -> ContentImage? {
         let candidates = masks ? images : images.filter { !$0.isMask }
-        guard let best = candidates.max(by: { _overlap($0.frame) < _overlap($1.frame) }) else { return nil }
-        return _overlap(best.frame) >= (candidates.count == 1 ? 0.5 : 0.8) ? best : nil
+        guard let best = candidates.max(by: { _coverage($0.frame) < _coverage($1.frame) }) else { return nil }
+        return _coverage(best.frame) >= (images.count == 1 ? 0.5 : 0.8) ? best : nil
     }
 
-    private func _overlap(_ frame: CGRect) -> CGFloat {
-        let shared = frame.intersection(cropBox)
-        guard !shared.isNull else { return 0 }
-        let union = frame.width * frame.height + cropBox.width * cropBox.height - shared.width * shared.height
-        return union > 0 ? shared.width * shared.height / union : 0
+    private func _coverage(_ frame: CGRect) -> CGFloat {
+        let shared = frame.intersection(cropBox), area = cropBox.width * cropBox.height
+        return !shared.isNull && area > 0 ? shared.width * shared.height / area : 0
     }
 }

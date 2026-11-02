@@ -134,12 +134,17 @@ enum PageEdits {
     }
 }
 
+extension PageBuilder {
+    mutating func overlay(_ rect: CGRect, draw: (CGContext) -> Void) throws {
+        guard let form = Appearance.form(rect, in: store, draw: draw) else { throw PDFFileReader.Unsupported() }
+        appended = Data("q /\(xobject(form, prefix: "Fm")) Do Q\n".utf8)
+    }
+}
+
 extension Page {
     func overlay(_ draw: (CGContext) -> Void) throws {
-        guard let form = Appearance.form(cropBox, in: store, draw: draw) else { throw PDFFileReader.Unsupported() }
         var builder = try PageBuilder(PageContent(page: self))
-        let name = builder.xobject(form, prefix: "Fm")
-        builder.appended = Data("q /\(name) Do Q\n".utf8)
+        try builder.overlay(cropBox, draw: draw)
         try builder.build()
     }
 }

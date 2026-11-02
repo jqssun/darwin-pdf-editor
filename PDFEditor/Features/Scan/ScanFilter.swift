@@ -14,14 +14,13 @@ enum ScanFilter {
     static func apply(_ filter: ColorFilter, to bitmap: ScanBitmap) -> ScanBitmap? {
         switch filter {
         case .none:
-            return bitmap
+            return nil
         case .blackAndWhite:
             guard var gray = bitmap.gray, let levels = _Levels(gray) else { return nil }
             levels.stretch(&gray)
             return gray
         case .colorScan:
-            guard !bitmap.isGray else { return bitmap }
-            guard let gray = bitmap.gray, let levels = _Levels(gray) else { return nil }
+            guard !bitmap.isGray, let gray = bitmap.gray, let levels = _Levels(gray) else { return nil }
             var color = bitmap
             levels.stretch(&color)
             return color

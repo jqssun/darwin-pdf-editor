@@ -11,9 +11,7 @@ struct RGBA: Codable, Hashable {
     static let black = RGBA(0, 0, 0)
     static let red = RGBA(255, 0, 0)
     static let yellow = RGBA(255, 255, 0)
-    static let orange = RGBA(255, 128, 0)
-    static let green = RGBA(0, 255, 0)
-    static let violet = RGBA(162, 44, 255)
+    static let noteBackground = RGBA(254, 250, 192)
 
     init(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 255) {
         self.r = r / 255

@@ -36,6 +36,10 @@ final class Doc {
         order.map { Page(num: $0, doc: self) }
     }
 
+    var bookmarks: [Int] {
+        pages.enumerated().filter(\.element.isBookmarked).map(\.offset)
+    }
+
     func saved() throws -> Data {
         preparers.forEach { $0(self) }
         return try finishers.reduce(store.saved()) { try $1(self, $0) }
@@ -170,17 +174,19 @@ final class Doc {
         }
     }
 
-    func owner(of annot: Int) -> Page? {
+    func owner(of num: Int) -> Page? {
         if owners?.revision != store.revision {
             var map: [Int: Int] = [:]
             for page in pages {
-                for ref in store.array(page.dict["Annots"]) {
-                    if let num = ref.ref { map[num] = page.num }
+                let list = page.dict["Annots"]
+                if let ref = list?.ref { map[ref] = page.num }
+                for ref in store.array(list).compactMap(\.ref) {
+                    map[ref] = page.num
                 }
             }
             owners = (store.revision, map)
         }
-        return owners?.map[annot].flatMap(page(num:))
+        return owners?.map[num].flatMap(page(num:))
     }
 
     func destination(_ value: PDFValue?) -> (page: Int, point: CGPoint?)? {

@@ -2,10 +2,26 @@ import AppKit
 import Combine
 import CoreGraphics
 import os
+import SwiftUI
+
+enum PageDisplay: String, CaseIterable {
+    case continuous
+    case single
+    case twoPages
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .continuous: "Continuous Scroll"
+        case .single: "Single Page"
+        case .twoPages: "Two Pages"
+        }
+    }
+}
 
 @MainActor
 final class ReaderModel: ObservableObject {
     static let zoomKey = "PDFEditor.reader.zoom"
+    static let displayKey = "PDFEditor.reader.display"
 
     @Published private(set) var fileName = ""
     @Published private(set) var pageCount = 0
@@ -13,6 +29,11 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var contentSize = CGSize.zero
     @Published private(set) var zoom: CGFloat
     @Published private(set) var currentPage = 0
+    @Published var display: PageDisplay {
+        didSet { _redisplay(from: oldValue) }
+    }
+
+    @Published private(set) var contactSheet = false
     @Published var query = ""
     @Published var showsResults = false
     @Published private(set) var hits: [SearchHit] = []
@@ -21,14 +42,15 @@ final class ReaderModel: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var editor: DocumentEditor?
     var viewportSize: CGSize = .zero
-    private var pendingReveal: Int?
+    private var pendingReveal: (page: Int, rect: CGRect?)?
 
     private(set) var file: PDFFile?
     private var editorChanges: Set<AnyCancellable> = []
     private var source: Data?
     private(set) var documentGeneration = 0
     private(set) var cache = RenderStore()
-    private var pageSizes: [CGSize] = []
+    private(set) var pageSizes: [CGSize] = []
+    private var rows: [Range<Int>] = []
     private(set) var scheduler: ViewportScheduler?
     private var zoomPersistenceScheduled = false
     private var openTask: Task<Void, Never>?
@@ -63,6 +85,7 @@ final class ReaderModel: ObservableObject {
         self.textLoader = textLoader
         let stored = UserDefaults.standard.double(forKey: Self.zoomKey)
         zoom = stored == 0 ? 1 : PageLayout.clamp(CGFloat(stored))
+        display = UserDefaults.standard.string(forKey: Self.displayKey).flatMap(PageDisplay.init(rawValue:)) ?? .continuous
         memoryPressure.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 self?.relieveMemory()
@@ -131,17 +154,15 @@ final class ReaderModel: ObservableObject {
     }
 
     var fitWidthZoom: CGFloat? {
-        guard let widest = pageSizes.map(\.width).max(), widest > 0, viewportSize.width > 0 else { return nil }
-        return PageLayout.clamp((viewportSize.width - PageLayout.margin * 2) / widest)
+        PageLayout.fit(pageSizes: pageSizes, rows: rows, in: viewportSize)?.width
     }
 
     var fitPageZoom: CGFloat? {
-        guard let fit = fitWidthZoom, let tallest = pageSizes.map(\.height).max(), tallest > 0, viewportSize.height > 0 else { return nil }
-        return PageLayout.clamp(min(fit, (viewportSize.height - PageLayout.margin * 2) / tallest))
+        PageLayout.fit(pageSizes: pageSizes, rows: rows, in: viewportSize)?.page
     }
 
     func snapZoom(for zoom: CGFloat) -> CGFloat? {
-        guard let widest = pageSizes.map(\.width).max() else { return nil }
+        guard let widest = rows.map({ PageLayout.span(pageSizes[$0]).width }).max() else { return nil }
         return [fitWidthZoom, fitPageZoom]
             .compactMap(\.self)
             .filter { abs($0 - zoom) * widest <= 45 }
@@ -165,14 +186,33 @@ final class ReaderModel: ObservableObject {
         currentPage = page
     }
 
-    func reveal(page: Int) {
-        pendingReveal = page
+    func reveal(page: Int, rect: CGRect? = nil) {
+        currentPage = page
+        pendingReveal = (page, rect)
+        if display != .continuous {
+            relayout()
+        }
         objectWillChange.send()
     }
 
-    func consumeReveal() -> Int? {
+    func page(turning step: Int) -> Int? {
+        guard let row = _row, rows.indices.contains(row + step) else { return nil }
+        return rows[row + step].lowerBound
+    }
+
+    func consumeReveal() -> (page: Int, rect: CGRect?)? {
         defer { pendingReveal = nil }
         return pendingReveal
+    }
+
+    func toggleContactSheet() {
+        contactSheet.toggle()
+        if !contactSheet { reveal(page: currentPage) }
+    }
+
+    func openPage(_ page: Int) {
+        noteVisiblePage(page)
+        toggleContactSheet()
     }
 
     func relieveMemory() {
@@ -247,7 +287,7 @@ final class ReaderModel: ObservableObject {
             .store(in: &editorChanges)
         fileName = name
         currentPage = 0
-        pendingReveal = 0
+        pendingReveal = (0, nil)
         lastError = nil
         await search.prepare(forDocumentGeneration: generation)
     }
@@ -293,8 +333,24 @@ final class ReaderModel: ObservableObject {
         }
     }
 
+    private var _row: Int? {
+        rows.firstIndex { $0.contains(currentPage) } ?? rows.indices.last
+    }
+
+    private func _redisplay(from old: PageDisplay) {
+        guard display != old else { return }
+        UserDefaults.standard.set(display.rawValue, forKey: Self.displayKey)
+        relayout()
+        if let fit = display == .continuous ? fitWidthZoom : fitPageZoom {
+            setZoom(fit)
+        }
+        reveal(page: currentPage)
+    }
+
     private func relayout() {
-        let layout = PageLayout.layout(pageSizes: pageSizes, zoom: zoom)
+        rows = PageLayout.rows(count: pageSizes.count, display: display)
+        let shown = display == .continuous ? rows[...] : _row.map { rows[$0 ... $0] } ?? []
+        let layout = PageLayout.layout(pageSizes: pageSizes, rows: shown, zoom: zoom)
         frames = layout.frames
         contentSize = layout.content
     }

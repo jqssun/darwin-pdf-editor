@@ -145,11 +145,13 @@ final class EnhanceTool: PointerBacked {
 
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard enhanced[page] == nil, let scan = previews?.value(page) else { return }
-        context.saveGState()
-        context.concatenate(scan.ctm)
-        context.interpolationQuality = .high
-        context.draw(scan.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        context.restoreGState()
+        if let picture = scan.picture {
+            context.saveGState()
+            context.concatenate(picture.ctm)
+            context.interpolationQuality = .high
+            context.draw(picture.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            context.restoreGState()
+        }
         if let box = scan.box {
             context.fill(page.cropBox.union(box), outside: box, color: ContentTool.dim)
         }

@@ -19,13 +19,13 @@ final class DistanceTool: PageTool {
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         page = hit.page
         index = hit.index
-        from = session.snap(hit.point, from: nil, hit: hit)
+        from = session.snap(hit.point, from: nil, hit: hit).clamped(in: hit.page.cropBox)
         to = from
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
         guard let from, hit.page == page else { return }
-        to = session.snap(hit.point, from: from, hit: hit)
+        to = session.snap(hit.point, from: from, hit: hit).clamped(in: hit.page.cropBox)
         editor.redraw(page: index)
     }
 

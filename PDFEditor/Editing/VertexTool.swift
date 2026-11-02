@@ -79,7 +79,7 @@ class VertexTool: PageTool, ObservableObject {
         guard vertices.isEmpty else { return }
         page = hit.page
         index = hit.index
-        vertices = [snap(hit, from: nil)]
+        vertices = [_snap(hit)]
         editor.redraw(page: index)
     }
 
@@ -166,7 +166,7 @@ class VertexTool: PageTool, ObservableObject {
     }
 
     private func _snap(_ hit: PageHit) -> CGPoint {
-        snap(hit, from: dragging ? vertices[vertices.count - 2] : vertices.last)
+        snap(hit, from: dragging ? vertices[vertices.count - 2] : vertices.last).clamped(in: hit.page.cropBox)
     }
 
     private func _record(from old: [CGPoint], editor: DocumentEditor) {

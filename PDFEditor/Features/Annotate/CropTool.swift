@@ -52,15 +52,15 @@ final class CropTool: PageTool, ImageCropDelegate {
 
     func cropCommitted(_ crop: ImageCrop, editor: DocumentEditor) {
         _apply(editor: editor)
-        _finish(editor: editor)
+        editor.select([annotation])
     }
 
     func cropCancelled(_ crop: ImageCrop, editor: DocumentEditor) {
-        _finish(editor: editor)
+        editor.select([annotation])
     }
 
     func cropDeleted(_ crop: ImageCrop, editor: DocumentEditor) {
-        _finish(editor: editor)
+        editor.select([annotation])
         editor.pointer.delete(editor: editor)
     }
 
@@ -86,10 +86,5 @@ final class CropTool: PageTool, ImageCropDelegate {
             }
             target.rect = area
         }
-    }
-
-    private func _finish(editor: DocumentEditor) {
-        editor.use(editor.pointer)
-        editor.pointer.select(annotation, on: crop.index, editor: editor)
     }
 }

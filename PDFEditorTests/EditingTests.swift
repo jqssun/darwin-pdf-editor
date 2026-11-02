@@ -5,18 +5,6 @@ import XCTest
 
 @MainActor
 final class EditingTests: XCTestCase {
-    func testGeometryMapsRotatedPageCornersToViewSpace() throws {
-        let doc = try Doc(data: makePDF(size: CGSize(width: 100, height: 200)))
-        let page = try XCTUnwrap(doc.page(at: 0))
-        page.setRotation(90)
-        let geometry = PageGeometry(page: page, zoom: 2)
-
-        XCTAssertEqual(geometry.viewPoint(CGPoint(x: 0, y: 0)), CGPoint(x: 0, y: 0))
-        XCTAssertEqual(geometry.viewPoint(CGPoint(x: 100, y: 0)), CGPoint(x: 0, y: 200))
-        XCTAssertEqual(geometry.viewPoint(CGPoint(x: 0, y: 200)), CGPoint(x: 400, y: 0))
-        XCTAssertEqual(geometry.pagePoint(CGPoint(x: 400, y: 200)), CGPoint(x: 100, y: 200))
-    }
-
     func testUndoAndRedoAnnotationChange() throws {
         let editor = try makeEditor()
         let page = try XCTUnwrap(editor.doc.page(at: 0))

@@ -85,8 +85,28 @@ final class DocumentEditor: ObservableObject {
         tool = next
     }
 
+    func select(_ annots: [Annot]) {
+        use(pointer)
+        if let index = annots.first?.page?.index { pointer.select(annots, on: index, editor: self) }
+    }
+
     func textPage(at index: Int) -> PDFPage? {
         text.page(at: index)
+    }
+
+    func markedText(_ annot: Annot) -> String? {
+        guard let index = annot.page?.index, let page = textPage(at: index) else { return nil }
+        let rects = annot.quads.map(\.bounds)
+        let text = (rects.isEmpty ? [annot.rect] : rects)
+            .compactMap { page.selection(for: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return text.isEmpty ? nil : text
+    }
+
+    func summary(page index: Int) -> String {
+        let words = textPage(at: index)?.string?.split(whereSeparator: \.isWhitespace) ?? []
+        return words.isEmpty ? String(localized: "No Content") : String(words.joined(separator: " ").prefix(128))
     }
 
     func follow(_ link: Annot) {
@@ -193,6 +213,12 @@ final class DocumentEditor: ObservableObject {
         }
     }
 
+    func bookmark(_ pages: [Int], _ on: Bool) {
+        perform(on ? String(localized: "Add Bookmark") : String(localized: "Remove Bookmark")) {
+            pages.compactMap(doc.page(at:)).filter { $0.isBookmarked != on }.forEach { $0.isBookmarked = on }
+        }
+    }
+
     func redraw(page: Int) {
         pageChanged.send(page)
     }
@@ -254,6 +280,7 @@ final class DocumentEditor: ObservableObject {
             contentChanged.send()
         }
         pages.forEach(pageChanged.send)
+        pointer.prune(editor: self)
         objectWillChange.send()
     }
 

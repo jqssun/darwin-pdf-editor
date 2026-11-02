@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
+<linearGradient id="fres" gradientUnits="userSpaceOnUse" x1="196" y1="0" x2="828" y2="0">
+ <stop offset="0" stop-color="#fff" stop-opacity="0.42"/><stop offset="0.14" stop-color="#fff" stop-opacity="0.16"/>
+ <stop offset="0.5" stop-color="#fff" stop-opacity="0.07"/><stop offset="0.86" stop-color="#fff" stop-opacity="0.14"/>
+ <stop offset="1" stop-color="#fff" stop-opacity="0.36"/>
+</linearGradient>
+<linearGradient id="rise" gradientUnits="userSpaceOnUse" x1="0" y1="386" x2="0" y2="900">
+ <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity="0.2"/>
+</linearGradient>
+<linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="0" y1="386" x2="0" y2="788">
+ <stop offset="0" stop-color="#fff" stop-opacity="0.2"/><stop offset="1" stop-color="#fff" stop-opacity="0.85"/>
+</linearGradient></defs>
+<path d="M306,386 L196,788 A316,112 0 0 0 828,788 L718,386 Z" fill="url(#fres)"/>
+<path d="M306,386 L196,788 A316,112 0 0 0 828,788 L718,386 Z" fill="url(#rise)"/>
+<path d="M340,386 L238,758" stroke="#fff" stroke-opacity="0.22" stroke-width="10" stroke-linecap="round"/>
+<path d="M306,386 L196,788" stroke="url(#edge)" stroke-width="5"/>
+<path d="M718,386 L828,788" stroke="url(#edge)" stroke-width="5"/>
+<path d="M196,788 A316,112 0 0 1 828,788" fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="3"/>
+<path d="M196,788 A316,112 0 0 0 828,788" fill="none" stroke="#fff" stroke-opacity="0.95" stroke-width="6"/></svg>

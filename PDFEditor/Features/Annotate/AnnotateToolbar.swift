@@ -18,12 +18,7 @@ struct AnnotateToolbar: View {
     @ViewBuilder private func _button(_ tool: AnnotateTool) -> some View {
         switch tool {
         case .underline:
-            _toggle(tool, symbol: settings.underline == .squiggly ? "scribble" : tool.symbol)
-            _variants(tool) {
-                ForEach(UnderlineStyle.allCases, id: \.self) { style in
-                    Button(style.title) { Annotate.select(style, editor: editor, settings: settings) }
-                }
-            }
+            _toggle(tool, symbol: settings.squiggly ? "scribble" : tool.symbol)
         case .shapes:
             _toggle(tool, symbol: settings.shape.symbol)
             _variants(tool) {
@@ -80,14 +75,16 @@ struct AnnotateOptions: View {
                 Toggle("Variable Width", isOn: Binding(get: { settings[.pen].variable }, set: { settings[.pen].variable = $0 }))
                     .help("Vary Line Width with Pressure")
             }
+            if tool.button == .underline {
+                Toggle("Squiggly", isOn: Binding(get: { settings.squiggly }, set: {
+                    settings.squiggly = $0
+                    editor.use(Annotate.make(.underline, settings: settings), in: .annotate)
+                }))
+            }
         } else if let annotation = editor.pointer.selected, annotation.page != nil, let kind = ToolKind(annotation) {
             StyleControls(kind: kind, params: Binding(
                 get: { ToolParams(annotation, kind: kind, base: settings[kind]) },
-                set: { next in
-                    settings[kind].custom = next.custom
-                    settings[kind].fillCustom = next.fillCustom
-                    Properties.change(annotation, editor: editor) { next.apply(to: $0, kind: kind) }
-                }
+                set: { next in Properties.change(annotation, editor: editor) { next.apply(to: $0, kind: kind) } }
             ))
         }
     }
@@ -109,12 +106,13 @@ struct StyleControls: View {
 
     var body: some View {
         Group {
-            if let palette = kind.palette {
-                let title: LocalizedStringKey = kind.isShape ? "Border Color" : kind == .text ? "Text Color" : "Color"
-                _color(palette, title: title, $params.color, $params.custom)
+            if kind.hasColor {
+                ColorWell(color: $params.color)
+                    .help(kind.isShape ? "Border Color" : kind == .text ? "Text Color" : "Color")
             }
-            if let fill = kind.fillPalette {
-                _color(fill, title: kind == .text ? "Background Color" : "Fill Color", $params.fill, $params.fillCustom)
+            if kind.hasFill {
+                ColorWell(color: $params.fill)
+                    .help(kind == .text ? "Background Color" : "Fill Color")
             }
             if kind.hasHatch {
                 HatchControls(hatch: $params.hatch)
@@ -168,17 +166,6 @@ struct StyleControls: View {
         }
         .menuStyle(.borderlessButton)
     }
-
-    private func _color(_ palette: Palette, title: LocalizedStringKey, _ color: Binding<RGBA>, _ custom: Binding<RGBA>) -> some View {
-        Group {
-            if kind.isShape {
-                ColorWell(color: color)
-            } else {
-                PaletteView(palette: palette, color: color, custom: custom)
-            }
-        }
-        .help(title)
-    }
 }
 
 private struct HatchControls: View {
@@ -208,54 +195,5 @@ private struct HatchControls: View {
             settings.hatches = settings.hatches.map { $0.type == next.type ? next : $0 }
         }
         .disabled(hatch?.type.rotates != true)
-    }
-}
-
-struct PaletteView: View {
-    let palette: Palette
-    @Binding var color: RGBA
-    @Binding var custom: RGBA
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(palette.colors, id: \.self) { swatch in
-                Swatch(color: swatch, selected: swatch.near(color)) { color = swatch }
-            }
-            if palette.custom != nil {
-                Swatch(color: custom, selected: custom.near(color) && !palette.colors.contains { $0.near(color) }) { color = custom }
-                ColorPicker("Custom", selection: Binding(get: { Color(nsColor: custom.ns) }, set: {
-                    custom = RGBA(NSColor($0))
-                    color = custom
-                }))
-                .labelsHidden()
-            }
-        }
-    }
-}
-
-private struct Swatch: View {
-    let color: RGBA
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle().fill(Color(nsColor: color.visible ? color.ns : .white))
-                Circle().strokeBorder(Color.secondary.opacity(0.5))
-                if !color.visible {
-                    Path { path in
-                        path.move(to: CGPoint(x: 3, y: 13))
-                        path.addLine(to: CGPoint(x: 13, y: 3))
-                    }
-                    .stroke(.red, lineWidth: 1.5)
-                }
-                if selected {
-                    Circle().strokeBorder(Color.accentColor, lineWidth: 2).padding(-3)
-                }
-            }
-            .frame(width: 16, height: 16)
-        }
-        .buttonStyle(.plain)
     }
 }

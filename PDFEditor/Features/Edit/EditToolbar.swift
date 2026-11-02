@@ -30,9 +30,18 @@ struct EditOptions: View {
 
 private struct TextControls: View {
     @ObservedObject var session: EditSession
+    @AppStorage(EditSettings.lines) private var lines = false
 
     var body: some View {
         let style = session.typing
+        Picker("Edit By", selection: $lines) {
+            Text("Paragraph").tag(false)
+            Text("Line").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("Hold Option to switch")
         TextStyleControls(
             family: Binding(get: { style.font.familyName ?? "" }, set: { session.apply(.family($0)) }),
             size: Binding(get: { Double(style.font.pointSize) }, set: { session.apply(.size(CGFloat(max(1, $0)))) }),
@@ -40,9 +49,25 @@ private struct TextControls: View {
             italic: Binding(get: { style.italic }, set: { session.apply(.italic($0)) }),
             alignment: Binding(get: { TextAlign(style.alignment) }, set: { session.apply(.alignment($0.ns)) })
         )
-        ColorPicker("Text Color", selection: Binding(get: { Color(nsColor: style.color) }, set: { session.apply(.color(NSColor($0))) }))
-            .labelsHidden()
+        ColorWell(color: Binding(get: { RGBA(style.color) }, set: { session.apply(.color($0.ns)) }))
             .help("Text Color")
+        if session.text.isEditing {
+            RotateControls { session.text.rotate(left: $0) }
+            ToolButton(
+                "Vertical Text",
+                symbol: "arrow.left.and.right.text.vertical",
+                isOn: Binding(get: { session.text.isVertical }, set: { session.text.orient(vertical: $0) })
+            )
+        }
+    }
+}
+
+private struct RotateControls: View {
+    let rotate: (_ left: Bool) -> Void
+
+    var body: some View {
+        ToolButton("Rotate Left", symbol: "rotate.left") { rotate(true) }
+        ToolButton("Rotate Right", symbol: "rotate.right") { rotate(false) }
     }
 }
 
@@ -57,8 +82,7 @@ private struct ImageControls: View {
             Text("Select an area on a page for a new image to be inserted.")
                 .foregroundStyle(.secondary)
         } else {
-            ToolButton("Rotate Left", symbol: "rotate.left") { tool.rotate(left: true) }
-            ToolButton("Rotate Right", symbol: "rotate.right") { tool.rotate(left: false) }
+            RotateControls { tool.rotate(left: $0) }
             ToolButton("Crop", symbol: "crop") { tool.startCrop() }
             ToolButton("Replace", symbol: "photo.badge.arrow.down") { tool.replace() }
             ToolButton("Delete", symbol: "trash") { tool.delete() }

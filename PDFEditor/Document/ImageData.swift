@@ -25,6 +25,16 @@ extension CGImage {
     static func decoded(_ data: Data) -> CGImage? {
         CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
     }
+
+    @MainActor
+    func save(page index: Int) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        let file = NSApp.keyWindow?.representedURL?.deletingPathExtension().lastPathComponent
+        panel.nameFieldStringValue = String(localized: "Image from \(file ?? String(localized: "Untitled")), page \(index + 1)")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? data(as: .png)?.write(to: url)
+    }
 }
 
 extension NSImage {

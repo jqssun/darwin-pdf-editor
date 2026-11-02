@@ -37,12 +37,13 @@ enum AnnotateTool: String, CaseIterable {
     var key: KeyEquivalent? {
         switch self {
         case .highlight: "h"
+        case .underline: "u"
         case .strikethrough: "s"
         case .pen: "p"
         case .eraser: "e"
         case .text: "t"
         case .note: "n"
-        case .underline, .shapes, .stamp: nil
+        case .shapes, .stamp: nil
         }
     }
 }
@@ -56,21 +57,6 @@ enum AnnotateGroup: CaseIterable {
         case .draw: [.pen, .eraser, .text, .shapes]
         case .note: [.note, .stamp]
         }
-    }
-}
-
-enum UnderlineStyle: String, CaseIterable {
-    case straight, squiggly
-
-    var title: LocalizedStringKey {
-        switch self {
-        case .straight: "Underline"
-        case .squiggly: "Squiggly"
-        }
-    }
-
-    var key: KeyEquivalent? {
-        self == .straight ? "u" : nil
     }
 }
 
@@ -164,54 +150,18 @@ extension RGBA {
     }
 }
 
-struct Palette {
-    let colors: [RGBA]
-    let custom: RGBA?
-
-    static let highlight = Palette(colors: [.yellow, .red, .orange, .green], custom: .violet)
-    static let markup = Palette(colors: [.red, RGBA(0, 52, 146), RGBA(0, 128, 64), .orange], custom: .violet)
-    static let ink = Palette(colors: [.red, .black, RGBA(0, 128, 64), .orange], custom: .violet)
-    static let stroke = Palette(colors: [.red, .black, RGBA(0, 52, 146), RGBA(0, 128, 64)], custom: .orange)
-    static let shape = Palette(colors: [.clear, .red, .black, RGBA(0, 128, 64)], custom: .violet)
-    static let fill = Palette(colors: [.clear, .white, RGBA(180, 180, 180), RGBA(190, 255, 190)], custom: RGBA(173, 210, 255))
-    static let note = Palette(
-        colors: [
-            RGBA(255, 248, 147),
-            RGBA(255, 181, 174),
-            RGBA(247, 218, 174),
-            RGBA(210, 230, 185),
-            RGBA(173, 197, 250),
-            RGBA(171, 141, 246),
-            RGBA(214, 214, 214)
-        ],
-        custom: nil
-    )
-    static let noteBackground = RGBA(254, 250, 192)
-}
-
 enum ToolKind: String, CaseIterable {
     case highlight, underline, squiggly, strikethrough
     case pen, eraser, text
     case rect, ellipse, polygon, polyline, line, arrow, note
     case formText, date
 
-    var palette: Palette? {
-        switch self {
-        case .highlight: .highlight
-        case .underline, .squiggly, .strikethrough: .markup
-        case .pen: .ink
-        case .text, .polyline, .line, .arrow: .stroke
-        case .rect, .ellipse, .polygon: .shape
-        case .note: .note
-        case .eraser, .formText, .date: nil
-        }
+    var hasColor: Bool {
+        ![.eraser, .formText, .date].contains(self)
     }
 
-    var fillPalette: Palette? {
-        switch self {
-        case .rect, .ellipse, .polygon, .text: .fill
-        default: nil
-        }
+    var hasFill: Bool {
+        [.rect, .ellipse, .polygon, .text].contains(self)
     }
 
     var isShape: Bool {
@@ -248,19 +198,17 @@ enum ToolKind: String, CaseIterable {
 
     var defaults: ToolParams {
         switch self {
-        case .note: ToolParams(color: RGBA(252, 245, 164), custom: .violet)
-        case .rect, .ellipse, .polygon: ToolParams(color: Palette.shape.colors[1], custom: .violet)
-        case .formText, .date: ToolParams(color: .black, custom: .violet)
-        default: ToolParams(color: palette?.colors[0] ?? .black, custom: palette?.custom ?? .violet)
+        case .highlight: ToolParams(color: .yellow)
+        case .note: ToolParams(color: RGBA(252, 245, 164))
+        case .eraser, .formText, .date: ToolParams(color: .black)
+        default: ToolParams(color: .red)
         }
     }
 }
 
 struct ToolParams: Codable, Equatable {
     var color: RGBA
-    var custom: RGBA
     var fill = RGBA.clear
-    var fillCustom = Palette.fill.custom ?? .clear
     var width = 3.0
     var opacity = 1.0
     var font = "Helvetica"
@@ -297,8 +245,8 @@ final class AnnotateSettings: ObservableObject {
 
     let defaults: UserDefaults
     @Published private var params: [ToolKind: ToolParams] = [:]
-    @Published var underline: UnderlineStyle {
-        didSet { defaults.set(underline.rawValue, forKey: "PDFEditor.annotate.underline") }
+    @Published var squiggly: Bool {
+        didSet { defaults.set(squiggly, forKey: "PDFEditor.annotate.squiggly") }
     }
 
     @Published var shape: ShapeKind {
@@ -319,7 +267,7 @@ final class AnnotateSettings: ObservableObject {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        underline = defaults.string(forKey: "PDFEditor.annotate.underline").flatMap(UnderlineStyle.init) ?? .straight
+        squiggly = defaults.bool(forKey: "PDFEditor.annotate.squiggly")
         shape = defaults.string(forKey: "PDFEditor.annotate.shape").flatMap(ShapeKind.init) ?? .rect
         stamp = Self._load(StampChoice.self, key: "PDFEditor.annotate.stamp", from: defaults) ?? .text(StampStyle.standard[0])
         customStamps = Self._load([StampStyle].self, key: "PDFEditor.annotate.customStamps", from: defaults) ?? []

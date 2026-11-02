@@ -41,15 +41,6 @@ final class ViewportScheduler: @unchecked Sendable {
         queue.cancelAllOperations()
     }
 
-    #if DEBUG
-
-        func waitForIdle() async {
-            await withCheckedContinuation { continuation in
-                state.waitForIdle(continuation)
-            }
-        }
-    #endif
-
     private func submitLatest() {
         guard let snapshot = state.beginSubmission() else { return }
         cancel(state.prepare(snapshot))
@@ -84,7 +75,6 @@ final class ViewportScheduler: @unchecked Sendable {
             }
             queue.addOperation(operation)
         }
-        state.endSubmission()
     }
 
     private func cancel(_ operations: [BlockOperation]) {
@@ -121,10 +111,7 @@ private final class SchedulerState: @unchecked Sendable {
     private var generation = 0
     private var latest: ViewportSnapshot?
     private var submissionScheduled = false
-    private var isSubmitting = false
     private var pending: [RenderKey: PendingRender] = [:]
-    private var unfinishedOperations = 0
-    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     func replace(jobs: [RenderJob], deliver: @escaping RenderDelivery) -> Bool {
         lock.lock()
@@ -143,13 +130,10 @@ private final class SchedulerState: @unchecked Sendable {
         lock.lock()
         submissionScheduled = false
         guard let latest else {
-            let waiters = takeIdleWaitersIfNeeded()
             lock.unlock()
-            resume(waiters)
             return nil
         }
         self.latest = nil
-        isSubmitting = true
         lock.unlock()
         return latest
     }
@@ -192,7 +176,6 @@ private final class SchedulerState: @unchecked Sendable {
         defer { lock.unlock() }
         guard generation == snapshot.generation, pending[key] == nil else { return false }
         pending[key] = PendingRender(operation: operation, priority: priority, snapshot: snapshot)
-        unfinishedOperations += 1
         return true
     }
 
@@ -206,23 +189,12 @@ private final class SchedulerState: @unchecked Sendable {
         entry.deliver(request.key, duration)
     }
 
-    func endSubmission() {
-        lock.lock()
-        isSubmitting = false
-        let waiters = takeIdleWaitersIfNeeded()
-        lock.unlock()
-        resume(waiters)
-    }
-
     func complete(_ key: RenderKey, operation: BlockOperation) {
         lock.lock()
         if pending[key]?.operation === operation {
             pending.removeValue(forKey: key)
         }
-        unfinishedOperations -= 1
-        let waiters = takeIdleWaitersIfNeeded()
         lock.unlock()
-        resume(waiters)
     }
 
     func cancelAll() -> [BlockOperation] {
@@ -231,37 +203,7 @@ private final class SchedulerState: @unchecked Sendable {
         latest = nil
         let operations = pending.values.map(\.operation)
         pending.removeAll()
-        let waiters = takeIdleWaitersIfNeeded()
         lock.unlock()
-        resume(waiters)
         return operations
-    }
-
-    func waitForIdle(_ continuation: CheckedContinuation<Void, Never>) {
-        lock.lock()
-        guard !isIdle else {
-            lock.unlock()
-            continuation.resume()
-            return
-        }
-        idleWaiters.append(continuation)
-        lock.unlock()
-    }
-
-    private var isIdle: Bool {
-        !submissionScheduled && !isSubmitting && unfinishedOperations == 0
-    }
-
-    private func takeIdleWaitersIfNeeded() -> [CheckedContinuation<Void, Never>] {
-        guard isIdle, !idleWaiters.isEmpty else { return [] }
-        let waiters = idleWaiters
-        idleWaiters.removeAll()
-        return waiters
-    }
-
-    private func resume(_ waiters: [CheckedContinuation<Void, Never>]) {
-        for waiter in waiters {
-            waiter.resume()
-        }
     }
 }

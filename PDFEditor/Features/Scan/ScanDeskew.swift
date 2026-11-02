@@ -171,6 +171,6 @@ enum ScanDeskew {
             w: inner.height
         ), forKey: "inputRectangle")
         guard let output = crop.outputImage else { return nil }
-        return CIContext(options: [.workingColorSpace: NSNull()]).createCGImage(output, from: output.extent)
+        return CIContext().createCGImage(output, from: output.extent)
     }
 }

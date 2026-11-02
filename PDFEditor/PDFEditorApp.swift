@@ -46,6 +46,12 @@ struct EditorCommands: Commands {
     @FocusedObject private var model: ReaderModel?
 
     var body: some Commands {
+        CommandGroup(before: .toolbar) {
+            if let model {
+                ViewModeMenu(model: model)
+                Divider()
+            }
+        }
         CommandGroup(after: .toolbar) {
             Button("Zoom In") { model?.zoomIn() }
                 .keyboardShortcut("=")
@@ -68,6 +74,7 @@ struct EditorCommands: Commands {
 
 struct ToolsCommands: Commands {
     @FocusedObject private var editor: DocumentEditor?
+    @FocusedObject private var model: ReaderModel?
 
     var body: some Commands {
         CommandMenu("Tools") {
@@ -82,7 +89,16 @@ struct ToolsCommands: Commands {
                 if let editor { ArrangeMenu(editor: editor) }
             }
             .disabled(editor == nil)
+            Divider()
+            _bookmark
         }
+    }
+
+    private var _bookmark: some View {
+        let page = model?.currentPage ?? 0
+        return Button("Add Bookmark") { editor?.bookmark([page], true) }
+            .keyboardShortcut(editor?.mode == .edit ? nil : KeyboardShortcut("d"))
+            .disabled(editor == nil || model?.contactSheet != false)
     }
 
     @ViewBuilder private func _items(_ mode: EditorMode, _ editor: DocumentEditor) -> some View {

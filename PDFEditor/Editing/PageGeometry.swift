@@ -48,13 +48,9 @@ extension CGRect {
     }
 
     func clamped(in box: CGRect) -> CGRect {
-        var out = self
-        if width > box.width || height > box.height {
-            out.size = size.fitted(in: box).size
-        }
-        out.origin.x = min(max(out.minX, box.minX), box.maxX - out.width)
-        out.origin.y = min(max(out.minY, box.minY), box.maxY - out.height)
-        return out
+        let fit = width > box.width || height > box.height ? size.fitted(in: box).size : size
+        let room = CGRect(origin: box.origin, size: CGSize(width: box.width - fit.width, height: box.height - fit.height))
+        return CGRect(origin: CGPoint(x: minX, y: minY).clamped(in: room), size: fit)
     }
 }
 
@@ -69,5 +65,9 @@ extension CGSize {
 extension CGPoint {
     func distance(to other: CGPoint) -> CGFloat {
         hypot(other.x - x, other.y - y)
+    }
+
+    func clamped(in box: CGRect) -> CGPoint {
+        CGPoint(x: min(max(x, box.minX), box.maxX), y: min(max(y, box.minY), box.maxY))
     }
 }
