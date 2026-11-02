@@ -61,7 +61,7 @@ final class PDFFile: PageRendering, @unchecked Sendable {
     }
 
     private static func _open(_ data: Data, password: String) -> CGPDFDocument? {
-        let document = CGDataProvider(data: data as CFData).flatMap(CGPDFDocument.init)
+        let document = CGPDFDocument.open(data)
         if let document, document.isEncrypted, !document.isUnlocked {
             _ = document.unlockWithPassword(password)
         }

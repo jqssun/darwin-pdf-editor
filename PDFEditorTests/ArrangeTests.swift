@@ -68,7 +68,8 @@ final class ArrangeTests: XCTestCase {
     func testRotateLeftWritesRotateKeySwapsBoxAndUndoes() throws {
         let editor = try FormsFixture.editor(FormsFixture.blank())
         let page = try XCTUnwrap(editor.document.page(at: 0))
-        let stamp = ImageStamp.annotation(ObjectsFixture.halves(), in: CGRect(x: 100, y: 100, width: 80, height: 40), author: "Tester")
+        let stamp = ImageStamp.annotation(ObjectsFixture.halves(), author: "Tester")
+        stamp.bounds = CGRect(x: 100, y: 100, width: 80, height: 40)
         page.addAnnotation(stamp)
 
         Arrange.rotate([stamp], .left, editor: editor)
@@ -123,7 +124,7 @@ final class ArrangeTests: XCTestCase {
 
     func testFittedShrinksThenShifts() {
         let page = CGRect(x: 0, y: 0, width: 100, height: 100)
-        XCTAssertEqual(Arrange.fitted(CGRect(x: 90, y: -5, width: 20, height: 10), in: page), CGRect(x: 80, y: 0, width: 20, height: 10))
-        XCTAssertEqual(Arrange.fitted(CGRect(x: 10, y: 10, width: 200, height: 50), in: page), CGRect(x: 0, y: 10, width: 100, height: 25))
+        XCTAssertEqual(CGRect(x: 90, y: -5, width: 20, height: 10).clamped(in: page), CGRect(x: 80, y: 0, width: 20, height: 10))
+        XCTAssertEqual(CGRect(x: 10, y: 10, width: 200, height: 50).clamped(in: page), CGRect(x: 0, y: 10, width: 100, height: 25))
     }
 }

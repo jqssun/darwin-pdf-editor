@@ -21,7 +21,6 @@ extension PDFFileReader {
         var tail = trailer.filter { ["Root", "Info", "ID", "Encrypt"].contains($0.key) }
         let size = max(nextNumber, (changes.map(\.0).max() ?? 0) + 1)
         tail["Prev"] = .int(previous)
-        // coregraphics can't read classic xref sections chained to xref streams
         if !data[previous...].starts(with: Data("xref".utf8)) {
             offsets.append((size, start))
             offsets.sort { $0.0 < $1.0 }

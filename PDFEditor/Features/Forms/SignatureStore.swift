@@ -3,7 +3,7 @@ import Combine
 
 @MainActor
 final class SignatureStore: ObservableObject {
-    static let key = "myInkSignatures"
+    static let key = "PDFEditor.forms.signatures"
     static let shared = SignatureStore(defaults: .standard)
 
     @Published private(set) var mine: [any Signature]

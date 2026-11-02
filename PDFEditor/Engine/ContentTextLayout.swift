@@ -137,7 +137,7 @@ enum ContentTextLayout {
             let embedded = CTFontCreateWithFontDescriptor(descriptor, size, nil) as NSFont
             if FontResolver.canDisplay(text, with: embedded) { return embedded }
         }
-        return FontResolver.font(named: font.name, size: size) ?? NSFont(name: "Helvetica", size: size) ?? .systemFont(ofSize: size)
+        return FontResolver.font(named: font.name, size: size) ?? .systemFont(ofSize: size)
     }
 
     static func wide(_ text: String) -> Bool {

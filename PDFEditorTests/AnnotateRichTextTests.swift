@@ -58,8 +58,8 @@ final class AnnotateRichTextTests: XCTestCase {
 
         let data = try XCTUnwrap(editor.document.dataRepresentation())
         let raw = String(decoding: data, as: UTF8.self)
-        XCTAssertTrue(raw.contains("<p dir='ltr' style='text-align:center'>"))
-        XCTAssertTrue(raw.contains("font-weight:bold;font-style:normal;font-family:Helvetica;font-size:12.0pt'>Bold</span>"))
+        XCTAssertTrue(raw.contains("<p dir=\"ltr\" style=\"text-align:center\">"))
+        XCTAssertTrue(raw.contains("font-weight:bold;font-style:normal;font-family:Helvetica;font-size:12.0pt\">Bold</span>"))
         XCTAssertTrue(raw.contains("&amp; &lt;y&gt;"))
         XCTAssertTrue(raw.contains("/DS (font-family: Helvetica; font-size: 12pt; color: #FF0000)"))
 

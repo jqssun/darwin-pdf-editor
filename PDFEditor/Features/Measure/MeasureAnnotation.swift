@@ -24,10 +24,6 @@ class MeasureAnnotation: PDFAnnotation {
         fitting = false
     }
 
-    static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-        hypot(b.x - a.x, b.y - a.y)
-    }
-
     static func isMeasurement(_ annotation: PDFAnnotation) -> Bool {
         ["/LineDimension", "/PolygonDimension", "/PolyLineDimension"].contains(annotation.value(forAnnotationKey: Keys.intent) as? String)
     }
@@ -126,7 +122,7 @@ final class DistanceAnnotation: MeasureAnnotation {
     }
 
     override fileprivate func _caption(_ format: MeasureFormat) -> String {
-        format.length(Self.distance(from, to), units: false)
+        format.length(from.distance(to: to), units: false)
     }
 
     override fileprivate func _fit() {
@@ -212,7 +208,7 @@ final class PolyMeasureAnnotation: MeasureAnnotation {
     }
 
     static func perimeter(_ vertices: [CGPoint]) -> Double {
-        zip(vertices, vertices.dropFirst()).reduce(0.0) { $0 + Double(distance($1.0, $1.1)) }
+        zip(vertices, vertices.dropFirst()).reduce(0.0) { $0 + Double($1.0.distance(to: $1.1)) }
     }
 
     static func preview(_ kind: Kind, vertices: [CGPoint], in context: CGContext) {
@@ -253,12 +249,7 @@ struct MeasureCaption {
 
     init?(_ text: String?, color: NSColor) {
         guard let text, !text.isEmpty else { return nil }
-        let font = NSFont(name: "Helvetica", size: 12) ?? .systemFont(ofSize: 12)
-        let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor
-        ]
-        line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        line = FreeTextLayout.line(text, font: .standard, color: color)
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
@@ -305,7 +296,7 @@ private struct Dimension {
     let rotation: Int
 
     private var length: CGFloat {
-        MeasureAnnotation.distance(from, to)
+        from.distance(to: to)
     }
 
     private var angle: CGFloat {
@@ -358,7 +349,7 @@ private struct Dimension {
             CGPoint(x: 0, y: reach),
             CGPoint(x: length, y: reach)
         ]
-        var rect = _enclosing(local.map { $0.applying(place) })
+        var rect = CGRect(bounding: local.map { $0.applying(place) })
         if let caption {
             rect = rect.union(caption.frame(at: center.applying(place), angle: angle + flip, pill: false))
         }
@@ -430,7 +421,7 @@ private struct Outline {
     }
 
     var frame: CGRect {
-        var rect = _enclosing(vertices).insetBy(dx: -(width / 2 + 1), dy: -(width / 2 + 1))
+        var rect = CGRect(bounding: vertices).insetBy(dx: -(width / 2 + 1), dy: -(width / 2 + 1))
         if let caption, let center {
             rect = rect.union(caption.frame(at: center, angle: angle, pill: true))
         }
@@ -439,32 +430,14 @@ private struct Outline {
 
     func draw(in context: CGContext, color: NSColor, fill: NSColor?) {
         guard vertices.count > 1 else { return }
-        let path = CGMutablePath()
-        path.addLines(between: vertices)
-        if closed {
-            path.closeSubpath()
-        }
         context.saveGState()
         context.setLineWidth(width)
         context.setLineJoin(.round)
         context.setLineCap(.round)
-        if let fill {
-            context.addPath(path)
-            context.setFillColor(fill.cgColor)
-            context.fillPath()
-        }
-        context.addPath(path)
-        context.setStrokeColor(color.cgColor)
-        context.strokePath()
+        context.paint(Cloud.polygon(vertices, closed: closed, width: width, intensity: nil), fill: fill, hatch: nil, stroke: color)
         context.restoreGState()
         if let caption, let center {
             caption.draw(at: center, angle: angle, pill: true, in: context)
         }
     }
-}
-
-private func _enclosing(_ points: [CGPoint]) -> CGRect {
-    let xs = points.map(\.x), ys = points.map(\.y)
-    guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return .zero }
-    return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
 }

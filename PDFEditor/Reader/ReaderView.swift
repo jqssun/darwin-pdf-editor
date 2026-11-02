@@ -25,6 +25,12 @@ struct ReaderView: View {
                 status
             }
         }
+        .inspector(isPresented: $model.showsResults) {
+            SearchPanel(model: model)
+                .inspectorColumnWidth(min: 220, ideal: 260)
+        }
+        .searchable(text: $model.query, placement: .toolbar, prompt: Text("Find"))
+        .onSubmit(of: .search) { model.runSearch() }
         .toolbar { toolbar }
         .task {
             model.open(document.data, name: name, document: document.pdf, undoManager: undoManager)
@@ -68,7 +74,7 @@ struct ReaderView: View {
                 Image(systemName: "minus.magnifyingglass")
             }
             .help("Zoom Out")
-            Text(percent)
+            Text(model.zoomText)
                 .monospacedDigit()
                 .frame(width: 48)
             Button {
@@ -83,15 +89,5 @@ struct ReaderView: View {
                 ModePicker(editor: editor)
             }
         }
-        ToolbarItem(placement: .primaryAction) {
-            TextField("Find", text: $model.query)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 200)
-                .onSubmit { model.runSearch() }
-        }
-    }
-
-    private var percent: String {
-        "\(Int((model.zoom * 100).rounded()))%"
     }
 }

@@ -1,11 +1,6 @@
 import AppKit
 import PDFKit
 
-enum SignatureType: Int {
-    case mine = 1
-    case customer = 2
-}
-
 protocol Art {
     func draw(in rect: CGRect, context: CGContext)
 }
@@ -13,7 +8,6 @@ protocol Art {
 protocol Signature: NSObject, NSSecureCoding, Art {
     var uid: String { get }
     var size: CGSize { get }
-    var pdfScale: CGFloat { get }
 }
 
 enum SignatureDefaults {
@@ -30,8 +24,8 @@ enum SignatureDefaults {
 extension Signature {
     func fit(in rect: CGRect) -> CGAffineTransform {
         guard size.width > 0, size.height > 0 else { return .identity }
-        let k = min(rect.width / size.width, rect.height / size.height)
-        return CGAffineTransform(translationX: rect.midX - size.width * k / 2, y: rect.midY - size.height * k / 2).scaledBy(x: k, y: k)
+        let fit = size.fitted(in: rect)
+        return CGAffineTransform(translationX: fit.minX, y: fit.minY).scaledBy(x: fit.width / size.width, y: fit.height / size.height)
     }
 
     func thumbnail(height: CGFloat) -> NSImage {
@@ -63,33 +57,21 @@ final class InkSignature: NSObject, Signature {
     let paths: [[InkPoint]]
     let size: CGSize
     let color: NSColor
-    let width: CGFloat
-    let pdfScale: CGFloat
     let uid: String
 
-    init(
-        paths: [[InkPoint]],
-        size: CGSize,
-        color: NSColor,
-        width: CGFloat = SignatureDefaults.width,
-        pdfScale: CGFloat = SignatureDefaults.pdfScale,
-        uid: String = UUID().uuidString
-    ) {
+    init(paths: [[InkPoint]], size: CGSize, color: NSColor, uid: String = UUID().uuidString) {
         self.paths = paths
         self.size = size
         self.color = color
-        self.width = width
-        self.pdfScale = pdfScale
         self.uid = uid
     }
 
     convenience init?(strokes: [[InkPoint]], color: NSColor) {
         let points = strokes.flatMap(\.self)
         guard let pad = points.map(\.width).max().map({ $0 / 2 + 1 }) else { return nil }
-        let minX = points.map(\.x).min()! - pad, minY = points.map(\.y).min()! - pad
-        let maxX = points.map(\.x).max()! + pad, maxY = points.map(\.y).max()! + pad
-        let moved = strokes.map { $0.map { InkPoint(x: $0.x - minX, y: $0.y - minY, width: $0.width) } }
-        self.init(paths: moved, size: CGSize(width: maxX - minX, height: maxY - minY), color: color)
+        let box = CGRect(bounding: points.map(\.point)).insetBy(dx: -pad, dy: -pad)
+        let moved = strokes.map { $0.map { InkPoint(x: $0.x - box.minX, y: $0.y - box.minY, width: $0.width) } }
+        self.init(paths: moved, size: box.size, color: color)
     }
 
     required init?(coder: NSCoder) {
@@ -100,8 +82,6 @@ final class InkSignature: NSObject, Signature {
         paths = raw.map { $0.map { InkPoint(x: $0["x"] ?? 0, y: $0["y"] ?? 0, width: $0["width"] ?? SignatureDefaults.width) } }
         size = coder.decodeSize(forKey: "size")
         self.color = color
-        width = coder.decodeDouble(forKey: "width")
-        pdfScale = coder.decodeDouble(forKey: "pdfScale")
         self.uid = uid
     }
 
@@ -110,8 +90,6 @@ final class InkSignature: NSObject, Signature {
         coder.encode(raw as NSArray, forKey: "paths")
         coder.encode(size, forKey: "size")
         coder.encode(color, forKey: "color")
-        coder.encode(Double(width), forKey: "width")
-        coder.encode(Double(pdfScale), forKey: "pdfScale")
         coder.encode(uid as NSString, forKey: "uid")
     }
 
@@ -165,24 +143,13 @@ final class TextSignature: NSObject, Signature {
 
     let name: String
     let fontName: String
-    let fontSize: CGFloat
     let color: NSColor
-    let pdfScale: CGFloat
     let uid: String
 
-    init(
-        name: String,
-        fontName: String,
-        color: NSColor,
-        fontSize: CGFloat = SignatureDefaults.fontSize,
-        pdfScale: CGFloat = SignatureDefaults.pdfScale,
-        uid: String = UUID().uuidString
-    ) {
+    init(name: String, fontName: String, color: NSColor, uid: String = UUID().uuidString) {
         self.name = name
         self.fontName = fontName
-        self.fontSize = fontSize
         self.color = color
-        self.pdfScale = pdfScale
         self.uid = uid
     }
 
@@ -193,30 +160,26 @@ final class TextSignature: NSObject, Signature {
               let uid = coder.decodeObject(of: NSString.self, forKey: "uid") as String? else { return nil }
         self.name = name
         fontName = font
-        fontSize = coder.decodeDouble(forKey: "fontSize")
         self.color = color
-        pdfScale = coder.decodeDouble(forKey: "pdfScale")
         self.uid = uid
     }
 
     func encode(with coder: NSCoder) {
         coder.encode(name as NSString, forKey: "name")
         coder.encode(fontName as NSString, forKey: "fontName")
-        coder.encode(Double(fontSize), forKey: "fontSize")
         coder.encode(color, forKey: "color")
-        coder.encode(Double(pdfScale), forKey: "pdfScale")
         coder.encode(uid as NSString, forKey: "uid")
     }
 
     var size: CGSize {
-        let line = _line(size: fontSize)
+        let line = _line(size: SignatureDefaults.fontSize)
         let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
         return CGSize(width: ceil(bounds.width) + 2, height: ceil(bounds.height) + 2)
     }
 
     func draw(in rect: CGRect, context: CGContext) {
         let transform = fit(in: rect)
-        let line = _line(size: fontSize)
+        let line = _line(size: SignatureDefaults.fontSize)
         let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
         context.saveGState()
         context.concatenate(transform)
@@ -238,27 +201,23 @@ final class ImageSignature: NSObject, Signature {
     }
 
     let image: CGImage
-    let pdfScale: CGFloat
     let uid: String
 
-    init(image: CGImage, pdfScale: CGFloat = SignatureDefaults.pdfScale, uid: String = UUID().uuidString) {
+    init(image: CGImage, uid: String = UUID().uuidString) {
         self.image = image
-        self.pdfScale = pdfScale
         self.uid = uid
     }
 
     required init?(coder: NSCoder) {
         guard let data = coder.decodeObject(of: NSData.self, forKey: "imageData") as Data?,
-              let image = NSBitmapImageRep(data: data)?.cgImage,
+              let image = CGImage.decoded(data),
               let uid = coder.decodeObject(of: NSString.self, forKey: "uid") as String? else { return nil }
         self.image = image
-        pdfScale = coder.decodeDouble(forKey: "pdfScale")
         self.uid = uid
     }
 
     func encode(with coder: NSCoder) {
-        coder.encode(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) as NSData?, forKey: "imageData")
-        coder.encode(Double(pdfScale), forKey: "pdfScale")
+        coder.encode(image.data(as: .png) as NSData?, forKey: "imageData")
         coder.encode(uid as NSString, forKey: "uid")
     }
 

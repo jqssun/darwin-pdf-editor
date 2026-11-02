@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 
 struct ScanCommands: Commands {
-    @FocusedObject private var model: ReaderModel?
     @Environment(\.newDocument) private var newDocument
 
     var body: some Commands {
@@ -19,19 +18,19 @@ struct ScanCommands: Commands {
                 open(data)
             }
         }
-        CommandMenu("Scan") {
-            ForEach(ScanTool.allCases) { tool in
-                Button(tool.name) {
-                    guard let editor = model?.editor else { return }
-                    editor.choose(.scan)
-                    ScanSession.of(editor).tool = tool
-                }
-            }
-            .disabled(model?.editor == nil)
-        }
     }
 
     private func _open(_ data: Data) {
         newDocument { PDFFileDocument(data: data) }
+    }
+}
+
+struct ScanMenu: View {
+    let editor: DocumentEditor
+
+    var body: some View {
+        ForEach(ScanTool.allCases) { tool in
+            Button(tool.name) { editor.session(ScanSession.self).select(tool) }
+        }
     }
 }

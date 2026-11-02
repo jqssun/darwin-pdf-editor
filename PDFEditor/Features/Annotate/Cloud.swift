@@ -18,7 +18,7 @@ enum Cloud {
         let plain = ellipse ? CGPath(ellipseIn: rect, transform: nil) : CGPath(rect: rect, transform: nil)
         guard let intensity, !rect.isEmpty else { return plain }
         let r = _radius(width: width, intensity: intensity, ellipse: ellipse)
-        return _polygon(ellipse ? _ellipse(rect, radius: r) : _corners(rect), radius: r) ?? plain
+        return _polygon(ellipse ? _ellipse(rect, radius: r) : rect.corners, radius: r) ?? plain
     }
 
     static func polygon(_ vertices: [CGPoint], closed: Bool, width: CGFloat, intensity: Double?) -> CGPath {
@@ -32,7 +32,7 @@ enum Cloud {
 
     static func frame(_ vertices: [CGPoint], width: CGFloat, intensity: Double?) -> CGRect {
         let pad = width / 2 + (intensity.map { _radius(width: width, intensity: $0, ellipse: false) } ?? 0)
-        return Geometry.box(vertices).insetBy(dx: -pad, dy: -pad)
+        return CGRect(bounding: vertices).insetBy(dx: -pad, dy: -pad)
     }
 
     private static func _polygon(_ vertices: [CGPoint], radius: CGFloat) -> CGPath? {
@@ -134,16 +134,7 @@ enum Cloud {
     }
 
     private static func _frame(_ a: CGPoint, _ b: CGPoint) -> (CGFloat, CGAffineTransform) {
-        (hypot(b.x - a.x, b.y - a.y), CGAffineTransform(translationX: a.x, y: a.y).rotated(by: atan2(b.y - a.y, b.x - a.x)))
-    }
-
-    private static func _corners(_ rect: CGRect) -> [CGPoint] {
-        [
-            CGPoint(x: rect.minX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.maxY),
-            CGPoint(x: rect.minX, y: rect.maxY)
-        ]
+        (a.distance(to: b), CGAffineTransform(translationX: a.x, y: a.y).rotated(by: atan2(b.y - a.y, b.x - a.x)))
     }
 
     private static func _ellipse(_ rect: CGRect, radius r: CGFloat) -> [CGPoint] {

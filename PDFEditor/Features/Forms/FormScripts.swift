@@ -377,7 +377,7 @@ final class FormScripts {
         }
         let info = Bundle.main.infoDictionary
         let names: [String: Any] = [
-            "fieldProperties": FormLibrary.fieldProperties.filter { $0 != "doc" }, "fieldMethods": FormLibrary.fieldMethods,
+            "fieldProperties": FormLibrary.fieldProperties, "fieldMethods": FormLibrary.fieldMethods,
             "docMethods": FormLibrary.docMethods, "docProperties": FormLibrary.docProperties,
             "app": [
                 "language": "ENU", "platform": "MAC", "viewerType": info?["CFBundleName"] as? String ?? "",
@@ -415,7 +415,7 @@ final class FormScripts {
     private typealias _Terminate = @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool
     private typealias _SetLimit = @convention(c) (JSContextGroupRef?, Double, _Terminate?, UnsafeMutableRawPointer?) -> Void
 
-    /// cpu time based 
+    /// cpu time based
     private static func _limit(_ context: JSContext) {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else { return }
         unsafeBitCast(symbol, to: _SetLimit.self)(JSContextGetGroup(context.jsGlobalContextRef), limit, { _, _ in true }, nil)

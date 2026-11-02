@@ -14,14 +14,14 @@ struct XFAForm {
     private let data: XMLDocument?
 
     init?(_ reader: PDFFileReader) {
-        let xfa = reader.resolve(reader.dict(reader.dict(reader.trailer["Root"])["AcroForm"])["XFA"])
+        let xfa = reader.resolve(reader.acroForm["XFA"])
         var packets: [String: Data] = [:]
         var refs: [String: Int] = [:]
         if let items = xfa.array {
             for pair in stride(from: 0, to: items.count - 1, by: 2) {
                 guard let name = reader.resolve(items[pair]).text, let body = try? reader.decoded(items[pair + 1]) else { continue }
                 packets[name] = body
-                if case let .ref(num, _) = items[pair + 1] { refs[name] = num }
+                if let num = items[pair + 1].ref { refs[name] = num }
             }
         } else if let whole = try? reader.decoded(xfa), let xdp = try? XMLDocument(data: whole) {
             for case let packet as XMLElement in xdp.rootElement()?.children ?? [] {
@@ -54,7 +54,7 @@ struct XFAForm {
         }
         guard changed else { return file }
         let packet = Data(root.xmlString(options: .nodePreserveAll).utf8)
-        return reader.appending([(num, .stream(["Filter": .name("FlateDecode")], PDFFileReader.deflate(packet)))], to: file)
+        return reader.appending([(num, .flate(packet))], to: file)
     }
 
     /// acroform values held by datasets
@@ -127,7 +127,7 @@ private struct _AcroField {
             }
         }
         walk(
-            reader.resolve(reader.dict(reader.dict(reader.trailer["Root"])["AcroForm"])["Fields"]).array ?? [],
+            reader.resolve(reader.acroForm["Fields"]).array ?? [],
             prefix: "",
             inherited: [:],
             depth: 0

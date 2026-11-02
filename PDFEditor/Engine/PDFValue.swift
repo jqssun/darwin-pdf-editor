@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 indirect enum PDFValue: Equatable {
@@ -49,6 +50,22 @@ indirect enum PDFValue: Equatable {
 
     var numbers: [Double]? {
         array?.compactMap(\.number)
+    }
+
+    var ref: Int? {
+        if case let .ref(num, _) = self { num } else { nil }
+    }
+
+    var rect: CGRect? {
+        numbers.flatMap(CGRect.init(pdf:))
+    }
+
+    var matrix: CGAffineTransform? {
+        numbers.flatMap(CGAffineTransform.init(pdf:))
+    }
+
+    static func flate(_ data: Data, _ entries: [String: PDFValue] = [:]) -> PDFValue {
+        .stream(entries.merging(["Filter": .name("FlateDecode")]) { $1 }, PDFFileReader.deflate(data))
     }
 
     subscript(key: String) -> PDFValue? {
@@ -138,5 +155,19 @@ extension PDFValue {
             out.append(contentsOf: Array(String(format: "%02X", byte).utf8))
         }
         out.append(UInt8(ascii: ">"))
+    }
+}
+
+extension CGRect {
+    init?(pdf box: [Double]) {
+        guard box.count == 4 else { return nil }
+        self.init(x: min(box[0], box[2]), y: min(box[1], box[3]), width: abs(box[2] - box[0]), height: abs(box[3] - box[1]))
+    }
+}
+
+extension CGAffineTransform {
+    init?(pdf numbers: [Double]) {
+        guard numbers.count == 6 else { return nil }
+        self.init(a: numbers[0], b: numbers[1], c: numbers[2], d: numbers[3], tx: numbers[4], ty: numbers[5])
     }
 }

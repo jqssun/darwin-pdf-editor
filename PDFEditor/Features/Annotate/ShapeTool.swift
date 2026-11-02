@@ -47,7 +47,7 @@ final class ShapeTool: AnnotatingTool {
         }
         self.page = nil
         var (a, b) = (start, current)
-        if hypot(b.x - a.x, b.y - a.y) < 2 / hit.zoom {
+        if a.distance(to: b) < 2 / hit.zoom {
             let half = Self.defaultSize / 2
             (a, b) = kind.isLine ? (CGPoint(x: a.x - half, y: a.y), CGPoint(x: a.x + half, y: a.y)) : (
                 CGPoint(x: a.x - half, y: a.y - half),
@@ -55,7 +55,7 @@ final class ShapeTool: AnnotatingTool {
             )
         }
         let annotation = make(from: a, to: b, params: settings[kind.params], author: settings.author)
-        Annotate.add([annotation], to: page, index: editor.document.index(for: page), name: kind.params.name, editor: editor)
+        editor.add([annotation], to: page, name: kind.params.name)
     }
 
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
@@ -64,7 +64,7 @@ final class ShapeTool: AnnotatingTool {
         params.prepare(context)
         guard !kind.isLine else { return context.strokeLineSegments(between: [start, current]) }
         let path = Cloud.outline(
-            Geometry.box([start, current]),
+            CGRect(bounding: [start, current]),
             ellipse: kind == .ellipse,
             width: params.width,
             intensity: params.cloud
@@ -76,7 +76,7 @@ final class ShapeTool: AnnotatingTool {
         let border = PDFBorder(width: params.width, dash: params.border.dash)
         guard kind.isLine else {
             let margin = Cloud.margin(width: params.width, intensity: params.cloud, ellipse: kind == .ellipse)
-            let bounds = Geometry.box([a, b]).insetBy(dx: -margin, dy: -margin)
+            let bounds = CGRect(bounding: [a, b]).insetBy(dx: -margin, dy: -margin)
             let annotation = StyledAnnotation(kind == .rect ? .square : .circle, bounds: bounds, author: author)
             annotation.stroke = params.color
             annotation.fill = params.fill
@@ -88,7 +88,7 @@ final class ShapeTool: AnnotatingTool {
             return annotation
         }
         let pad = params.width * 4 + 2
-        let box = Geometry.box([a, b]).insetBy(dx: -pad, dy: -pad)
+        let box = CGRect(bounding: [a, b]).insetBy(dx: -pad, dy: -pad)
         let annotation = StyledAnnotation(.line, bounds: box, author: author)
         annotation.startPoint = CGPoint(x: a.x - box.minX, y: a.y - box.minY)
         annotation.endPoint = CGPoint(x: b.x - box.minX, y: b.y - box.minY)

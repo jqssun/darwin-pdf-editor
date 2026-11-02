@@ -5,7 +5,7 @@ enum Encryption {
     static func restored(_ data: Data, source: Data, password: String) -> Data {
         guard let original = try? PDFFileReader(data: source, password: password), let security = original.security,
               let encrypt = original.trailer["Encrypt"], let saved = try? PDFFileReader(data: data) else { return data }
-        let reused = if case let .ref(num, _) = saved.trailer["Encrypt"] { num } else { saved.nextNumber }
+        let reused = saved.trailer["Encrypt"]?.ref ?? saved.nextNumber
         var writer = PDFFileWriter()
         for num in 1 ... max(reused, saved.nextNumber - 1) {
             var value = saved.objects[num] ?? .null

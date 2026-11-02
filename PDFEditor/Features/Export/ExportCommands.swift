@@ -7,19 +7,13 @@ struct ExportCommands: Commands {
         CommandGroup(after: .saveItem) {
             Group {
                 Button("Save as Flattened…") { actions.saveFlattened() }
-                Button("Reduce File Size...") { actions.reduceFileSize() }
+                Button("Reduce File Size…") { actions.reduceFileSize() }
                 Menu("Export To") {
-                    Button("Word Document...") { actions.export(.word) }
-                    Button("Excel Spreadsheet...") { actions.export(.excel) }
-                        .disabled(!ExportFormat.excel.isAvailable)
-                        .help(ExportFormat.offlineHelp)
-                    Button("PowerPoint Presentation...") { actions.export(.powerPoint) }
-                        .disabled(!ExportFormat.powerPoint.isAvailable)
-                        .help(ExportFormat.offlineHelp)
-                    Button("Image...") { actions.export(.lastImage) }
-                    Button("Text...") { actions.export(.text) }
-                    Button("HTML...") { actions.export(.html) }
-                    Button("Rich Text Format...") { actions.export(.rtf) }
+                    Button("Word Document…") { actions.export(.word) }
+                    Button("Image…") { actions.export(.lastImage) }
+                    Button("Text…") { actions.export(.text) }
+                    Button("HTML…") { actions.export(.html) }
+                    Button("Rich Text Format…") { actions.export(.rtf) }
                 }
                 Menu("Export Annotation Summary as…") {
                     Button("HTML") { actions.exportSummary(.html) }
@@ -28,8 +22,8 @@ struct ExportCommands: Commands {
                 }
             }
             .disabled(model?.editor == nil)
-            Button("Merge Files...") { actions.mergeFiles() }
-            Button("Set Password...") { actions.setPassword() }
+            Button("Merge Files…") { actions.mergeFiles() }
+            Button("Set Password…") { actions.setPassword() }
                 .disabled(model?.editor == nil)
         }
         CommandGroup(replacing: .printItem) {

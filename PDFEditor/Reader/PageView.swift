@@ -7,6 +7,22 @@ final class PageView: NSView {
         }
     }
 
+    var accessory: NSView? {
+        didSet {
+            guard accessory !== oldValue else { return }
+            if let oldValue {
+                let focused = (window?.firstResponder as? NSView)?.isDescendant(of: oldValue) == true
+                oldValue.removeFromSuperview()
+                if focused { window?.makeFirstResponder(superview) }
+            }
+            if let accessory {
+                accessory.frame = bounds
+                accessory.autoresizingMask = [.width, .height]
+                addSubview(accessory)
+            }
+        }
+    }
+
     private(set) var detailKey: RenderKey?
     let overlay = AnnotationOverlay()
     private let detail = BitmapView()
@@ -78,6 +94,7 @@ final class PageView: NSView {
         thumbnail = nil
         detail.image = nil
         overlay.page = nil
+        accessory = nil
         detailKey = nil
         detailRect = .zero
     }

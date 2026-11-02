@@ -64,7 +64,7 @@ final class MeasureToolTests: XCTestCase {
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
         let editor = DocumentEditor(document: document, undoManager: undoManager)
-        let session = MeasureSession(editor: editor)
+        let session = editor.session(MeasureSession.self)
         session.change(format ?? millimeters, name: "Setup")
         undoManager.removeAllActions()
         return try (editor, session, XCTUnwrap(document.page(at: 0)))
@@ -96,21 +96,6 @@ final class MeasureToolTests: XCTestCase {
             pressure: 1
         )!
         return PageHit(page: page, index: index, point: CGPoint(x: x, y: y), zoom: zoom, event: event)
-    }
-
-    private func key(_ code: UInt16) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "x",
-            charactersIgnoringModifiers: "x",
-            isARepeat: false,
-            keyCode: code
-        ))
     }
 
     private func value(_ annotation: PDFAnnotation, _ key: String) -> Any? {

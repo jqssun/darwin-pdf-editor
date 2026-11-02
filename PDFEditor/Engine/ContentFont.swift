@@ -12,8 +12,6 @@ final class ContentFont {
     let subtype: String
     let ascent: Double
     let descent: Double
-    let isBold: Bool
-    let isItalic: Bool
     let vertical: Bool
     let program: Data?
     private let widths: [UInt32: Double]
@@ -37,10 +35,6 @@ final class ContentFont {
         let descriptor = reader.dict((isType0 ? descendant : dict)["FontDescriptor"])
         scale = subtype == "Type3" ? (reader.resolve(dict["FontMatrix"]).numbers?.first ?? 0.001) : 0.001
         let flags = reader.resolve(descriptor["Flags"]).int ?? 0
-        let lower = name.lowercased()
-        isBold = flags & (1 << 18) != 0 || (reader.resolve(descriptor["FontWeight"]).number ?? 400) >= 600 || lower.contains("bold")
-            || lower.contains("black") || lower.contains("heavy")
-        isItalic = flags & (1 << 6) != 0 || lower.contains("italic") || lower.contains("oblique")
         if subtype == "Type3", let box = reader.resolve(dict["FontBBox"]).numbers, box.count == 4 {
             ascent = box[3] * scale * 1000
             descent = box[1] * scale * 1000

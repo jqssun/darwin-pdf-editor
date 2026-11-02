@@ -1,29 +1,5 @@
 import AppKit
 
-struct InkSmoother {
-    private var x: Butterworth
-    private var y: Butterworth
-    private var width: Butterworth
-    private var primed = false
-
-    init(stylus: Bool) {
-        let stages = stylus ? Butterworth.stylus : Butterworth.finger
-        x = Butterworth(stages)
-        y = Butterworth(stages)
-        width = Butterworth(stages)
-    }
-
-    mutating func add(_ point: InkPoint) -> InkPoint {
-        if !primed {
-            primed = true
-            x.prime(point.x, count: 100)
-            y.prime(point.y, count: 100)
-            width.prime(point.width, count: 10)
-        }
-        return InkPoint(x: x(point.x), y: y(point.y), width: width(point.width))
-    }
-}
-
 final class InkCanvas: NSView {
     static let zoom: CGFloat = 3
 
@@ -34,9 +10,8 @@ final class InkCanvas: NSView {
     var onChange: (() -> Void)?
     var onTrackpadEnd: (() -> Void)?
     private(set) var strokes: [[InkPoint]] = []
-    private var smoother = InkSmoother(stylus: false)
-    private var last: InkPoint?
-    private var pressure: CGFloat = 1
+    private var pressure = InkPressure()
+    private var lastPressure: NSEvent?
     private var trackpad = false
 
     override var acceptsFirstResponder: Bool {
@@ -92,12 +67,12 @@ final class InkCanvas: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard !trackpad else { return }
-        _begin(convert(event.locationInWindow, from: nil), stylus: event.subtype == .tabletPoint, pressure: event.pressure)
+        _begin(convert(event.locationInWindow, from: nil), factor: InkPressure.factor(event, pressure: lastPressure))
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard !trackpad else { return }
-        _add(convert(event.locationInWindow, from: nil), pressure: event.pressure)
+        _add(convert(event.locationInWindow, from: nil), factor: InkPressure.factor(event, pressure: lastPressure))
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -106,17 +81,17 @@ final class InkCanvas: NSView {
     }
 
     override func pressureChange(with event: NSEvent) {
-        pressure = CGFloat(event.pressure)
+        lastPressure = event
     }
 
     override func touchesBegan(with event: NSEvent) {
         guard let point = _touch(event) else { return }
-        _begin(point, stylus: false, pressure: 1)
+        _begin(point, factor: InkPressure.factor(raw: 1))
     }
 
     override func touchesMoved(with event: NSEvent) {
         guard let point = _touch(event) else { return }
-        _add(point, pressure: 1)
+        _add(point, factor: InkPressure.factor(raw: 1))
     }
 
     override func touchesEnded(with event: NSEvent) {
@@ -138,31 +113,23 @@ final class InkCanvas: NSView {
         return CGPoint(x: touch.normalizedPosition.x * bounds.width, y: touch.normalizedPosition.y * bounds.height)
     }
 
-    private func _begin(_ point: CGPoint, stylus: Bool, pressure: Float) {
-        smoother = InkSmoother(stylus: stylus)
-        self.pressure = CGFloat(pressure)
+    private func _begin(_ point: CGPoint, factor: CGFloat) {
+        pressure = InkPressure()
         strokes.append([])
-        _add(point, pressure: pressure)
+        _add(point, factor: factor)
     }
 
-    private func _add(_ point: CGPoint, pressure: Float) {
+    private func _add(_ point: CGPoint, factor: CGFloat) {
         guard !strokes.isEmpty else { return }
-        if pressure > 0 {
-            self.pressure = CGFloat(pressure)
-        }
-        let raw = InkPoint(point: point, width: SignatureDefaults.width * Self.zoom * (0.4 + 0.6 * self.pressure))
-        last = raw
-        strokes[strokes.count - 1].append(smoother.add(raw))
+        strokes[strokes.count - 1].append(InkPoint(
+            point: point,
+            width: pressure.width(SignatureDefaults.width * Self.zoom, factor: factor)
+        ))
         needsDisplay = true
     }
 
-    /// filter settle on release point
     private func _finish() {
-        guard let last, !strokes.isEmpty else { return }
-        for _ in 0 ..< 10 {
-            strokes[strokes.count - 1].append(smoother.add(last))
-        }
-        self.last = nil
+        guard !strokes.isEmpty else { return }
         needsDisplay = true
         onChange?()
     }

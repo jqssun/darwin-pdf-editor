@@ -17,7 +17,7 @@ enum Exporter {
     }
 
     static func text(of document: PDFDocument, as format: ExportFormat) throws -> Data {
-        let pages = (0 ..< document.pageCount).compactMap(document.page(at:))
+        let pages = document.pages
         guard pages.contains(where: { $0.string?.contains { !$0.isWhitespace } == true }) else { throw ExportError.noText }
         guard let type = format.documentType else {
             return Data(pages.map { ($0.string ?? "") + pageBreak }.joined().utf8)
@@ -40,20 +40,7 @@ enum Exporter {
 
     static func image(of page: PDFPage, as format: ExportFormat) throws -> Data {
         let (width, height) = pixelSize(of: page)
-        let space = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: space,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        context.setFillColor(.white)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let context = CGContext.paper(width: width, height: height) else { throw CocoaError(.fileWriteUnknown) }
         context.scaleBy(x: dpi / 72, y: dpi / 72)
         page.draw(with: .cropBox, to: context)
         guard let data = context.makeImage()?.data(as: format.type, quality: format == .jpg ? jpegQuality : nil) else {

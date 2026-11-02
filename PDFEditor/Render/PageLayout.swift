@@ -38,19 +38,8 @@ enum PageLayout {
 
     static func intersectingFrames(_ frames: [PageFrame], region: CGRect) -> [PageFrame] {
         guard !frames.isEmpty, !region.isNull, !region.isEmpty else { return [] }
-        var lower = 0
-        var upper = frames.count
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if frames[middle].rect.maxY <= region.minY {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-
         var intersecting: [PageFrame] = []
-        for frame in frames[lower...] {
+        for frame in frames[_first(frames) { $0.maxY > region.minY }...] {
             if frame.rect.minY >= region.maxY { break }
             if frame.rect.intersects(region) {
                 intersecting.append(frame)
@@ -60,16 +49,22 @@ enum PageLayout {
     }
 
     static func frameIndex(containingY y: CGFloat, frames: [PageFrame]) -> Int? {
+        let index = _first(frames) { $0.maxY >= y }
+        return index < frames.count ? index : nil
+    }
+
+    /// binary search
+    private static func _first(_ frames: [PageFrame], where test: (CGRect) -> Bool) -> Int {
         var lower = 0
         var upper = frames.count
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            if frames[middle].rect.maxY < y {
-                lower = middle + 1
-            } else {
+            if test(frames[middle].rect) {
                 upper = middle
+            } else {
+                lower = middle + 1
             }
         }
-        return lower < frames.count ? lower : nil
+        return lower
     }
 }

@@ -14,19 +14,9 @@ enum FindRedact {
         var out: [Int: [CGRect]] = [:]
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return out }
         for selection in document.findString(query, withOptions: [.caseInsensitive]) {
-            for page in selection.pages {
-                let rects = selection.selectionsByLine().filter { $0.pages.contains(page) }.map { $0.bounds(for: page) }
-                out[document.index(for: page), default: []] += rects
-            }
+            out.merge(selection.lineRects(in: document), uniquingKeysWith: +)
         }
         return out
-    }
-
-    @discardableResult
-    static func redact(_ matches: [Int: [CGRect]], style: RedactStyle, editor: DocumentEditor) -> Int {
-        let session = EditSession(editor: editor)
-        let edits = matches.keys.sorted().compactMap { session.redaction(matches[$0] ?? [], on: $0, text: true, style: style) }
-        return session.commit(edits, name: String(localized: "Redact"))?.count ?? 0
     }
 }
 
@@ -45,7 +35,7 @@ private struct FindRedactView: View {
             TextField("Find", text: $query)
                 .onSubmit { matches = FindRedact.matches(query, in: editor.document) }
                 .onChange(of: query) { _, _ in matches = [:] }
-            Text(working ? String(localized: "Redacting...") : String(localized: "\(matches.values.map(\.count).reduce(0, +)) matches"))
+            Text(working ? String(localized: "Redacting…") : String(localized: "\(matches.values.map(\.count).reduce(0, +)) matches"))
                 .foregroundStyle(.secondary)
             HStack {
                 Button("Cancel", action: close)
@@ -65,7 +55,7 @@ private struct FindRedactView: View {
         if matches.isEmpty { matches = FindRedact.matches(query, in: editor.document) }
         guard !matches.isEmpty else { return NSSound.beep() }
         working = true
-        FindRedact.redact(matches, style: style, editor: editor)
+        editor.session(EditSession.self).redact(matches, text: true, style: style)
         close()
     }
 }

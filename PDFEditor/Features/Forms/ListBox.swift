@@ -3,9 +3,9 @@ import PDFKit
 
 final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     var onChange: (([Int]) -> Void)?
-    var onKey: ((NSEvent) -> Bool)? {
-        get { table.onKey }
-        set { table.onKey = newValue }
+    var onCommand: ((Selector) -> Bool)? {
+        get { table.onCommand }
+        set { table.onCommand = newValue }
     }
 
     let table = KeyTable()
@@ -55,7 +55,7 @@ final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate
 }
 
 final class KeyTable: NSTableView {
-    var onKey: ((NSEvent) -> Bool)?
+    var onCommand: ((Selector) -> Bool)?
 
     override var font: NSFont? {
         didSet {
@@ -65,9 +65,9 @@ final class KeyTable: NSTableView {
         }
     }
 
+    /// table keyDown skips key bindings so they run here first
     override func keyDown(with event: NSEvent) {
-        if onKey?(event) != true {
-            super.keyDown(with: event)
-        }
+        if let onCommand, KeyBindings.claim(event, command: onCommand) { return }
+        super.keyDown(with: event)
     }
 }

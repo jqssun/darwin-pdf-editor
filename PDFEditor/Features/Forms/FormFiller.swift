@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 
 @MainActor
-final class FormFiller: FormFilling {
+final class FormFiller {
     let scripts: FormScripts?
     private var editing: (inline: InlineEditor, widget: PDFAnnotation)?
     private var ring: (view: NSView, widget: PDFAnnotation)?
@@ -122,7 +122,7 @@ final class FormFiller: FormFilling {
     }
 
     static func tabOrder(in document: PDFDocument) -> [PDFAnnotation] {
-        (0 ..< document.pageCount).compactMap { document.page(at: $0) }.flatMap { page in
+        document.pages.flatMap { page in
             TabOrder.ordered(page.annotations.filter(\.isFillable), on: page)
         }
     }
@@ -216,12 +216,9 @@ final class FormFiller: FormFilling {
         end(editor: editor)
         guard let host = editor.host, let page = widget.page else { return }
         let view = FocusRing()
-        view.onKey = { [weak self, weak editor] event in
-            guard let self, let editor else { return false }
-            return _key(event, widget: widget, editor: editor)
-        }
+        view.onCommand = _commands(widget, editor: editor)
         ring = (view, widget)
-        host.host(view, over: widget.bounds.insetBy(dx: -2, dy: -2), page: editor.document.index(for: page))
+        host.host(view, over: widget.bounds, page: editor.document.index(for: page))
         view.window?.makeFirstResponder(view)
         view.scrollToVisible(view.bounds)
         scripts?.focus(widget, editor: editor)
@@ -235,15 +232,7 @@ final class FormFiller: FormFilling {
             guard let self, let editor else { return }
             set(field, selection: selection, editor: editor)
         }
-        picker.onKey = { [weak self, weak editor] event in
-            guard let self, let editor else { return false }
-            switch event.keyCode {
-            case 48: move(event.modifierFlags.contains(.shift) ? -1 : 1, from: widget, editor: editor)
-            case 53, 36, 76: end(editor: editor)
-            default: return false
-            }
-            return true
-        }
+        picker.onCommand = _commands(widget, editor: editor)
         picker.table.font = widget.fieldFont
         let box = ScaledBox(content: picker, base: widget.bounds.size, font: widget.fieldFont)
         ring = (box, widget)
@@ -252,24 +241,44 @@ final class FormFiller: FormFilling {
         picker.table.scrollRowToVisible(field.selection.first ?? 0)
     }
 
-    private func _key(_ event: NSEvent, widget: PDFAnnotation, editor: DocumentEditor) -> Bool {
-        switch event.keyCode {
-        case 48:
-            move(event.modifierFlags.contains(.shift) ? -1 : 1, from: widget, editor: editor)
-        case 49, 36, 76:
-            activate(widget, editor: editor)
-        case 53:
+    /// key commands for focus ring and list picker
+    private func _commands(_ widget: PDFAnnotation, editor: DocumentEditor) -> (Selector) -> Bool {
+        { [weak self, weak editor] selector in
+            guard let self, let editor else { return false }
+            return _command(selector, widget: widget, editor: editor)
+        }
+    }
+
+    private func _command(_ selector: Selector, widget: PDFAnnotation, editor: DocumentEditor) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertTab(_:)):
+            move(1, from: widget, editor: editor)
+        case #selector(NSResponder.insertBacktab(_:)):
+            move(-1, from: widget, editor: editor)
+        case #selector(NSResponder.cancelOperation(_:)):
             end(editor: editor)
-        case 123, 126, 124, 125:
-            guard widget.fieldKind == .radio, let field = FormField(widget, in: editor.document) else { return false }
-            let group = Self.tabOrder(in: editor.document).filter { field.widgets.contains($0) }
-            guard let index = group.firstIndex(where: { $0 === widget }) else { return false }
-            let next = group[(index + ([123, 126].contains(event.keyCode) ? -1 : 1) + group.count) % group.count]
-            _focus(next, editor: editor)
-            set(field, states: field.toggled(next), editor: editor)
+        case #selector(NSResponder.insertNewline(_:)) where widget.fieldKind == .list:
+            end(editor: editor)
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSControl.performClick(_:)):
+            activate(widget, editor: editor)
+        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveUp(_:)):
+            return _cycle(-1, from: widget, editor: editor)
+        case #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveDown(_:)):
+            return _cycle(1, from: widget, editor: editor)
         default:
             return false
         }
+        return true
+    }
+
+    /// arrows move check through radio group
+    private func _cycle(_ delta: Int, from widget: PDFAnnotation, editor: DocumentEditor) -> Bool {
+        guard widget.fieldKind == .radio, let field = FormField(widget, in: editor.document) else { return false }
+        let group = Self.tabOrder(in: editor.document).filter { field.widgets.contains($0) }
+        guard let index = group.firstIndex(where: { $0 === widget }) else { return false }
+        let next = group[(index + delta + group.count) % group.count]
+        _focus(next, editor: editor)
+        set(field, states: field.toggled(next), editor: editor)
         return true
     }
 
@@ -285,39 +294,11 @@ final class FormFiller: FormFilling {
     }
 
     private func _signatureMenu(_ widget: PDFAnnotation, editor: DocumentEditor) {
+        guard let check = DigitalSigning.check(for: widget, in: editor.document) else {
+            return SignatureList.present(into: widget, editor: editor)
+        }
         let menu = NSMenu()
-        let store = SignatureStore.shared
-        let window = ring?.view.window
-        if let check = DigitalSigning.check(for: widget, in: editor.document) {
-            DigitalSigning.items(for: check).forEach(menu.addItem)
-            return _popUp(menu)
-        }
-        for signature in store.mine {
-            menu.addItem(ActionItem("", image: signature.thumbnail(height: 28)) {
-                SignaturePlacement.place(signature, type: .mine, into: widget, editor: editor)
-            })
-        }
-        menu.addItem(ActionItem(String(localized: "Add signature")) {
-            SignatureEditorPanel.run(in: window, type: .mine) { signature in
-                store.add(signature)
-                SignaturePlacement.place(signature, type: .mine, into: widget, editor: editor)
-            }
-        })
-        menu.addItem(.separator())
-        menu.addItem(ActionItem(String(localized: "Customer Signature")) {
-            SignatureEditorPanel.run(in: window, type: .customer) { signature in
-                SignaturePlacement.place(signature, type: .customer, into: widget, editor: editor)
-            }
-        })
-        menu.addItem(ActionItem(String(localized: "Sign with Certificate…")) {
-            DigitalSigning.sign(widget, editor: editor)
-        })
-        if !SignaturePlacement.signatures(in: widget).isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(ActionItem(String(localized: "Clear")) {
-                SignaturePlacement.clear(widget, editor: editor)
-            })
-        }
+        DigitalSigning.items(for: check).forEach(menu.addItem)
         _popUp(menu)
     }
 

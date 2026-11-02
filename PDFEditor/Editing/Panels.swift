@@ -52,6 +52,18 @@ enum ImagePicker {
 }
 
 @MainActor
+enum Confirm {
+    static func ask(_ message: String, info: String = "", action: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = info
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+@MainActor
 enum PasswordPrompt {
     static func ask(_ name: String, in window: NSWindow?) async -> String? {
         let alert = NSAlert()

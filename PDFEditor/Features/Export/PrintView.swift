@@ -20,8 +20,8 @@ struct PrintLayout {
 }
 
 enum PrintSettings {
-    static let customKey = "isCustomPrintScale"
-    static let scaleKey = "customPrintScale"
+    static let customKey = "PDFEditor.export.customPrintScale"
+    static let scaleKey = "PDFEditor.export.printScale"
 
     static var custom: Bool {
         get { UserDefaults.standard.bool(forKey: customKey) }

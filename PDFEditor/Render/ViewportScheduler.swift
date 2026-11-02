@@ -43,10 +43,6 @@ final class ViewportScheduler: @unchecked Sendable {
     }
 
     #if DEBUG
-        var beforeDelivery: (@Sendable (RenderRequest) -> Void)? {
-            get { state.beforeDelivery }
-            set { state.beforeDelivery = newValue }
-        }
 
         func waitForIdle() async {
             await withCheckedContinuation { continuation in
@@ -81,9 +77,6 @@ final class ViewportScheduler: @unchecked Sendable {
                 }
                 let duration = CFAbsoluteTimeGetCurrent() - start
                 guard !isCancelled(), let image else { return }
-                #if DEBUG
-                    state.beforeDelivery?(request)
-                #endif
                 state.deliver(request, image: image, duration: duration, operation: operation, cache: cache)
             }
             operation.completionBlock = { [weak operation, state] in
@@ -133,10 +126,6 @@ private final class SchedulerState: @unchecked Sendable {
     private var pending: [RenderKey: PendingRender] = [:]
     private var unfinishedOperations = 0
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
-
-    #if DEBUG
-        var beforeDelivery: (@Sendable (RenderRequest) -> Void)?
-    #endif
 
     func replace(jobs: [RenderJob], deliver: @escaping RenderDelivery) -> Bool {
         lock.lock()

@@ -50,18 +50,13 @@ final class RedactTool: PageTool {
         switch finished {
         case let .area(start, end):
             let rect = CGRect(corners: start, end)
-            if rect.width >= 2, rect.height >= 2 { session.redact([rect], on: gesturePage, text: false) }
+            if rect.width >= 2, rect.height >= 2 { session.redact([gesturePage: [rect]], text: false) }
         case .text:
             text.end(hit, editor: editor)
             let selection = text.selection
             text.deactivate(editor: editor)
             guard let selection else { return }
-            editor.undoManager.beginUndoGrouping()
-            for page in selection.pages {
-                let rects = selection.selectionsByLine().filter { $0.pages.contains(page) }.map { $0.bounds(for: page) }
-                session.redact(rects, on: editor.document.index(for: page), text: true)
-            }
-            editor.undoManager.endUndoGrouping()
+            session.redact(selection.lineRects(in: editor.document), text: true)
         case nil:
             break
         }
@@ -78,9 +73,7 @@ final class RedactTool: PageTool {
             context.fill(CGRect(corners: start, end))
         }
         if let selection = text.selection, selection.pages.contains(page) {
-            for line in selection.selectionsByLine() where line.pages.contains(page) {
-                context.fill(line.bounds(for: page))
-            }
+            context.fill(selection.lineRects(on: page))
         }
     }
 }

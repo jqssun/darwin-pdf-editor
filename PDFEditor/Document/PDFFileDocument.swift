@@ -9,15 +9,7 @@ final class PDFFileDocument: ReferenceFileDocument, @unchecked Sendable {
     let pdf: PDFDocument
 
     convenience init() {
-        let size = Locale.current.measurementSystem == .us ? CGSize(width: 612, height: 792) : CGSize(width: 595, height: 842)
-        let blank = NSMutableData()
-        var box = CGRect(origin: .zero, size: size)
-        if let consumer = CGDataConsumer(data: blank), let context = CGContext(consumer: consumer, mediaBox: &box, nil) {
-            context.beginPDFPage(nil)
-            context.endPDFPage()
-            context.closePDF()
-        }
-        self.init(data: blank as Data)
+        self.init(data: PDFCanvas.page(CGRect(origin: .zero, size: NSPrintInfo.shared.paperSize)) { _ in } ?? Data())
     }
 
     init(data: Data) {
@@ -57,6 +49,14 @@ final class SourcedDocument: PDFDocument {
 }
 
 extension PDFDocument {
+    var pages: [PDFPage] {
+        (0 ..< pageCount).compactMap(page(at:))
+    }
+
+    var annotations: [PDFAnnotation] {
+        pages.flatMap(\.annotations)
+    }
+
     /// what goes to disk
     var fileData: Data? {
         let sourced = self as? SourcedDocument
@@ -77,5 +77,16 @@ extension PDFDocument {
 
     var signatures: SignedState? {
         (self as? SourcedDocument)?.signed
+    }
+}
+
+extension PDFOutline {
+    var children: [PDFOutline] {
+        (0 ..< numberOfChildren).compactMap(child(at:))
+    }
+
+    /// destination or goto action page
+    var target: PDFPage? {
+        (destination ?? (action as? PDFActionGoTo)?.destination)?.page
     }
 }

@@ -10,7 +10,6 @@ class VertexTool: PageTool, ObservableObject {
         let end: LocalizedStringKey
     }
 
-    /// what clicking back on start vertex does
     enum Closing {
         case none, implicit, explicit
     }
@@ -54,8 +53,12 @@ class VertexTool: PageTool, ObservableObject {
     }
 
     func snap(_ hit: PageHit, from anchor: CGPoint?) -> CGPoint {
-        guard let anchor, !hit.event.modifierFlags.contains(.option) else { return hit.point }
-        return hit.point.aligned(to: anchor, within: 20 / hit.zoom)
+        Self.aligned(hit.point, to: anchor, hit: hit)
+    }
+
+    static func aligned(_ point: CGPoint, to anchor: CGPoint?, hit: PageHit) -> CGPoint {
+        guard let anchor, !hit.event.modifierFlags.contains(.option) else { return point }
+        return point.aligned(to: anchor, within: 20 / hit.zoom)
     }
 
     func finish(_ vertices: [CGPoint], on page: PDFPage, at index: Int, editor: DocumentEditor) {}
@@ -102,12 +105,12 @@ class VertexTool: PageTool, ObservableObject {
         } else if point != vertices.last {
             vertices.append(point)
         }
-        let dropped = vertices.count == 2 && hypot(vertices[1].x - start.x, vertices[1].y - start.y) * hit.zoom < 10
+        let dropped = vertices.count == 2 && vertices[1].distance(to: start) * hit.zoom < 10
         if dropped {
             vertices.removeLast()
         }
         _record(from: before, editor: editor)
-        if !dropped, closing != .none, hypot(hit.point.x - start.x, hit.point.y - start.y) * hit.zoom <= 22, vertices.count > minimum {
+        if !dropped, closing != .none, hit.point.distance(to: start) * hit.zoom <= 22, vertices.count > minimum {
             vertices.removeLast()
             if closing == .explicit {
                 vertices.append(start)
@@ -117,11 +120,11 @@ class VertexTool: PageTool, ObservableObject {
         editor.redraw(page: index)
     }
 
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
         guard !vertices.isEmpty else { return false }
-        switch event.keyCode {
-        case 36, 76: complete(editor: editor)
-        case 53: cancel(editor: editor)
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): complete(editor: editor)
+        case #selector(NSResponder.cancelOperation(_:)): cancel(editor: editor)
         default: return false
         }
         return true
@@ -187,11 +190,13 @@ struct VertexBanner: View {
     @ObservedObject var tool: VertexTool
 
     var body: some View {
-        Text(tool.hint).foregroundStyle(.secondary)
-        Button("Undo") { editor.undoManager.undo() }
-            .disabled(tool.placed == 0)
-        Button("Complete") { tool.complete(editor: editor) }
-            .disabled(!tool.canComplete)
+        HStack {
+            Text(tool.hint).foregroundStyle(.secondary)
+            Button("Undo") { editor.undoManager.undo() }
+                .disabled(tool.placed == 0)
+            Button("Complete") { tool.complete(editor: editor) }
+                .disabled(!tool.canComplete)
+        }
     }
 }
 

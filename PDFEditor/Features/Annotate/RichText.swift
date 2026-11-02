@@ -6,68 +6,43 @@ extension PDFAnnotationKey {
     static let richText = PDFAnnotationKey(rawValue: "/RC")
 }
 
-enum TextAlign: String, Codable, CaseIterable {
-    case left, center, right
-
-    init(_ alignment: NSTextAlignment) {
-        switch alignment {
-        case .center: self = .center
-        case .right: self = .right
-        default: self = .left
-        }
-    }
-
-    init(css: String) {
-        switch css.lowercased() {
-        case "center": self = .center
-        case "right": self = .right
-        default: self = .left
-        }
-    }
-
-    var ns: NSTextAlignment {
-        switch self {
-        case .left: .left
-        case .center: .center
-        case .right: .right
-        }
-    }
-
-    var title: LocalizedStringKey {
-        switch self {
-        case .left: "Align Left"
-        case .center: "Center"
-        case .right: "Align Right"
-        }
-    }
-
-    var symbol: String {
-        "text.align" + rawValue
-    }
-}
-
 enum RichText {
     static func xhtml(_ text: NSAttributedString) -> String {
         let string = text.string as NSString
         let first = text.length > 0 ? text.attributes(at: 0, effectiveRange: nil) : [:]
         let base = first.filter { $0.key != .underlineStyle && $0.key != .strikethroughStyle }
-        var out = "<?xml version='1.0'?><body xmlns='http://www.w3.org/1999/xhtml' "
-            + "xmlns:xfa='http://www.xfa.org/schema/xfa-data/1.0/' style='\(css(base))'>"
+        let body = XMLElement(name: "body")
+        body.namespaces = [
+            _node(.namespace, "", "http://www.w3.org/1999/xhtml"),
+            _node(.namespace, "xfa", "http://www.xfa.org/schema/xfa-data/1.0/")
+        ]
+        body.addAttribute(_node(.attribute, "style", css(base)))
         var location = 0
         for line in text.string.components(separatedBy: "\n") {
             let range = NSRange(location: location, length: (line as NSString).length)
             let attrs = text.length > 0 ? text.attributes(at: min(location, text.length - 1), effectiveRange: nil) : first
             let align = TextAlign((attrs[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .left)
-            out += align == .left ? "<p dir='ltr'>" : "<p dir='ltr' style='text-align:\(align.rawValue)'>"
+            let paragraph = XMLElement(name: "p")
+            paragraph.addAttribute(_node(.attribute, "dir", "ltr"))
+            if align != .left { paragraph.addAttribute(_node(.attribute, "style", "text-align:" + align.rawValue)) }
             if range.length > 0 {
                 text.enumerateAttributes(in: range) { attrs, run, _ in
-                    out += "<span style='\(css(attrs))'>\(_escape(string.substring(with: run)))</span>"
+                    let span = XMLElement(name: "span", stringValue: string.substring(with: run))
+                    span.addAttribute(_node(.attribute, "style", css(attrs)))
+                    paragraph.addChild(span)
                 }
             }
-            out += "</p>"
+            body.addChild(paragraph)
             location += range.length + 1
         }
-        return out + "</body>"
+        return "<?xml version=\"1.0\"?>" + body.xmlString
+    }
+
+    private static func _node(_ kind: XMLNode.Kind, _ name: String, _ value: String) -> XMLNode {
+        let node = XMLNode(kind: kind)
+        node.name = name
+        node.stringValue = value
+        return node
     }
 
     static func css(_ attrs: TextAttributes) -> String {
@@ -78,7 +53,7 @@ enum RichText {
         ].compactMap(\.self)
         if !decorations.isEmpty { parts.append("text-decoration:" + decorations.joined(separator: " ")) }
         if let color = attrs[.foregroundColor] as? NSColor { parts.append("color:" + RGBA(color).hex) }
-        let font = attrs[.font] as? NSFont ?? _fallback
+        let font = attrs[.font] as? NSFont ?? NSFont.standard
         let traits = font.fontDescriptor.symbolicTraits
         parts.append("font-weight:" + (traits.contains(.bold) ? "bold" : "normal"))
         parts.append("font-style:" + (traits.contains(.italic) ? "italic" : "normal"))
@@ -98,7 +73,7 @@ enum RichText {
     }
 
     static func apply(_ css: String, to attrs: inout TextAttributes) {
-        var font = attrs[.font] as? NSFont ?? _fallback
+        var font = attrs[.font] as? NSFont ?? NSFont.standard
         for part in css.split(separator: ";") {
             let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard pair.count == 2, !pair[1].isEmpty else { continue }
@@ -107,12 +82,8 @@ enum RichText {
             case "font": font = _shorthand(value, font)
             case "font-family": font = _family(value, font)
             case "font-size": font = _size(value).map { NSFontManager.shared.convert(font, toSize: $0) } ?? font
-            case "font-weight": font = trait(
-                    .boldFontMask,
-                    ["bold", "bolder"].contains(value.lowercased()) || (Int(value) ?? 0) >= 600,
-                    font
-                )
-            case "font-style": font = trait(.italicFontMask, ["italic", "oblique"].contains(value.lowercased()), font)
+            case "font-weight": font = font.with(.boldFontMask, ["bold", "bolder"].contains(value.lowercased()) || (Int(value) ?? 0) >= 600)
+            case "font-style": font = font.with(.italicFontMask, ["italic", "oblique"].contains(value.lowercased()))
             case "color": attrs[.foregroundColor] = _color(value) ?? attrs[.foregroundColor]
             case "text-decoration":
                 let tokens = value.lowercased().split(separator: " ")
@@ -126,33 +97,14 @@ enum RichText {
     }
 
     static func paragraph(_ align: TextAlign, in attrs: TextAttributes) -> NSParagraphStyle {
-        let style = (attrs[.paragraphStyle] as? NSParagraphStyle ?? .default).mutableCopy() as? NSMutableParagraphStyle
-            ?? NSMutableParagraphStyle()
-        style.alignment = align.ns
-        return style
+        (attrs[.paragraphStyle] as? NSParagraphStyle ?? .default).aligned(align.ns)
     }
 
     static func flag(_ value: Any?) -> Bool {
         ((value as? NSNumber)?.intValue ?? 0) != 0
     }
 
-    static func trait(_ trait: NSFontTraitMask, _ on: Bool, _ font: NSFont) -> NSFont {
-        on ? NSFontManager.shared.convert(font, toHaveTrait: trait) : NSFontManager.shared.convert(font, toNotHaveTrait: trait)
-    }
-
-    private static var _fallback: NSFont {
-        NSFont(name: "Helvetica", size: 12) ?? .systemFont(ofSize: 12)
-    }
-
     private static let _generic = ["sans-serif": "Helvetica", "serif": "Times", "monospace": "Courier"]
-
-    private static func _escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "'", with: "&apos;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-    }
 
     private static func _family(_ value: String, _ font: NSFont) -> NSFont {
         let manager = NSFontManager.shared
@@ -177,9 +129,9 @@ enum RichText {
             let lower = token.lowercased()
             let weight = Int(lower).flatMap { $0 % 100 == 0 && (100 ... 900).contains($0) ? $0 : nil }
             if ["italic", "oblique"].contains(lower) {
-                font = trait(.italicFontMask, true, font)
+                font = font.with(.italicFontMask, true)
             } else if ["bold", "bolder"].contains(lower) || (weight ?? 0) >= 600 {
-                font = trait(.boldFontMask, true, font)
+                font = font.with(.boldFontMask, true)
             } else if lower == "normal" || weight != nil {
                 continue
             } else if let size = _size(lower) {
@@ -200,8 +152,9 @@ enum RichText {
         guard text.hasPrefix("#") else { return nil }
         var hex = String(text.dropFirst())
         if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
-        guard hex.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
-        return RGBA(Double(value >> 16 & 0xFF), Double(value >> 8 & 0xFF), Double(value & 0xFF)).ns
+        guard hex.count == 6 || hex.count == 8, let value = UInt32(hex, radix: 16) else { return nil }
+        let rgba = hex.count == 8 ? value : value << 8 | 0xFF
+        return RGBA(Double(rgba >> 24 & 0xFF), Double(rgba >> 16 & 0xFF), Double(rgba >> 8 & 0xFF), Double(rgba & 0xFF)).ns
     }
 
     private final class _Reader: NSObject, XMLParserDelegate {
@@ -221,8 +174,8 @@ enum RichText {
         ) {
             var attrs = stack[stack.count - 1]
             if elementName == "b" || elementName == "i" {
-                let font = attrs[.font] as? NSFont ?? RichText._fallback
-                attrs[.font] = RichText.trait(elementName == "b" ? .boldFontMask : .italicFontMask, true, font)
+                let font = attrs[.font] as? NSFont ?? NSFont.standard
+                attrs[.font] = font.with(elementName == "b" ? .boldFontMask : .italicFontMask, true)
             }
             if let style = attributes["style"] {
                 RichText.apply(style, to: &attrs)
@@ -232,7 +185,6 @@ enum RichText {
 
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
             let attrs = stack.removeLast()
-            // break takes last run's style
             guard elementName == "p" else { return }
             let last = out.length > 0 ? out.attributes(at: out.length - 1, effectiveRange: nil) : attrs
             out.append(NSAttributedString(string: "\n", attributes: last))
@@ -277,8 +229,8 @@ extension ToolParams {
         var face = attrs[.font] as? NSFont ?? nsFont
         if font != old.font { face = manager.convert(face, toFamily: font) }
         if fontSize != old.fontSize { face = manager.convert(face, toSize: fontSize) }
-        if bold != old.bold { face = RichText.trait(.boldFontMask, bold, face) }
-        if italic != old.italic { face = RichText.trait(.italicFontMask, italic, face) }
+        if bold != old.bold { face = face.with(.boldFontMask, bold) }
+        if italic != old.italic { face = face.with(.italicFontMask, italic) }
         out[.font] = face
         if color != old.color { out[.foregroundColor] = color.ns }
         if underline != old.underline { out[.underlineStyle] = underline ? NSUnderlineStyle.single.rawValue : nil }
@@ -289,8 +241,9 @@ extension ToolParams {
 }
 
 extension RGBA {
+    /// css hex with alpha byte only when translucent
     var hex: String {
-        String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+        "#" + (a < 1 ? [r, g, b, a] : [r, g, b]).map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
     }
 }
 
@@ -331,7 +284,6 @@ extension PDFAnnotation {
 
 extension PDFDocument {
     func loadRichText() {
-        // pdfkit writes /RC but never hands it back on read, so pull it from page dictionaries
         for index in 0 ..< pageCount {
             guard let page = page(at: index), let dict = page.pageRef?.dictionary else { continue }
             var found = Self._richTexts(dict)
@@ -376,5 +328,15 @@ extension PDFDocument {
         }
         if data.starts(with: [0xFE, 0xFF]) { return String(data: data.dropFirst(2), encoding: .utf16BigEndian) }
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    }
+}
+
+extension String {
+    var xmlEscaped: String {
+        replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "'", with: "&apos;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }

@@ -1,10 +1,36 @@
 import AppKit
 import PDFKit
+import SwiftUI
+
+enum MeasureTool: CaseIterable, Identifiable {
+    case calibrate, distance, area, perimeter
+
+    var id: Self {
+        self
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .calibrate: "Calibrate"
+        case .distance: "Distance"
+        case .area: "Area"
+        case .perimeter: "Perimeter"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .calibrate: "scope"
+        case .distance: "ruler"
+        case .area: "square.dashed"
+        case .perimeter: "pentagon"
+        }
+    }
+}
 
 @MainActor
-final class MeasureSession: ObservableObject {
-    private static let sessions = NSMapTable<DocumentEditor, MeasureSession>.weakToStrongObjects()
-
+final class MeasureSession: ObservableObject, EditorSession {
+    static let mode = EditorMode.measure
     unowned let editor: DocumentEditor
     @Published private(set) var format: MeasureFormat
     private(set) lazy var calibrate = CalibrateTool(session: self)
@@ -12,17 +38,10 @@ final class MeasureSession: ObservableObject {
     private(set) lazy var area = PolyTool(.area, session: self)
     private(set) lazy var perimeter = PolyTool(.perimeter, session: self)
 
-    static func of(_ editor: DocumentEditor) -> MeasureSession {
-        if let session = sessions.object(forKey: editor) { return session }
-        let session = MeasureSession(editor: editor)
-        sessions.setObject(session, forKey: editor)
-        return session
-    }
-
     init(editor: DocumentEditor) {
         self.editor = editor
         let document = editor.document
-        let found = (0 ..< document.pageCount).compactMap { document.page(at: $0) }.flatMap { page in
+        let found = document.pages.flatMap { page in
             page.annotations.filter(MeasureAnnotation.isMeasurement).map { (page, $0) }
         }
         var format = MeasureFormat.lastUsed
@@ -38,6 +57,15 @@ final class MeasureSession: ObservableObject {
             wrapped.format = format
             page.removeAnnotation(old)
             page.addAnnotation(wrapped)
+        }
+    }
+
+    func page(_ tool: MeasureTool) -> PageTool? {
+        switch tool {
+        case .calibrate: calibrate
+        case .distance: distance
+        case .area: area
+        case .perimeter: perimeter
         }
     }
 
@@ -66,12 +94,12 @@ final class MeasureSession: ObservableObject {
     func snap(_ point: CGPoint, from anchor: CGPoint?, hit: PageHit) -> CGPoint {
         guard !hit.event.modifierFlags.contains(.option) else { return point }
         let vertices = hit.page.annotations.compactMap { $0 as? MeasureAnnotation }.flatMap(\.anchors)
-        if let vertex = vertices.min(by: { MeasureAnnotation.distance($0, point) < MeasureAnnotation.distance($1, point) }),
-           MeasureAnnotation.distance(vertex, point) * hit.zoom <= 10
+        if let vertex = vertices.min(by: { $0.distance(to: point) < $1.distance(to: point) }),
+           vertex.distance(to: point) * hit.zoom <= 10
         {
             return vertex
         }
-        return anchor.map { point.aligned(to: $0, within: 20 / hit.zoom) } ?? point
+        return VertexTool.aligned(point, to: anchor, hit: hit)
     }
 
     private func _apply(_ next: MeasureFormat) {

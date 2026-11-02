@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import SwiftUI
 
 @MainActor
 final class PageAnalysis<Value: Sendable> {
@@ -86,14 +87,7 @@ final class ContentTool: PageTool {
         guard let gesture, gesture.page === hit.page else { return }
         let crop = hit.page.bounds(for: .cropBox)
         let moved = gesture.drag.frame(at: hit.point)
-        let next = if gesture.drag.handle != nil {
-            moved.intersection(crop)
-        } else {
-            moved.offsetBy(
-                dx: min(max(moved.minX, crop.minX), crop.maxX - moved.width) - moved.minX,
-                dy: min(max(moved.minY, crop.minY), crop.maxY - moved.height) - moved.minY
-            )
-        }
+        let next = gesture.drag.handle != nil ? moved.intersection(crop) : moved.clamped(in: crop)
         guard !next.isNull, next.width > 1, next.height > 1 else { return }
         rects.set(next, for: hit.page)
     }
@@ -104,25 +98,20 @@ final class ContentTool: PageTool {
 
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
         guard let rect = rects.value(page) else { return }
-        Self.shade(page, outside: rect, color: style == .crop ? Self.dim : fill.copy(alpha: 0.8) ?? fill, in: context)
+        context.fill(
+            page.bounds(for: .cropBox).union(rect),
+            outside: rect,
+            color: style == .crop ? Self.dim : fill.copy(alpha: 0.8) ?? fill
+        )
         FrameHandle.draw(around: rect, zoom: zoom, in: context)
     }
 
     static let dim = NSColor.black.withAlphaComponent(0.35).cgColor
-
-    static func shade(_ page: PDFPage, outside rect: CGRect, color: CGColor, in context: CGContext) {
-        context.saveGState()
-        context.addRect(page.bounds(for: .cropBox).union(rect))
-        context.addRect(rect)
-        context.setFillColor(color)
-        context.fillPath(using: .evenOdd)
-        context.restoreGState()
-    }
 }
 
 @MainActor
-final class EnhanceTool: PageTool {
-    private let pointer: PointerTool
+final class EnhanceTool: PointerBacked {
+    let pointer: PointerTool
     private let redraw: (PDFPage) -> Void
     private let enhanced = NSHashTable<PDFPage>.weakObjects()
     private(set) var previews: PageAnalysis<EnhancedScan>?
@@ -142,32 +131,8 @@ final class EnhanceTool: PageTool {
         self.redraw = redraw
     }
 
-    var cursor: NSCursor {
-        pointer.cursor
-    }
-
     func done(_ pages: [PDFPage]) {
         pages.forEach { enhanced.add($0) }
-    }
-
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        pointer.begin(hit, editor: editor)
-    }
-
-    func drag(_ hit: PageHit, editor: DocumentEditor) {
-        pointer.drag(hit, editor: editor)
-    }
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {
-        pointer.end(hit, editor: editor)
-    }
-
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        pointer.key(event, editor: editor)
-    }
-
-    func deactivate(editor: DocumentEditor) {
-        pointer.deactivate(editor: editor)
     }
 
     func drawUnder(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
@@ -178,12 +143,8 @@ final class EnhanceTool: PageTool {
         context.draw(scan.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         context.restoreGState()
         if let box = scan.box {
-            ContentTool.shade(page, outside: box, color: ContentTool.dim, in: context)
+            context.fill(page.bounds(for: .cropBox).union(box), outside: box, color: ContentTool.dim)
         }
-    }
-
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        pointer.draw(on: page, zoom: zoom, in: context)
     }
 }
 
@@ -237,18 +198,13 @@ final class SplitTool: PageTool {
 }
 
 @MainActor
-final class RecognizeTool: PageTool {
+final class RecognizeTool: PointerBacked {
     weak var session: ScanSession?
-    private let pointer: PointerTool
+    let pointer: PointerTool
     private let texts = NSMapTable<PDFPage, NSNumber>.weakToStrongObjects()
-    private var pressed = false
 
     init(pointer: PointerTool) {
         self.pointer = pointer
-    }
-
-    var cursor: NSCursor {
-        pointer.cursor
     }
 
     func hasText(_ page: PDFPage) -> Bool {
@@ -258,67 +214,34 @@ final class RecognizeTool: PageTool {
         return found
     }
 
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        let geometry = PageGeometry(page: hit.page, zoom: hit.zoom)
-        pressed = !hasText(hit.page) && session?.job == nil && _layout(hit.page, zoom: hit.zoom).button
-            .contains(geometry.viewPoint(hit.point))
-        if pressed {
-            session?.run(.recognize, pages: [hit.page])
-        } else {
-            pointer.begin(hit, editor: editor)
+    func accessory(for page: PDFPage, current: NSView?) -> NSView? {
+        guard let session, session.job == nil, !hasText(page) else { return nil }
+        if let current { return current }
+        let panel = NSHostingView(rootView: RecognizePanel { [weak session, weak page] in
+            if let page { session?.run(.recognize, pages: [page]) }
+        })
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        let canvas = EditCanvas()
+        canvas.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
+            panel.centerYAnchor.constraint(equalTo: canvas.centerYAnchor),
+            panel.widthAnchor.constraint(lessThanOrEqualTo: canvas.widthAnchor, constant: -24)
+        ])
+        return canvas
+    }
+}
+
+private struct RecognizePanel: View {
+    let run: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("There is no selectable text on this page")
+            Button("Recognize", action: run)
+                .buttonStyle(.borderedProminent)
         }
-    }
-
-    func drag(_ hit: PageHit, editor: DocumentEditor) {
-        if !pressed { pointer.drag(hit, editor: editor) }
-    }
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {
-        if !pressed { pointer.end(hit, editor: editor) }
-        pressed = false
-    }
-
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        pointer.key(event, editor: editor)
-    }
-
-    func deactivate(editor: DocumentEditor) {
-        pointer.deactivate(editor: editor)
-    }
-
-    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
-        pointer.draw(on: page, zoom: zoom, in: context)
-        guard !hasText(page), session?.job == nil else { return }
-        let layout = _layout(page, zoom: zoom)
-        context.saveGState()
-        context.concatenate(PageGeometry(page: page, zoom: zoom).toView.inverted())
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-        NSColor.windowBackgroundColor.withAlphaComponent(0.92).setFill()
-        NSBezierPath(roundedRect: layout.box, xRadius: 10, yRadius: 10).fill()
-        _text(String(localized: "There is no selectable text on this page"), color: .labelColor)
-            .draw(in: CGRect(x: layout.box.minX + 12, y: layout.box.minY + 14, width: layout.box.width - 24, height: 20))
-        NSColor.controlAccentColor.setFill()
-        NSBezierPath(roundedRect: layout.button, xRadius: 6, yRadius: 6).fill()
-        _text(String(localized: "Recognize"), color: .white)
-            .draw(in: layout.button.insetBy(dx: 4, dy: 5))
-        NSGraphicsContext.restoreGraphicsState()
-        context.restoreGState()
-    }
-
-    private func _layout(_ page: PDFPage, zoom: CGFloat) -> (box: CGRect, button: CGRect) {
-        let size = page.displaySize
-        let width = min(320, size.width * zoom - 24)
-        let frame = CGRect(x: (size.width * zoom - width) / 2, y: (size.height * zoom - 84) / 2, width: width, height: 84)
-        return (frame, CGRect(x: frame.midX - 55, y: frame.maxY - 38, width: 110, height: 26))
-    }
-
-    private func _text(_ string: String, color: NSColor) -> NSAttributedString {
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        return NSAttributedString(
-            string: string,
-            attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: color, .paragraphStyle: style]
-        )
+        .padding(14)
+        .background(.regularMaterial, in: .rect(cornerRadius: 10))
     }
 }

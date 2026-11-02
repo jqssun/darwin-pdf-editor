@@ -56,11 +56,10 @@ struct EnhancedScan: @unchecked Sendable {
 enum ScanEnhance {
     static func enhance(_ data: Data, settings: EnhanceSettings) -> EnhancedScan? {
         guard settings.isValid, let content = try? PageContent(data: data), let page = PageRaster.open(data) else { return nil }
-        let images = content.images.filter { !$0.isMask }
-        guard let index = PageImages.best(images.map(\.frame), in: content.cropBox) else { return nil }
-        let scan = images[index]
-        guard let decoded = ImageCodec.render(scan.ref, reader: content.reader, mask: false)?.makeImage(),
-              var bitmap = ScanBitmap(decoded, gray: _isGray(scan.ref, reader: content.reader), paper: true) else { return nil }
+        guard let scan = content.scan(masks: false) else { return nil }
+        guard let decoded = ImageCodec.picture(scan, in: content),
+              var bitmap = ScanBitmap(decoded, gray: content.components(content.reader.dict(scan.ref)["ColorSpace"]) == 1, paper: true)
+        else { return nil }
         if settings.flatten {
             bitmap = ScanDeskew.straighten(ScanDewarp.flatten(bitmap))
         }
@@ -91,13 +90,5 @@ enum ScanEnhance {
         let center = CGPoint(x: content.midX, y: content.midY).applying(page.displayTransform)
         let display = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
         return display.applying(page.displayTransform.inverted()).standardized
-    }
-
-    private static func _isGray(_ ref: PDFValue, reader: PDFFileReader) -> Bool {
-        let space = reader.resolve(reader.dict(ref)["ColorSpace"])
-        if let name = space.name { return ["DeviceGray", "CalGray", "G"].contains(name) }
-        guard let parts = space.array, let family = reader.resolve(parts.first).name else { return false }
-        if family == "CalGray" { return true }
-        return family == "ICCBased" && parts.count > 1 && reader.resolve(reader.dict(parts[1])["N"]).int == 1
     }
 }

@@ -64,6 +64,17 @@ final class PDFFileReader {
         _pages.map(\.ref)
     }
 
+    var acroForm: [String: PDFValue] {
+        dict(dict(trailer["Root"])["AcroForm"])
+    }
+
+    /// every page's annotation refs
+    var annotationRefs: [(page: Int, annot: Int)] {
+        pageRefs.compactMap(\.self).flatMap { page in
+            (resolve(dict(.ref(page, 0))["Annots"]).array ?? []).compactMap(\.ref).map { (page, $0) }
+        }
+    }
+
     private var _pages: [(ref: Int?, dict: [String: PDFValue])] {
         var out: [(ref: Int?, dict: [String: PDFValue])] = []
         _collect(dict(trailer["Root"])["Pages"], inherited: [:], into: &out, depth: 0)
@@ -114,8 +125,7 @@ final class PDFFileReader {
                 _collect(kid, inherited: carried, into: &out, depth: depth + 1)
             }
         } else {
-            let ref = if case let .ref(num, _)? = node { num } else { Int?.none }
-            out.append((ref, info.merging(carried) { own, _ in own }))
+            out.append((node?.ref, info.merging(carried) { own, _ in own }))
         }
     }
 

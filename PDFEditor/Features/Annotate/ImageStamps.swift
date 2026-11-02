@@ -16,11 +16,14 @@ struct ImageStamp: Codable, Hashable, Identifiable {
     }
 
     static func isImage(_ annotation: PDFAnnotation) -> Bool {
-        guard annotation.type == "Stamp", annotation.value(forAnnotationKey: .signType) == nil else { return false }
+        guard annotation.type == "Stamp", !annotation.isSignature else { return false }
         return (annotation as? StyledAnnotation)?.art is ImageSignature || annotation.value(forAnnotationKey: .iconName) as? String == icon
     }
 
-    static func annotation(_ image: CGImage, uid: String = UUID().uuidString, in rect: CGRect, author: String) -> StyledAnnotation {
+    static func annotation(_ image: CGImage, uid: String = UUID().uuidString, height: Double? = nil, author: String) -> StyledAnnotation {
+        let size = CGSize(width: image.width, height: image.height)
+        let height = height ?? scale(for: size)
+        let rect = CGRect(x: 0, y: 0, width: height * size.width / max(size.height, 1), height: height)
         let annotation = StyledAnnotation(.stamp, bounds: rect, author: author)
         annotation.art = ImageSignature(image: image, uid: uid)
         annotation.setValue(icon, forAnnotationKey: .iconName)
@@ -65,7 +68,7 @@ final class ImageStamps: ObservableObject {
 
     @discardableResult
     func add(_ picture: NSImage) -> ImageStamp? {
-        guard let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        guard let image = picture.cgImage,
               let png = image.data(as: .png) else { return nil }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var number = UInt(max(0, Date.timeIntervalSinceReferenceDate)) + 1
@@ -112,7 +115,6 @@ final class ImageStamps: ObservableObject {
     }
 
     private func _sync() {
-        // drop entries without files, adopt loose pngs
         let listed = (try? Data(contentsOf: _index)).flatMap { try? JSONDecoder().decode([ImageStamp].self, from: $0) } ?? []
         let files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
         var synced = listed.filter { files.contains($0.id) }
@@ -137,30 +139,23 @@ struct SnapshotArt: Art {
 
     init?(_ annotation: PDFAnnotation) {
         let bounds = annotation.bounds
-        let out = NSMutableData()
-        var box = CGRect(origin: .zero, size: bounds.size)
-        guard bounds.width > 0, bounds.height > 0, let consumer = CGDataConsumer(data: out),
-              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
-        context.beginPDFPage(nil)
-        context.translateBy(x: -bounds.minX, y: -bounds.minY)
-        annotation.draw(with: .mediaBox, in: context)
-        context.endPDFPage()
-        context.closePDF()
-        guard let provider = CGDataProvider(data: out), let page = CGPDFDocument(provider)?.page(at: 1) else { return nil }
-        data = out as Data
+        guard bounds.width > 0, bounds.height > 0, let out = PDFCanvas.page(CGRect(origin: .zero, size: bounds.size), draw: { context in
+            context.translateBy(x: -bounds.minX, y: -bounds.minY)
+            annotation.draw(with: .mediaBox, in: context)
+        }), let page = CGPDFDocument.open(out)?.page(at: 1) else { return nil }
+        data = out
         self.page = page
         turn = annotation.rotation
     }
 
     var image: CGImage? {
         guard let content = try? PageContent(data: data), let first = content.images.first,
-              let raw = ImageCodec.render(first.ref, reader: content.reader, mask: first.isMask)?.makeImage() else { return nil }
+              let raw = ImageCodec.picture(first, in: content) else { return nil }
         let angle = Double(atan2(first.ctm.b, first.ctm.a)) * 180 / .pi
         return raw.turned(Int((angle / 90).rounded()) * 90 - turn)
     }
 
     func draw(in rect: CGRect, context: CGContext) {
-        // snapshot already shows its turn, so undo it to stay upright
         let look = rect.turned(turn)
         let box = page.getBoxRect(.mediaBox)
         context.saveGState()

@@ -2,16 +2,26 @@ import CoreGraphics
 import Foundation
 
 struct PDFFileWriter {
-    private(set) var objects: [PDFValue] = []
+    private var objects: [PDFValue] = []
     private var copied: [ObjectIdentifier: (reader: PDFFileReader, map: [Int: Int])] = [:]
+    private let first: Int
+
+    /// first above 1 numbers objects for appending to existing file
+    init(first: Int = 1) {
+        self.first = first
+    }
+
+    var numbered: [(Int, PDFValue)] {
+        objects.enumerated().map { (first + $0.offset, $0.element) }
+    }
 
     mutating func add(_ value: PDFValue) -> PDFValue {
         objects.append(value)
-        return .ref(objects.count, 0)
+        return .ref(first + objects.count - 1, 0)
     }
 
     mutating func set(_ ref: PDFValue, to value: PDFValue) {
-        if case let .ref(num, _) = ref { objects[num - 1] = value }
+        if let num = ref.ref { objects[num - first] = value }
     }
 
     mutating func copy(_ value: PDFValue, from reader: PDFFileReader) -> PDFValue {
@@ -20,7 +30,7 @@ struct PDFFileWriter {
             let key = ObjectIdentifier(reader)
             if let mapped = copied[key]?.map[num] { return .ref(mapped, 0) }
             let ref = add(.null)
-            guard case let .ref(mapped, _) = ref else { return .null }
+            guard let mapped = ref.ref else { return .null }
             copied[key, default: (reader, [:])].map[num] = mapped
             set(ref, to: copy(reader.objects[num] ?? .null, from: reader))
             return ref

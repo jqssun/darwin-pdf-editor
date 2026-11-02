@@ -32,8 +32,8 @@ final class CropTool: PageTool, ImageCropDelegate {
         crop.end(hit, editor: editor)
     }
 
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        crop.key(event, editor: editor)
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        crop.command(selector, editor: editor)
     }
 
     func hides(_ annotation: PDFAnnotation) -> Bool {
@@ -67,14 +67,13 @@ final class CropTool: PageTool, ImageCropDelegate {
     }
 
     static func cropped(_ image: CGImage, frame: CGRect, crop: CGRect) -> CGImage? {
-        let w = CGFloat(image.width) / frame.width, h = CGFloat(image.height) / frame.height
-        let pixels = CGRect(
-            x: (crop.minX - frame.minX) * w,
-            y: (frame.maxY - crop.maxY) * h,
-            width: crop.width * w,
-            height: crop.height * h
+        let unit = CGRect(
+            x: (crop.minX - frame.minX) / frame.width,
+            y: (crop.minY - frame.minY) / frame.height,
+            width: crop.width / frame.width,
+            height: crop.height / frame.height
         )
-        return image.cropping(to: pixels.integral)
+        return image.cropping(to: image.pixels(of: unit))
     }
 
     private func _apply(editor: DocumentEditor) {

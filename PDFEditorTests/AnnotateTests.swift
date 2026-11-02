@@ -13,7 +13,7 @@ final class AnnotateTests: XCTestCase {
     override func setUp() async throws {
         suite = "annotate-tests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.set("Tester", forKey: "authorName")
+        defaults.set("Tester", forKey: AnnotateSettings.authorKey)
         settings = AnnotateSettings(defaults: defaults)
     }
 
@@ -95,11 +95,11 @@ final class AnnotateTests: XCTestCase {
     }
 
     func testPressureCurveFollowsMouseTabletAndTrackpadInput() {
-        XCTAssertEqual(PenTool.factor(hit(PDFPage(), .zero).event, pressure: nil), 1.1, accuracy: 1e-9)
+        XCTAssertEqual(InkPressure.factor(hit(PDFPage(), .zero).event, pressure: nil), 1.1, accuracy: 1e-9)
         for (pressure, factor) in [(0.0, 0.25), (0.4, 0.5), (0.8, 1.0), (1.0, 1.1)] {
-            XCTAssertEqual(PenTool.factor(tablet(PDFPage(), .zero, pressure: pressure).event, pressure: nil), factor, accuracy: 1e-6)
+            XCTAssertEqual(InkPressure.factor(tablet(PDFPage(), .zero, pressure: pressure).event, pressure: nil), factor, accuracy: 1e-6)
         }
-        XCTAssertEqual(PenTool.factor(tablet(PDFPage(), .zero, pressure: 1, subtype: 3).event, pressure: nil), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(InkPressure.factor(tablet(PDFPage(), .zero, pressure: 1, subtype: 3).event, pressure: nil), 0.25, accuracy: 1e-9)
     }
 
     func testCloudBumpsReachRadiusBeyondShapeEdges() {

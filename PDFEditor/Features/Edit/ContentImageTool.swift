@@ -23,7 +23,6 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     private var cover: PageCover?
     private var gesture: Gesture?
     private var gesturePage = 0
-    var chooser: @MainActor (String) -> (image: CGImage, size: CGSize)? = ContentImageTool.choose
 
     init(session: EditSession) {
         self.session = session
@@ -74,18 +73,18 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
             _commit(try? ContentEditing.transform(selected.image, to: ctm, in: _content(selected)), on: selected.index, name: drag.name)
         case let .add(start, end):
             let rect = CGRect(corners: start, end)
-            guard let picked = chooser(String(localized: "Choose an image to insert in a page.")) else { return }
+            guard let picked = Self._choose(String(localized: "Choose an image to insert in a page.")) else { return }
             insert(picked, in: rect.width > 8 && rect.height > 8 ? rect : nil, at: start, index: gesturePage)
         case nil:
             break
         }
     }
 
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        if let crop { return crop.key(event, editor: editor) }
-        switch event.keyCode {
-        case 53: deselect()
-        case 51, 117: delete()
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        if let crop { return crop.command(selector, editor: editor) }
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)): deselect()
+        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)): delete()
         default: return false
         }
         return true
@@ -208,8 +207,8 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     }
 
     func replace() {
-        guard let selected, let picked = chooser(String(localized: "Choose an image to replace the selected one.")) else { return }
-        let target = ContentEditing.fitted(_oriented(picked.size, on: selected.page), in: selected.image.frame)
+        guard let selected, let picked = Self._choose(String(localized: "Choose an image to replace the selected one.")) else { return }
+        let target = _oriented(picked.size, on: selected.page).fitted(in: selected.image.frame)
         _commit(
             try? ContentEditing.place(picked.image, frame: target, replacing: selected.image, in: _content(selected)),
             on: selected.index,
@@ -226,16 +225,9 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     ) {
         guard let page = session.editor.document.page(at: index), let content = session.content(of: page) else { return }
         let oriented = _oriented(picked.size, on: page)
-        let target = ContentEditing.clamped(
-            rect.map { ContentEditing.fitted(oriented, in: $0) }
-                ?? CGRect(
-                    x: point.x - oriented.width / 2,
-                    y: point.y - oriented.height / 2,
-                    width: oriented.width,
-                    height: oriented.height
-                ),
-            in: content.cropBox
-        )
+        let target = (rect.map { oriented.fitted(in: $0) }
+            ?? CGRect(x: point.x - oriented.width / 2, y: point.y - oriented.height / 2, width: oriented.width, height: oriented.height))
+            .clamped(in: content.cropBox)
         _commit(try? ContentEditing.place(picked.image, frame: target, replacing: nil, in: content), on: index, name: name)
     }
 
@@ -319,7 +311,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         }
     }
 
-    private static func choose(_ message: String) -> (image: CGImage, size: CGSize)? {
+    private static func _choose(_ message: String) -> (image: CGImage, size: CGSize)? {
         ImagePicker.image(message: message, prompt: String(localized: "Insert")).flatMap(ContentClipboard.picture)
     }
 }

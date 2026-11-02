@@ -2,44 +2,48 @@ import SwiftUI
 
 struct MeasureToolbar: View {
     @ObservedObject var editor: DocumentEditor
-
-    var body: some View {
-        MeasureBar(editor: editor, session: .of(editor))
-    }
-}
-
-private struct MeasureBar: View {
-    @ObservedObject var editor: DocumentEditor
     @ObservedObject var session: MeasureSession
     @State private var showsSettings = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            _tool(session.calibrate, "Calibrate", image: "scope", help: "Calibrate")
-            _tool(session.distance, "Distance", image: "ruler", help: "Distance Tool")
-            _tool(session.area, "Area", image: "square.dashed", help: "Area Tool")
-            _tool(session.perimeter, "Perimeter", image: "pentagon", help: "Perimeter Tool")
-            Divider().frame(height: 16)
+        HStack(spacing: 2) {
+            ForEach(MeasureTool.allCases) { tool in
+                ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
+            }
+        }
+        ToolDivider()
+        HStack {
             Text("Scale:").foregroundStyle(.secondary)
             Text(verbatim: session.format.scaleText).monospacedDigit()
+        }
+        HStack {
             Text("Length unit:").foregroundStyle(.secondary)
             Button(session.format.unit.title) { showsSettings.toggle() }
                 .popover(isPresented: $showsSettings) { MeasureSettings(session: session) }
-            Spacer()
-            if let tool = editor.tool as? PolyTool {
-                VertexBanner(editor: editor, tool: tool)
-            } else if let tool = editor.tool as? CalibrateTool {
-                CalibrateBanner(editor: editor, session: session, tool: tool)
-            }
         }
     }
+}
 
-    private func _tool(_ tool: PageTool, _ title: LocalizedStringKey, image: String, help: LocalizedStringKey) -> some View {
-        Toggle(isOn: Binding(get: { editor.tool === tool }, set: { editor.use($0 ? tool : editor.pointer) })) {
-            Label(title, systemImage: image)
+struct MeasureOptions: View {
+    @ObservedObject var editor: DocumentEditor
+    @ObservedObject var session: MeasureSession
+
+    var body: some View {
+        if let tool = editor.tool as? PolyTool {
+            VertexBanner(editor: editor, tool: tool)
+        } else if let tool = editor.tool as? CalibrateTool {
+            CalibrateBanner(editor: editor, session: session, tool: tool)
         }
-        .toggleStyle(.button)
-        .help(help)
+    }
+}
+
+struct MeasureMenu: View {
+    let editor: DocumentEditor
+
+    var body: some View {
+        ForEach(MeasureTool.allCases) { tool in
+            Button(tool.title) { editor.session(MeasureSession.self).select(tool) }
+        }
     }
 }
 
@@ -49,33 +53,35 @@ private struct CalibrateBanner: View {
     @ObservedObject var tool: CalibrateTool
 
     var body: some View {
-        switch tool.step {
-        case .first:
-            Text("Select the first point of the segment with a known distance or [enter the scale manually](link)")
-                .foregroundStyle(.secondary)
-                .environment(\.openURL, OpenURLAction { _ in
-                    tool.manual(editor: editor)
-                    return .handled
-                })
-        case .second:
-            Text("Select the second point of the segment").foregroundStyle(.secondary)
-        case .length:
-            TextField("Distance", text: $tool.text)
-                .frame(width: 120)
-                .onSubmit { tool.apply(editor: editor) }
-            Button("Apply") { tool.apply(editor: editor) }
-            Button("Cancel") { tool.restart(editor: editor) }
-        case .manual:
-            TextField("Scale", text: $tool.numerator).frame(width: 60).labelsHidden()
-            Text(verbatim: session.format.unit.isMetric ? ":" : "=")
-            TextField("Scale", text: $tool.denominator).frame(width: 80).labelsHidden()
-                .onSubmit { tool.applyManual() }
-            Button("Apply") { tool.applyManual() }
-            Button("Cancel") { tool.restart(editor: editor) }
-        case .done:
-            Text("The scale is set: \(session.format.scaleText)").foregroundStyle(.secondary)
-            Button("Reset") { tool.reset(editor: editor) }
-            Button("Cancel") { editor.use(editor.pointer) }
+        HStack {
+            switch tool.step {
+            case .first:
+                Text("Select the first point of the segment with a known distance or [enter the scale manually](link)")
+                    .foregroundStyle(.secondary)
+                    .environment(\.openURL, OpenURLAction { _ in
+                        tool.manual(editor: editor)
+                        return .handled
+                    })
+            case .second:
+                Text("Select the second point of the segment").foregroundStyle(.secondary)
+            case .length:
+                TextField("Distance", text: $tool.text)
+                    .frame(width: 120)
+                    .onSubmit { tool.apply(editor: editor) }
+                Button("Apply") { tool.apply(editor: editor) }
+                Button("Cancel") { tool.restart(editor: editor) }
+            case .manual:
+                TextField("Scale", text: $tool.numerator).frame(width: 60).labelsHidden()
+                Text(verbatim: session.format.unit.isMetric ? ":" : "=")
+                TextField("Scale", text: $tool.denominator).frame(width: 80).labelsHidden()
+                    .onSubmit { tool.applyManual() }
+                Button("Apply") { tool.applyManual() }
+                Button("Cancel") { tool.restart(editor: editor) }
+            case .done:
+                Text("The scale is set: \(session.format.scaleText)").foregroundStyle(.secondary)
+                Button("Reset") { tool.reset(editor: editor) }
+                Button("Cancel") { editor.use(editor.pointer) }
+            }
         }
     }
 }

@@ -46,7 +46,7 @@ extension PDFAnnotation {
         let base = border?.lineWidth ?? 1
         let points = strokes.flatMap(\.self)
         let pad = (points.map(\.width).max() ?? base) / 2 + 1
-        let box = Geometry.box(points.map(\.point)).insetBy(dx: -pad, dy: -pad)
+        let box = CGRect(bounding: points.map(\.point)).insetBy(dx: -pad, dy: -pad)
         for path in paths ?? [] {
             remove(path)
         }
@@ -71,7 +71,7 @@ extension PDFAnnotation {
         let origin = bounds.origin
         let points = (quadrilateralPoints ?? []).map(\.pointValue)
         return stride(from: 0, to: points.count - points.count % 4, by: 4).map {
-            Geometry.box(points[$0 ..< $0 + 4].map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) })
+            CGRect(bounding: points[$0 ..< $0 + 4].map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) })
         }
     }
 
@@ -91,11 +91,6 @@ extension PDFAnnotation {
 }
 
 enum Geometry {
-    static func box(_ points: [CGPoint]) -> CGRect {
-        guard let first = points.first else { return .zero }
-        return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
-    }
-
     static func merge(_ rects: [CGRect]) -> [CGRect] {
         var merged: [CGRect] = []
         for rect in rects.sorted(by: { $0.minX < $1.minX }) {
@@ -121,7 +116,7 @@ enum Geometry {
         var result: [[InkPoint]] = []
         for stroke in strokes {
             if stroke.count == 1 {
-                if _distance(stroke[0].point, center) > radius { result.append(stroke) }
+                if stroke[0].point.distance(to: center) > radius { result.append(stroke) }
                 continue
             }
             var current: [InkPoint] = []
@@ -145,7 +140,7 @@ enum Geometry {
 
     static func hits(_ strokes: [[InkPoint]], at center: CGPoint, radius: CGFloat) -> Bool {
         strokes.contains { stroke in
-            stroke.count == 1 ? _distance(stroke[0].point, center) <= radius : zip(stroke, stroke.dropFirst()).contains {
+            stroke.count == 1 ? stroke[0].point.distance(to: center) <= radius : zip(stroke, stroke.dropFirst()).contains {
                 _inside($0.point, $1.point, center, radius) != nil
             }
         }
@@ -173,9 +168,5 @@ enum Geometry {
 
     private static func _lerp(_ p: InkPoint, _ q: InkPoint, _ t: CGFloat) -> InkPoint {
         InkPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, width: p.width + (q.width - p.width) * t)
-    }
-
-    private static func _distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-        hypot(a.x - b.x, a.y - b.y)
     }
 }

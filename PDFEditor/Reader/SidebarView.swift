@@ -33,9 +33,7 @@ struct SidebarView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .padding(8)
-            if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                SearchResults(model: model)
-            } else if let editor = model.editor {
+            if let editor = model.editor {
                 switch tab {
                 case .outline: OutlineList(model: model, editor: editor)
                 case .annotations: AnnotationList(model: model, editor: editor)
@@ -48,47 +46,13 @@ struct SidebarView: View {
     }
 }
 
-private struct SearchResults: View {
-    @ObservedObject var model: ReaderModel
-
-    var body: some View {
-        List {
-            if model.hits.isEmpty {
-                if model.isIndexing {
-                    Text("Indexing…").foregroundStyle(.secondary)
-                } else if model.indexReady {
-                    Text("No matches").foregroundStyle(.secondary)
-                }
-            } else {
-                ForEach(model.hits) { hit in
-                    Button {
-                        model.reveal(page: hit.page)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Page \(hit.page + 1)")
-                            Text(hit.snippet)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-}
-
 private struct ThumbnailList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
 
     var body: some View {
-        List(0 ..< editor.document.pageCount, id: \.self) { index in
-            Button {
-                model.reveal(page: index)
-            } label: {
+        ScrollViewReader { proxy in
+            List(0 ..< editor.document.pageCount, id: \.self, selection: _selection) { index in
                 VStack(spacing: 4) {
                     if let page = editor.document.page(at: index) {
                         Image(nsImage: page.thumbnail(of: CGSize(width: 160, height: 200), for: .cropBox))
@@ -103,68 +67,46 @@ private struct ThumbnailList: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(4)
-                .background(index == model.currentPage ? Color.accentColor.opacity(0.2) : .clear, in: .rect(cornerRadius: 6))
             }
-            .buttonStyle(.plain)
+            .listStyle(.sidebar)
+            // list loses selection on rows it hasn't loaded so keep current page in view
+            .onChange(of: model.currentPage, initial: true) { proxy.scrollTo($1) }
         }
-        .listStyle(.sidebar)
     }
-}
 
-private struct OutlineItem: Identifiable {
-    let id: Int
-    let label: String
-    let page: Int?
-    let children: [OutlineItem]?
+    /// getter tracks scrolling and setter only runs on user picks
+    private var _selection: Binding<Int?> {
+        Binding { model.currentPage } set: { if let page = $0 { model.reveal(page: page) } }
+    }
 }
 
 private struct OutlineList: View {
     @ObservedObject var model: ReaderModel
     let editor: DocumentEditor
+    @State private var selection: PDFOutline?
 
     var body: some View {
-        let items = _items(editor.document.outlineRoot)
-        if items.isEmpty {
+        let roots = editor.document.outlineRoot?.children ?? []
+        if roots.isEmpty {
             Text("No Outline")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(items, children: \.children) { item in
-                Button(item.label) {
-                    if let page = item.page { model.reveal(page: page) }
-                }
-                .buttonStyle(.plain)
-            }
-            .listStyle(.sidebar)
+            List(roots, id: \.self, children: \.branches, selection: $selection) { Text($0.label ?? "") }
+                .listStyle(.sidebar)
+                .onChange(of: selection) { model.reveal($1?.target) }
         }
-    }
-
-    private func _items(_ outline: PDFOutline?) -> [OutlineItem] {
-        var counter = 0
-        func build(_ node: PDFOutline) -> [OutlineItem] {
-            (0 ..< node.numberOfChildren).compactMap { index in
-                guard let child = node.child(at: index) else { return nil }
-                counter += 1
-                let children = build(child)
-                return OutlineItem(
-                    id: counter,
-                    label: child.label ?? "",
-                    page: child.destination?.page.map { editor.document.index(for: $0) },
-                    children: children.isEmpty ? nil : children
-                )
-            }
-        }
-        return outline.map(build) ?? []
     }
 }
 
 private struct AnnotationList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
+    @State private var selection: PDFAnnotation?
 
     var body: some View {
         let groups = (0 ..< editor.document.pageCount).compactMap { index -> (Int, [PDFAnnotation])? in
-            let annotations = editor.document.page(at: index)?.annotations.filter(\.isListed) ?? []
+            let annotations = editor.document.page(at: index)?.annotations.filter(\.isEditable) ?? []
             return annotations.isEmpty ? nil : (index, annotations)
         }
         if groups.isEmpty {
@@ -172,35 +114,38 @@ private struct AnnotationList: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List {
+            List(selection: $selection) {
                 ForEach(groups, id: \.0) { index, annotations in
                     Section("Page \(index + 1)") {
-                        ForEach(annotations.indices, id: \.self) { position in
-                            Button {
-                                model.reveal(page: index)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(annotations[position].type ?? "")
-                                    if let contents = annotations[position].contents, !contents.isEmpty {
-                                        Text(contents)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
+                        ForEach(annotations, id: \.self) { annotation in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ToolKind(annotation)?.name ?? annotation.type ?? "")
+                                if let contents = annotation.contents, !contents.isEmpty {
+                                    Text(contents)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
                                 }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
             }
             .listStyle(.sidebar)
+            .onChange(of: selection) { model.reveal($1?.page) }
         }
     }
 }
 
-private extension PDFAnnotation {
-    var isListed: Bool {
-        !["Popup", "Link", "Widget"].contains(type ?? "")
+private extension ReaderModel {
+    func reveal(_ page: PDFPage?) {
+        if let page, let editor { reveal(page: editor.document.index(for: page)) }
+    }
+}
+
+private extension PDFOutline {
+    /// nil on leaves so list shows no disclosure
+    var branches: [PDFOutline]? {
+        numberOfChildren == 0 ? nil : children
     }
 }

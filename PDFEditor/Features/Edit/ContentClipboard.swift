@@ -36,7 +36,6 @@ enum ContentClipboard {
         pasteboard.availableType(from: [.string]) != nil
     }
 
-    /// own clips, then pictures before text
     static func read(_ pasteboard: NSPasteboard) -> ContentClip? {
         if let data = pasteboard.data(forType: .contentImages), let content = try? PageContent(data: data), !content.images.isEmpty {
             return .images(content)
@@ -58,7 +57,7 @@ enum ContentClipboard {
     }
 
     static func picture(_ image: NSImage) -> (image: CGImage, size: CGSize)? {
-        image.cgImage(forProposedRect: nil, context: nil, hints: nil).map { ($0, image.size) }
+        image.cgImage.map { ($0, image.size) }
     }
 
     private static var _imageTypes: [NSPasteboard.PasteboardType] {

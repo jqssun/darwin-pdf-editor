@@ -304,8 +304,18 @@ extension FormScripts {
 
     private static func _color(_ color: NSColor?) -> [Any] {
         guard let color, color.alphaComponent > 0 else { return ["T"] }
-        if color.type == .componentBased, color.colorSpace.colorSpaceModel == .gray, let gray = color.usingColorSpace(.deviceGray) {
+        let model = color.type == .componentBased ? color.colorSpace.colorSpaceModel : .unknown
+        if model == .gray, let gray = color.usingColorSpace(.deviceGray) {
             return ["G", Double(gray.whiteComponent)]
+        }
+        if model == .cmyk, let cmyk = color.usingColorSpace(.deviceCMYK) {
+            return [
+                "CMYK",
+                Double(cmyk.cyanComponent),
+                Double(cmyk.magentaComponent),
+                Double(cmyk.yellowComponent),
+                Double(cmyk.blackComponent)
+            ]
         }
         guard let rgb = color.usingColorSpace(.deviceRGB) else { return ["T"] }
         return ["RGB", Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
@@ -318,15 +328,13 @@ extension FormScripts {
         case "T": return .some(nil)
         case "G" where c.count >= 1: return NSColor(deviceWhite: c[0], alpha: 1)
         case "RGB" where c.count >= 3: return NSColor(deviceRed: c[0], green: c[1], blue: c[2], alpha: 1)
-        case "CMYK" where c.count >= 4:
-            return NSColor(deviceRed: 1 - min(1, c[0] + c[3]), green: 1 - min(1, c[1] + c[3]), blue: 1 - min(1, c[2] + c[3]), alpha: 1)
+        case "CMYK" where c.count >= 4: return NSColor(deviceCyan: c[0], magenta: c[1], yellow: c[2], black: c[3], alpha: 1)
         default: return .none
         }
     }
 
     private static func _same(_ a: NSColor?, _ b: NSColor?) -> Bool {
-        guard let a = a?.usingColorSpace(.deviceRGB), let b = b?.usingColorSpace(.deviceRGB) else { return a == nil && b == nil }
-        return abs(a.redComponent - b.redComponent) < 0.01 && abs(a.greenComponent - b.greenComponent) < 0.01
-            && abs(a.blueComponent - b.blueComponent) < 0.01 && abs(a.alphaComponent - b.alphaComponent) < 0.01
+        guard let a, let b else { return a == nil && b == nil }
+        return RGBA(a).near(RGBA(b))
     }
 }

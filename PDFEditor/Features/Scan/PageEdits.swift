@@ -94,11 +94,6 @@ enum PageEdits {
 
     static func clearMargins(_ page: CGPDFPage, keeping content: CGRect, color: CGColor) -> Data? {
         let crop = page.getBoxRect(.cropBox)
-        return PageWriter.page(from: page) { context in
-            context.setFillColor(color)
-            context.addRect(crop)
-            context.addRect(content.intersection(crop))
-            context.fillPath(using: .evenOdd)
-        }
+        return PageWriter.page(from: page) { $0.fill(crop, outside: content.intersection(crop), color: color) }
     }
 }

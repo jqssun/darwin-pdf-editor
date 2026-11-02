@@ -3,86 +3,47 @@ import SwiftUI
 
 struct EditToolbar: View {
     @ObservedObject var editor: DocumentEditor
-    @StateObject private var session: EditSession
-    @AppStorage(EditSettings.tool) private var stored = EditTool.text.rawValue
-
-    init(editor: DocumentEditor) {
-        self.editor = editor
-        _session = StateObject(wrappedValue: EditSession(editor: editor))
-    }
+    @ObservedObject var session: EditSession
 
     var body: some View {
-        HStack(spacing: 12) {
-            Picker("Tool", selection: Binding(get: { session.tool }, set: { session.choose($0) })) {
-                ForEach(EditTool.allCases) { tool in
-                    Label(tool.title, systemImage: tool.symbol).help(tool.title).tag(tool)
-                }
+        HStack(spacing: 2) {
+            ForEach(EditTool.allCases) { tool in
+                ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
             }
-            .pickerStyle(.segmented)
-            .labelStyle(.titleAndIcon)
-            .labelsHidden()
-            .fixedSize()
-            Divider().frame(height: 18)
-            switch session.tool {
+        }
+    }
+}
+
+struct EditOptions: View {
+    @ObservedObject var session: EditSession
+
+    var body: some View {
+        if let tool = session.tool {
+            switch tool {
             case .text: TextControls(session: session)
             case .image: ImageControls(session: session, tool: session.image)
             case .link: LinkControls(session: session, tool: session.link).id(session.link.selected.map(ObjectIdentifier.init))
             case .redact: RedactControls(session: session)
             }
-            Spacer(minLength: 0)
-        }
-        .onAppear { session.choose(session.tool) }
-        .onChange(of: stored) { _, value in
-            if let tool = EditTool(rawValue: value), tool != session.tool { session.choose(tool) }
         }
     }
 }
 
 private struct TextControls: View {
     @ObservedObject var session: EditSession
-    private let families = NSFontManager.shared.availableFontFamilies
 
     var body: some View {
         let style = session.typing
-        Picker("Font Family", selection: Binding(get: { style.font.familyName ?? "" }, set: { session.apply(.family($0)) })) {
-            ForEach(families, id: \.self) { Text($0).tag($0) }
-        }
-        .labelsHidden()
-        .frame(width: 150)
-        .help("Font")
-        TextField(
-            "Font Size",
-            value: Binding(get: { Double(style.font.pointSize) }, set: { session.apply(.size(CGFloat(max(1, $0)))) }),
-            format: .number.precision(.fractionLength(0 ... 1))
+        TextStyleControls(
+            family: Binding(get: { style.font.familyName ?? "" }, set: { session.apply(.family($0)) }),
+            size: Binding(get: { Double(style.font.pointSize) }, set: { session.apply(.size(CGFloat(max(1, $0)))) }),
+            bold: Binding(get: { style.bold }, set: { session.apply(.bold($0)) }),
+            italic: Binding(get: { style.italic }, set: { session.apply(.italic($0)) }),
+            alignment: Binding(get: { TextAlign(style.alignment) }, set: { session.apply(.alignment($0.ns)) })
         )
-        .labelsHidden()
-        .frame(width: 44)
-        .help("Font Size")
-        Stepper(
-            "Font Size",
-            value: Binding(get: { Double(style.font.pointSize) }, set: { session.apply(.size(CGFloat(max(1, $0)))) }),
-            in: 1 ... 400
-        )
-        .labelsHidden()
-        Toggle(isOn: Binding(get: { style.bold }, set: { session.apply(.bold($0)) })) { Image(systemName: "bold") }
-            .toggleStyle(.button)
-            .help("Bold")
-        Toggle(isOn: Binding(get: { style.italic }, set: { session.apply(.italic($0)) })) { Image(systemName: "italic") }
-            .toggleStyle(.button)
-            .help("Italic")
         ColorPicker("Text Color", selection: Binding(get: { Color(nsColor: style.color) }, set: { session.apply(.color(NSColor($0))) }))
             .labelsHidden()
             .help("Text Color")
-        Picker("Alignment", selection: Binding(get: { style.alignment }, set: { session.apply(.alignment($0)) })) {
-            Image(systemName: "text.alignleft").help("Left").tag(NSTextAlignment.left)
-            Image(systemName: "text.aligncenter").help("Center").tag(NSTextAlignment.center)
-            Image(systemName: "text.alignright").help("Right").tag(NSTextAlignment.right)
-            Image(systemName: "text.justify").help("Justified").tag(NSTextAlignment.justified)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-        .help("Text Alignment")
     }
 }
 
@@ -97,11 +58,11 @@ private struct ImageControls: View {
             Text("Select an area on a page for a new image to be inserted.")
                 .foregroundStyle(.secondary)
         } else {
-            Button { tool.rotate(left: true) } label: { Label("Rotate Left", systemImage: "rotate.left") }
-            Button { tool.rotate(left: false) } label: { Label("Rotate Right", systemImage: "rotate.right") }
-            Button { tool.startCrop() } label: { Label("Crop", systemImage: "crop") }
-            Button { tool.replace() } label: { Label("Replace", systemImage: "photo.badge.arrow.down") }
-            Button(role: .destructive) { tool.delete() } label: { Label("Delete", systemImage: "trash") }
+            ToolButton("Rotate Left", symbol: "rotate.left") { tool.rotate(left: true) }
+            ToolButton("Rotate Right", symbol: "rotate.right") { tool.rotate(left: false) }
+            ToolButton("Crop", symbol: "crop") { tool.startCrop() }
+            ToolButton("Replace", symbol: "photo.badge.arrow.down") { tool.replace() }
+            ToolButton("Delete", symbol: "trash") { tool.delete() }
         }
     }
 }
@@ -127,7 +88,7 @@ private struct LinkControls: View {
             Text("Select an area or text on a page for a link to be inserted.")
                 .foregroundStyle(.secondary)
         } else {
-            Picker("Link to...", selection: $web) {
+            Picker("Link to", selection: $web) {
                 Text("Link to Page").tag(false)
                 Text("Link to Web").tag(true)
             }
@@ -146,7 +107,7 @@ private struct LinkControls: View {
                     .help("Navigate through the PDF for the target page and select the destination area.")
                 Text(_summary).foregroundStyle(.secondary)
             }
-            Button(role: .destructive) { tool.delete() } label: { Label("Delete", systemImage: "trash") }
+            ToolButton("Delete", symbol: "trash") { tool.delete() }
         }
     }
 

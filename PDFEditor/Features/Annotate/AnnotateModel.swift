@@ -2,37 +2,21 @@ import AppKit
 import SwiftUI
 
 enum AnnotateTool: String, CaseIterable {
-    case highlight, underline, strikeout
+    case highlight, underline, strikethrough
     case pen, eraser, text, shapes
-    case note, stamp, signature
+    case note, stamp
 
     var title: LocalizedStringKey {
         switch self {
         case .highlight: "Highlight"
         case .underline: "Underline"
-        case .strikeout: "Strikeout"
+        case .strikethrough: "Strikethrough"
         case .pen: "Pen"
         case .eraser: "Eraser"
         case .text: "Text"
         case .shapes: "Shapes"
         case .note: "Note"
         case .stamp: "Stamp"
-        case .signature: "Signature"
-        }
-    }
-
-    var help: LocalizedStringKey {
-        switch self {
-        case .highlight: "Highlight Tool"
-        case .underline: "Underline Tool"
-        case .strikeout: "Strikeout Tool"
-        case .pen: "Pen Tool"
-        case .eraser: "Eraser Tool"
-        case .text: "Text Tool"
-        case .shapes: "Shapes Tool"
-        case .note: "Note Tool"
-        case .stamp: "Stamp Tool"
-        case .signature: "Signature Tool"
         }
     }
 
@@ -40,14 +24,25 @@ enum AnnotateTool: String, CaseIterable {
         switch self {
         case .highlight: "highlighter"
         case .underline: "underline"
-        case .strikeout: "strikethrough"
+        case .strikethrough: "strikethrough"
         case .pen: "pencil.tip"
         case .eraser: "eraser"
         case .text: "character.textbox"
         case .shapes: "square.on.circle"
         case .note: "note.text"
         case .stamp: "seal"
-        case .signature: "signature"
+        }
+    }
+
+    var key: KeyEquivalent? {
+        switch self {
+        case .highlight: "h"
+        case .strikethrough: "s"
+        case .pen: "p"
+        case .eraser: "e"
+        case .text: "t"
+        case .note: "n"
+        case .underline, .shapes, .stamp: nil
         }
     }
 }
@@ -57,9 +52,9 @@ enum AnnotateGroup: CaseIterable {
 
     var tools: [AnnotateTool] {
         switch self {
-        case .markup: [.highlight, .underline, .strikeout]
+        case .markup: [.highlight, .underline, .strikethrough]
         case .draw: [.pen, .eraser, .text, .shapes]
-        case .note: [.note, .stamp, .signature]
+        case .note: [.note, .stamp]
         }
     }
 }
@@ -72,6 +67,10 @@ enum UnderlineStyle: String, CaseIterable {
         case .straight: "Underline"
         case .squiggly: "Squiggly"
         }
+    }
+
+    var key: KeyEquivalent? {
+        self == .straight ? "u" : nil
     }
 }
 
@@ -99,6 +98,17 @@ enum ShapeKind: String, CaseIterable {
         case .line: "line.diagonal"
         case .arrow: "arrow.up.right"
         case .doubleArrow: "arrow.up.left.and.arrow.down.right"
+        }
+    }
+
+    var key: KeyEquivalent? {
+        switch self {
+        case .rect: "r"
+        case .ellipse: "o"
+        case .line: "l"
+        case .arrow: "a"
+        case .doubleArrow: "d"
+        case .polyline, .polygon: nil
         }
     }
 
@@ -184,23 +194,6 @@ struct RGBA: Codable, Hashable {
     func near(_ other: RGBA) -> Bool {
         max(abs(r - other.r), abs(g - other.g), abs(b - other.b), abs(a - other.a)) < 0.01
     }
-
-    var components: [NSNumber] {
-        [r, g, b].map { NSNumber(value: $0) }
-    }
-
-    init?(components: Any?, alpha: Any? = nil) {
-        guard let values = (components as? [Any])?.compactMap(Self._double), values.count == 3 else { return nil }
-        self.init(values[0] * 255, values[1] * 255, values[2] * 255, (alpha.flatMap(Self._double) ?? 1) * 255)
-    }
-
-    private static func _double(_ value: Any) -> Double? {
-        switch value {
-        case let number as NSNumber: number.doubleValue
-        case let text as String: Double(text)
-        default: nil
-        }
-    }
 }
 
 struct Palette {
@@ -229,7 +222,7 @@ struct Palette {
 }
 
 enum ToolKind: String, CaseIterable {
-    case highlight, underline, squiggly, strikeout
+    case highlight, underline, squiggly, strikethrough
     case pen, eraser, text
     case rect, ellipse, polygon, polyline, line, arrow, note
     case formText, date
@@ -237,7 +230,7 @@ enum ToolKind: String, CaseIterable {
     var palette: Palette? {
         switch self {
         case .highlight: .highlight
-        case .underline, .squiggly, .strikeout: .markup
+        case .underline, .squiggly, .strikethrough: .markup
         case .pen: .ink
         case .text, .polyline, .line, .arrow: .stroke
         case .rect, .ellipse, .polygon: .shape
@@ -251,6 +244,10 @@ enum ToolKind: String, CaseIterable {
         case .rect, .ellipse, .polygon, .text: .fill
         default: nil
         }
+    }
+
+    var isShape: Bool {
+        ShapeKind.allCases.contains { $0.params == self }
     }
 
     var hasWidth: Bool {
@@ -327,37 +324,38 @@ struct ToolParams: Codable, Equatable {
 @MainActor
 final class AnnotateSettings: ObservableObject {
     static let shared = AnnotateSettings(defaults: .standard)
-    static let prefix = "toolbarToolParameters_"
+    static let prefix = "PDFEditor.annotate.tool."
+    static let authorKey = "PDFEditor.annotate.author"
 
     let defaults: UserDefaults
     @Published private var params: [ToolKind: ToolParams] = [:]
     @Published var underline: UnderlineStyle {
-        didSet { defaults.set(underline.rawValue, forKey: "lastUsedUnderlineStyle") }
+        didSet { defaults.set(underline.rawValue, forKey: "PDFEditor.annotate.underline") }
     }
 
     @Published var shape: ShapeKind {
-        didSet { defaults.set(shape.rawValue, forKey: "lastUsedDrawShapeType") }
+        didSet { defaults.set(shape.rawValue, forKey: "PDFEditor.annotate.shape") }
     }
 
     @Published var stamp: StampChoice {
-        didSet { _store(stamp, key: "lastUsedStamp") }
+        didSet { _store(stamp, key: "PDFEditor.annotate.stamp") }
     }
 
     @Published var customStamps: [StampStyle] {
-        didSet { _store(customStamps, key: "customStamps") }
+        didSet { _store(customStamps, key: "PDFEditor.annotate.customStamps") }
     }
 
     @Published var hatches: [Hatch] {
-        didSet { _store(hatches, key: "lastUsedHatchPatterns") }
+        didSet { _store(hatches, key: "PDFEditor.annotate.hatches") }
     }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        underline = defaults.string(forKey: "lastUsedUnderlineStyle").flatMap(UnderlineStyle.init) ?? .straight
-        shape = defaults.string(forKey: "lastUsedDrawShapeType").flatMap(ShapeKind.init) ?? .rect
-        stamp = Self._load(StampChoice.self, key: "lastUsedStamp", from: defaults) ?? .text(StampStyle.standard[0])
-        customStamps = Self._load([StampStyle].self, key: "customStamps", from: defaults) ?? []
-        hatches = Self._load([Hatch].self, key: "lastUsedHatchPatterns", from: defaults) ?? Hatch.defaults
+        underline = defaults.string(forKey: "PDFEditor.annotate.underline").flatMap(UnderlineStyle.init) ?? .straight
+        shape = defaults.string(forKey: "PDFEditor.annotate.shape").flatMap(ShapeKind.init) ?? .rect
+        stamp = Self._load(StampChoice.self, key: "PDFEditor.annotate.stamp", from: defaults) ?? .text(StampStyle.standard[0])
+        customStamps = Self._load([StampStyle].self, key: "PDFEditor.annotate.customStamps", from: defaults) ?? []
+        hatches = Self._load([Hatch].self, key: "PDFEditor.annotate.hatches", from: defaults) ?? Hatch.defaults
         for kind in ToolKind.allCases {
             params[kind] = Self._load(ToolParams.self, key: Self.prefix + kind.rawValue, from: defaults) ?? kind.defaults
         }
@@ -372,7 +370,7 @@ final class AnnotateSettings: ObservableObject {
     }
 
     var author: String {
-        if let name = defaults.string(forKey: "authorName"), !name.isEmpty { return name }
+        if let name = defaults.string(forKey: Self.authorKey), !name.isEmpty { return name }
         return NSFullUserName().isEmpty ? NSUserName() : NSFullUserName()
     }
 

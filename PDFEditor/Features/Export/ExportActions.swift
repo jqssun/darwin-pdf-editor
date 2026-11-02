@@ -14,7 +14,7 @@ struct ExportActions {
     }
 
     func export(_ format: ExportFormat) {
-        guard let document, format.isAvailable else { return }
+        guard let document else { return }
         let panel = NSSavePanel()
         let choice = FormatChoice(format: format, panel: panel, pages: document.pageCount)
         let picker = NSHostingView(rootView: FormatPicker(choice: choice))
@@ -23,20 +23,19 @@ struct ExportActions {
         Task {
             guard let url = await _destination(panel, name: name), let data = document.fileData else { return }
             let format = choice.format
-            if await _perform("Exporting...", { try Exporter.write(data, as: format, to: url) }) {
+            if await _perform("Exporting…", { try Exporter.write(data, as: format, to: url) }) {
                 UserDefaults.standard.set(format.rawValue, forKey: ExportFormat.lastKey)
             }
         }
     }
 
-    func saveFlattened(suffix: String? = nil) {
+    func saveFlattened() {
         guard let document else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         Task {
-            guard let url = await _destination(panel, name: [name, suffix].compactMap(\.self).joined(separator: " ")),
-                  let data = document.fileData else { return }
-            await _perform("Flattening Document...") {
+            guard let url = await _destination(panel, name: name), let data = document.fileData else { return }
+            await _perform("Flattening Document…") {
                 guard let flat = Flattener.flatten(data)?.fileData else { throw ExportError.cannotFlatten }
                 try flat.write(to: url, options: .atomic)
             }
@@ -53,7 +52,7 @@ struct ExportActions {
             panel.allowedContentTypes = [.pdf]
             Task {
                 guard let url = await _destination(panel, name: name + String(localized: " (optimized)")) else { return }
-                await _perform("Exporting...") { try reduced.write(to: url, options: .atomic) }
+                await _perform("Exporting…") { try reduced.write(to: url, options: .atomic) }
             }
         }
         sheet = Sheet.show(view, on: window)
@@ -84,7 +83,7 @@ struct ExportActions {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             guard let url = await _destination(panel, name: name), let data = document.fileData else { return }
-            await _perform("Exporting...") {
+            await _perform("Exporting…") {
                 guard let locked = Exporter.encrypted(data, password: secret) else { throw CocoaError(.fileWriteUnknown) }
                 try locked.write(to: url, options: .atomic)
             }
@@ -99,7 +98,7 @@ struct ExportActions {
         Task {
             guard let url = await _destination(panel, name: name) else { return }
             let text = summary.render(format)
-            await _perform("Exporting annotation summary...") { try Data(text.utf8).write(to: url, options: .atomic) }
+            await _perform("Exporting Annotation Summary…") { try Data(text.utf8).write(to: url, options: .atomic) }
         }
     }
 
@@ -133,7 +132,7 @@ struct ExportActions {
             save.allowedContentTypes = [.pdf]
             guard let url = await _destination(save, name: Exporter.mergedName(first.deletingPathExtension().lastPathComponent))
             else { return }
-            await _perform("Exporting...") { try data.write(to: url, options: .atomic) }
+            await _perform("Exporting…") { try data.write(to: url, options: .atomic) }
         }
     }
 

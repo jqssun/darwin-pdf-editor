@@ -33,7 +33,6 @@ final class LinkTool: PageTool {
     private(set) var selected: PDFAnnotation?
     private(set) var selectedIndex = 0
     private(set) var picking = false
-    var pasteboard = NSPasteboard.general
     private let text = TextSelectTool()
     private var gesture: Gesture?
     private var gesturePage = 0
@@ -97,7 +96,7 @@ final class LinkTool: PageTool {
         case .text:
             text.end(hit, editor: editor)
             guard let selection = text.selection, let page = selection.pages.first else { return }
-            let rect = selection.selectionsByLine().reduce(CGRect.null) { $0.union($1.bounds(for: page)) }
+            let rect = selection.lineRects(on: page).reduce(CGRect.null) { $0.union($1) }
             text.deactivate(editor: editor)
             if !rect.isNull { create(rect, on: editor.document.index(for: page)) }
         case let .frame(drag):
@@ -115,11 +114,11 @@ final class LinkTool: PageTool {
         }
     }
 
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        switch event.keyCode {
-        case 51, 117:
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        switch selector {
+        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)):
             delete()
-        case 53:
+        case #selector(NSResponder.cancelOperation(_:)):
             picking = false
             deselect()
         default:
@@ -148,13 +147,8 @@ final class LinkTool: PageTool {
 
     func create(_ rect: CGRect, on index: Int) {
         guard let page = session.editor.document.page(at: index) else { return }
-        let link = LinkEditing.make(rect, pasteboard: pasteboard)
-        session.editor.perform(
-            String(localized: "Add Link"),
-            on: index,
-            change: { _ in page.addAnnotation(link) },
-            revert: { _ in page.removeAnnotation(link) }
-        )
+        let link = LinkEditing.make(rect, pasteboard: session.pasteboard)
+        session.editor.add([link], to: page, name: String(localized: "Add Link"))
         select(link, on: index)
     }
 
@@ -176,14 +170,8 @@ final class LinkTool: PageTool {
 
     func delete() {
         guard let link = selected, let page = link.page else { return }
-        let index = selectedIndex
         deselect()
-        session.editor.perform(
-            String(localized: "Delete"),
-            on: index,
-            change: { _ in page.removeAnnotation(link) },
-            revert: { _ in page.addAnnotation(link) }
-        )
+        session.editor.remove([link], from: page, name: String(localized: "Delete"))
     }
 
     var url: String? {

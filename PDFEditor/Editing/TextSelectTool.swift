@@ -34,9 +34,7 @@ final class TextSelectTool: PageTool {
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
         guard let selection, selection.pages.contains(page) else { return }
         context.setFillColor(NSColor.selectedTextBackgroundColor.withAlphaComponent(0.5).cgColor)
-        for line in selection.selectionsByLine() where line.pages.contains(page) {
-            context.fill(line.bounds(for: page))
-        }
+        context.fill(selection.lineRects(on: page))
     }
 
     func deactivate(editor: DocumentEditor) {
@@ -49,5 +47,15 @@ final class TextSelectTool: PageTool {
         for page in touched {
             editor.redraw(page: editor.document.index(for: page))
         }
+    }
+}
+
+extension PDFSelection {
+    func lineRects(on page: PDFPage) -> [CGRect] {
+        selectionsByLine().filter { $0.pages.contains(page) }.map { $0.bounds(for: page) }
+    }
+
+    func lineRects(in document: PDFDocument) -> [Int: [CGRect]] {
+        pages.reduce(into: [:]) { out, page in out[document.index(for: page), default: []] += lineRects(on: page) }
     }
 }

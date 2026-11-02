@@ -90,7 +90,7 @@ struct FormField {
     }
 
     static func widgets(in document: PDFDocument) -> [PDFAnnotation] {
-        (0 ..< document.pageCount).flatMap { document.page(at: $0)?.annotations ?? [] }.filter { $0.fieldKind != nil }
+        document.annotations.filter { $0.fieldKind != nil }
     }
 
     static func all(in document: PDFDocument) -> [FormField] {

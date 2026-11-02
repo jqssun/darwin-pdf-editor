@@ -5,7 +5,7 @@ import SwiftUI
 enum ReduceQuality: Int, CaseIterable, Identifiable {
     case lossless, high, medium, low
 
-    static let key = "reduce.dpi"
+    static let key = "PDFEditor.export.reduceQuality"
 
     static var saved: ReduceQuality {
         let dpi = UserDefaults.standard.object(forKey: key) as? Int

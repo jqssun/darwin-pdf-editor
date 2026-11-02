@@ -50,13 +50,6 @@ enum ScanFixtures {
         return DocumentEditor(document: PDFDocument(data: data)!, undoManager: undo)
     }
 
-    static func finish(_ session: ScanSession) async throws {
-        for _ in 0 ..< 2400 where session.job != nil {
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
-        XCTAssertNil(session.job)
-    }
-
     static func gray(_ image: CGImage, at point: CGPoint) -> UInt8 {
         let context = CGContext(
             data: nil,

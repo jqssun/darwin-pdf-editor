@@ -41,6 +41,7 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private let control: NSView
     private weak var host: PageHosting?
     private var ended = false
+    private let typingUndo = UndoManager()
 
     init(style: Style, text: String, font: NSFont, alignment: NSTextAlignment = .natural, rect: CGRect, page: Int, look: Look) {
         self.rect = rect
@@ -77,7 +78,7 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         (control as? NSTextField)?.delegate = self
         guard let textView else { return }
         if case .rich = style { textView.isRichText = true } else { textView.isRichText = false }
-        textView.allowsUndo = false
+        textView.allowsUndo = true
         textView.string = text
         textView.font = font
         textView.alignment = alignment
@@ -162,6 +163,10 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         _resize()
     }
 
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        typingUndo
+    }
+
     func textViewDidChangeSelection(_ notification: Notification) {
         onSelect?()
     }
@@ -244,7 +249,6 @@ private final class KeystrokeFormatter: Formatter {
         errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?
     ) -> Bool {
         let old = original as NSString, new = partial.pointee
-        // replaced range is diff of both strings, bounded by selection so repeated chars stay put
         var start = 0
         while start < min(selection.location, old.length, new.length), old.character(at: start) == new.character(at: start) {
             start += 1
@@ -287,6 +291,7 @@ final class ScaledBox: NSView {
     }
 
     override func setFrameSize(_ size: NSSize) {
+        let scrolled = (content as? NSScrollView)?.contentView.bounds.origin ?? .zero
         super.setFrameSize(size)
         content.frame = bounds
         let zoom = base.width * base.height > 0 ? sqrt(size.width * size.height / (base.width * base.height)) : 1
@@ -296,7 +301,15 @@ final class ScaledBox: NSView {
         case let scroll as NSScrollView:
             scroll.minMagnification = min(scroll.minMagnification, zoom)
             scroll.maxMagnification = max(scroll.maxMagnification, zoom)
-            scroll.magnification = zoom
+            scroll.setMagnification(zoom, centeredAt: .zero)
+            guard let text = scroll.documentView as? NSTextView else { break }
+            let visible = CGSize(width: size.width / zoom, height: size.height / zoom)
+            text.minSize = visible
+            text.frame.size.width = visible.width
+            text.sizeToFit()
+            let clip = scroll.contentView
+            clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: scrolled, size: clip.bounds.size)).origin)
+            scroll.reflectScrolledClipView(clip)
         default:
             break
         }

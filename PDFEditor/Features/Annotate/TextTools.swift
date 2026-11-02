@@ -16,10 +16,7 @@ class InlineTool: ObservableObject {
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
-        if let field {
-            field.commit()
-            return
-        }
+        if finish(hit) { return }
         guard hit.event.timestamp == 0 || hit.event.timestamp != endedAt else { return }
         open(hit, editor: editor)
     }
@@ -30,6 +27,12 @@ class InlineTool: ObservableObject {
 
     func deactivate(editor: DocumentEditor) {
         field?.commit()
+    }
+
+    func finish(_ hit: PageHit) -> Bool {
+        guard let field else { return false }
+        if hit.event.clickCount == 1 { field.commit() }
+        return true
     }
 
     func open(_ hit: PageHit, editor: DocumentEditor) {}
@@ -86,7 +89,6 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         }
         field.restyle(paragraphs: next.alignment != old.alignment) { next.restyle($0, from: old) }
         field.background = next.fill.ns
-        // new boxes also update tool defaults, existing ones only change themselves
         guard let editing else {
             settings[kind] = next
             return
@@ -101,7 +103,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
     override func open(_ hit: PageHit, editor: DocumentEditor) {
         let page = hit.page
         let params = settings[kind]
-        let existing = page.annotations.last { $0.type == "FreeText" && $0.bounds.contains(hit.point) }
+        let existing = hit.annotation { $0.type == "FreeText" }
         let typing = params.attributes
         let text = existing?.richText
             ?? NSAttributedString(string: kind == .date ? DatePresets.string(Date(), format: DatePresets.format) : "", attributes: typing)
@@ -145,7 +147,6 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         existing: PDFAnnotation?,
         editor: DocumentEditor
     ) -> PDFAnnotation? {
-        let index = editor.document.index(for: page)
         let empty = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let existing else {
             guard !empty else { return nil }
@@ -154,16 +155,11 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
             annotation.richText = text
             annotation.stroke = params.color
             annotation.fill = params.fill
-            Annotate.add([annotation], to: page, index: index, name: kind.name, editor: editor)
+            editor.add([annotation], to: page, name: kind.name)
             return annotation
         }
         if empty {
-            editor.perform(
-                String(localized: "Delete"),
-                on: index,
-                change: { _ in page.removeAnnotation(existing) },
-                revert: { _ in page.addAnnotation(existing) }
-            )
+            editor.remove([existing], from: page, name: String(localized: "Delete"))
             return nil
         }
         Properties.change(existing, editor: editor, name: String(localized: "Edit Text")) {
@@ -193,53 +189,45 @@ final class NoteTool: InlineTool, AnnotatingTool {
     }
 
     override func open(_ hit: PageHit, editor: DocumentEditor) {
-        let page = hit.page
-        let existing = page.annotations.last { $0.type == "Text" && $0.bounds.contains(hit.point) }
-        let point = existing.map { CGPoint(x: $0.bounds.midX, y: $0.bounds.midY) } ?? hit.point
-        let rect = Self.popupRect(beside: Self.noteRect(at: point), in: page.bounds(for: .cropBox))
-        let font = NSFont(name: "Helvetica", size: 12) ?? .systemFont(ofSize: 12)
+        open(hit.annotation { $0.type == "Text" }, at: hit.point, on: hit.page, editor: editor)
+    }
+
+    /// edits existing note or starts new one at point
+    func open(_ note: PDFAnnotation?, at point: CGPoint, on page: PDFPage, editor: DocumentEditor) {
         let inline = InlineEditor(
             style: .multiline,
-            text: existing?.contents ?? "",
-            font: font,
-            rect: rect,
-            page: hit.index,
+            text: note?.contents ?? "",
+            font: .standard,
+            rect: Self.popupRect(beside: note?.bounds ?? Self.noteRect(at: point), in: page.bounds(for: .cropBox)),
+            page: editor.document.index(for: page),
             look: .freeText(color: .black, background: Palette.noteBackground.ns)
         )
         edit(inline, editor: editor) { [weak self, weak editor] inline in
             guard let self, let editor else { return }
-            commit(inline.text, at: point, on: page, existing: existing, editor: editor)
+            commit(inline.text, at: point, on: page, existing: note, editor: editor)
         }
     }
 
-    @discardableResult
-    func commit(_ text: String, at point: CGPoint, on page: PDFPage, existing: PDFAnnotation?, editor: DocumentEditor) -> PDFAnnotation? {
+    func commit(_ text: String, at point: CGPoint, on page: PDFPage, existing: PDFAnnotation?, editor: DocumentEditor) {
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let existing {
-            Properties.change(existing, editor: editor, name: String(localized: "Edit Note")) { $0.contents = text }
-            return existing
+            guard !empty else { return editor.remove([existing], from: page, name: String(localized: "Delete")) }
+            return Properties.change(existing, editor: editor, name: String(localized: "Edit Note")) { $0.contents = text }
         }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard !empty else { return }
         let rect = Self.noteRect(at: point)
         let note = StyledAnnotation(.text, bounds: rect, author: settings.author)
         note.contents = text
         note.iconType = .comment
         note.color = settings[.note].color.ns
         note.setValue(NSNumber(value: Self.flags), forAnnotationKey: .flags)
-        let popup = PDFAnnotation(
+        note.popup = PDFAnnotation(
             bounds: Self.popupRect(beside: rect, in: page.bounds(for: .cropBox)),
             forType: .popup,
             withProperties: nil
         )
-        popup.isOpen = false
-        editor.perform(ToolKind.note.name, on: editor.document.index(for: page), change: { _ in
-            page.addAnnotation(note)
-            page.addAnnotation(popup)
-            note.popup = popup
-        }, revert: { _ in
-            page.removeAnnotation(popup)
-            page.removeAnnotation(note)
-        })
-        return note
+        note.popup?.isOpen = false
+        editor.add([note], to: page, name: ToolKind.note.name)
     }
 
     static func noteRect(at point: CGPoint) -> CGRect {

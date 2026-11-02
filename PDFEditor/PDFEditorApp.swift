@@ -12,11 +12,10 @@ struct PDFEditorApp: App {
         }
         .commands {
             EditorCommands()
-            AnnotateCommands()
+            ToolsCommands()
             EditCommands()
             ExportCommands()
             ScanCommands()
-            FormsCommands()
         }
     }
 }
@@ -41,6 +40,36 @@ struct EditorCommands: Commands {
                 Button(mode.title) { model?.editor?.choose(mode) }
             }
             Button("Hide Tools") { model?.editor?.choose(nil) }
+        }
+    }
+}
+
+struct ToolsCommands: Commands {
+    @FocusedObject private var editor: DocumentEditor?
+
+    var body: some Commands {
+        CommandMenu("Tools") {
+            ForEach(EditorMode.allCases) { mode in
+                Menu(mode.title) {
+                    if let editor { _items(mode, editor) }
+                }
+                .disabled(editor == nil)
+            }
+            Divider()
+            Menu("Arrange") {
+                if let editor { ArrangeMenu(editor: editor) }
+            }
+            .disabled(editor == nil)
+        }
+    }
+
+    @ViewBuilder private func _items(_ mode: EditorMode, _ editor: DocumentEditor) -> some View {
+        switch mode {
+        case .annotate: AnnotateMenu(editor: editor)
+        case .edit: EditMenu(editor: editor)
+        case .forms: FormsMenu(editor: editor)
+        case .scan: ScanMenu(editor: editor)
+        case .measure: MeasureMenu(editor: editor)
         }
     }
 }

@@ -5,15 +5,13 @@ import XCTest
 
 @MainActor
 final class EditToolTests: XCTestCase {
+    private var editors: [DocumentEditor] = []
+
     override func tearDown() {
         for key in [
-            EditSettings.tool,
             EditSettings.redactStyle,
             EditSettings.linkType,
-            EditSettings.fontName,
-            EditSettings.fontSize,
-            EditSettings.color,
-            EditSettings.alignment
+            EditSettings.style
         ] {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -29,7 +27,9 @@ final class EditToolTests: XCTestCase {
         let undo = UndoManager()
         undo.groupsByEvent = false
         let data = withExtendedLifetime(sources) { document.dataRepresentation()! }
-        return EditSession(editor: DocumentEditor(document: PDFDocument(data: data)!, undoManager: undo))
+        let editor = DocumentEditor(document: PDFDocument(data: data)!, undoManager: undo)
+        editors.append(editor)
+        return editor.session(EditSession.self)
     }
 
     private func hit(_ session: EditSession, _ point: CGPoint, page index: Int = 0, flags: NSEvent.ModifierFlags = []) -> PageHit {
@@ -104,7 +104,7 @@ final class EditToolTests: XCTestCase {
         let matches = FindRedact.matches("SECRET", in: session.editor.document)
         XCTAssertEqual(matches.keys.sorted(), [0, 1])
 
-        XCTAssertEqual(FindRedact.redact(matches, style: .blackout, editor: session.editor), 2)
+        XCTAssertEqual(session.redact(matches, text: true, style: .blackout), 2)
 
         XCTAssertEqual(session.editor.document.page(at: 0)?.string?.trimmingCharacters(in: .whitespaces), "one")
         XCTAssertEqual(session.editor.document.page(at: 1)?.string?.trimmingCharacters(in: .whitespaces), "two")

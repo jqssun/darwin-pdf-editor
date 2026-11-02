@@ -21,8 +21,7 @@ final class DigitalStamp: Art, @unchecked Sendable {
     }
 
     static func all(in document: PDFDocument) -> [DigitalStamp] {
-        (0 ..< document.pageCount).flatMap { document.page(at: $0)?.annotations ?? [] }
-            .compactMap { ($0 as? StyledAnnotation)?.art as? DigitalStamp }
+        document.annotations.compactMap { ($0 as? StyledAnnotation)?.art as? DigitalStamp }
     }
 
     func draw(in rect: CGRect, context: CGContext) {
@@ -78,14 +77,14 @@ enum DigitalSigning {
         guard let field = FormField(widget, in: editor.document) else { return }
         var cert: SecCertificate?
         SecIdentityCopyCertificate(identity, &cert)
-        let stamp = StyledAnnotation(bounds: widget.bounds.insetBy(dx: 2, dy: 2), forType: .stamp, withProperties: nil)
+        let stamp = StyledAnnotation(.stamp, bounds: widget.slot, author: AnnotateSettings.shared.author)
         stamp.art = DigitalStamp(
             field: field.name,
             identity: identity,
             signer: cert.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? "",
             date: Date()
         )
-        stamp.setValue(NSNumber(value: SignatureType.mine.rawValue), forAnnotationKey: .signType)
+        stamp.isSignature = true
         stamp.setValue(field.name, forAnnotationKey: .digitalField)
         SignaturePlacement.fill(widget, with: stamp, editor: editor)
     }
@@ -93,12 +92,11 @@ enum DigitalSigning {
     static func confirmBreaking(_ document: PDFDocument) -> Bool {
         let signed = document.signatures?.fields.isEmpty == false || DigitalStamp.all(in: document).contains { !$0.failed }
         guard signed else { return true }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "This file is protected with digital signature")
-        alert.informativeText = String(localized: "This operation will break all existing signatures. Would you like to continue?")
-        alert.addButton(withTitle: String(localized: "Continue"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        return alert.runModal() == .alertFirstButtonReturn
+        return Confirm.ask(
+            String(localized: "This file is protected with digital signature"),
+            info: String(localized: "This operation will break all existing signatures. Would you like to continue?"),
+            action: String(localized: "Continue")
+        )
     }
 
     private static func _choose() -> SecIdentity? {

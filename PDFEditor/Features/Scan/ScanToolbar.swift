@@ -3,45 +3,12 @@ import SwiftUI
 
 struct ScanToolbar: View {
     @ObservedObject var editor: DocumentEditor
-    @EnvironmentObject private var model: ReaderModel
-
-    var body: some View {
-        ScanPanel(session: ScanSession.of(editor), editor: editor, model: model)
-    }
-}
-
-private struct ScanPanel: View {
     @ObservedObject var session: ScanSession
-    let editor: DocumentEditor
-    @ObservedObject var model: ReaderModel
-    @State private var sheet: ScanTool?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                ForEach(ScanTool.allCases) { tool in
-                    Toggle(isOn: Binding(get: { session.tool == tool }, set: { session.tool = $0 ? tool : nil })) {
-                        Label(tool.name, systemImage: tool.icon)
-                    }
-                    .toggleStyle(.button)
-                    .fixedSize()
-                }
-                Spacer(minLength: 0)
-                if let job = session.job {
-                    ScanProgress(job: job)
-                }
-            }
-            if let tool = session.tool {
-                HStack(spacing: 8) {
-                    _options(tool)
-                }
-                .disabled(session.job != nil)
-            }
-        }
-        .onAppear { session.activate() }
-        .sheet(item: $sheet) { tool in
-            ScanPagesSheet(tool: tool, session: session, count: editor.document.pageCount, current: model.currentPage) { pages in
-                session.run(tool, on: pages)
+        HStack(spacing: 2) {
+            ForEach(ScanTool.allCases) { tool in
+                ToolButton(tool.name, symbol: tool.icon, selected: session.tool == tool) { session.toggle(tool) }
             }
         }
         .alert(
@@ -49,6 +16,25 @@ private struct ScanPanel: View {
             isPresented: Binding(get: { session.notice != nil }, set: { if !$0 { session.notice = nil } })
         ) {
             Button("OK") { session.notice = nil }
+        }
+        if let job = session.job {
+            ScanProgress(job: job)
+        }
+    }
+}
+
+struct ScanOptions: View {
+    @ObservedObject var editor: DocumentEditor
+    @ObservedObject var session: ScanSession
+    @EnvironmentObject private var model: ReaderModel
+    @State private var sheet: ScanTool?
+
+    var body: some View {
+        if let tool = session.tool {
+            Group {
+                _options(tool)
+            }
+            .disabled(session.job != nil)
         }
     }
 
@@ -71,7 +57,6 @@ private struct ScanPanel: View {
             Text(_status)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
             LanguageMenu(session: session)
             _apply(tool)
         }
@@ -79,6 +64,11 @@ private struct ScanPanel: View {
 
     private func _apply(_ tool: ScanTool) -> some View {
         Button(tool.action) { sheet = tool }
+            .sheet(item: $sheet) { tool in
+                ScanPagesSheet(tool: tool, session: session, count: editor.document.pageCount, current: model.currentPage) { pages in
+                    session.run(tool, on: pages)
+                }
+            }
     }
 
     private var _status: LocalizedStringKey {

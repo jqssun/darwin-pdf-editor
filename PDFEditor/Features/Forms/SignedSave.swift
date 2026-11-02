@@ -34,7 +34,7 @@ struct SignatureMerge {
         }
         var next = old.nextNumber
         var order: [Int] = []
-        var stack = roots.map(\.0).filter { if case let .ref(num, _) = $0 { map[num] != nil } else { false } }
+        var stack = roots.map(\.0).filter { $0.ref.map { map[$0] != nil } ?? false }
         var seen = Set<Int>()
         while let value = stack.popLast() {
             for num in Self._refs(value) where !dropped.contains(num) && seen.insert(num).inserted {
@@ -46,7 +46,7 @@ struct SignatureMerge {
                 stack.append(new.objects[num] ?? .null)
             }
         }
-        let root = map[Self._num(new.trailer["Root"]) ?? -1]
+        let root = map[new.trailer["Root"]?.ref ?? -1]
         var changes: [(Int, PDFValue)] = []
         for num in order {
             guard let target = map[num], !frozen.contains(target) else { continue }
@@ -86,7 +86,7 @@ struct SignatureMerge {
                     left.append(index)
                 }
             }
-            let rest = ys.indices.filter { !taken.contains($0) && !frozen.contains(Self._num(ys[$0]) ?? -1) }
+            let rest = ys.indices.filter { !taken.contains($0) && !frozen.contains(ys[$0].ref ?? -1) }
             for (x, y) in zip(left, rest) {
                 queue.append((xs[x], ys[y]))
             }
@@ -101,7 +101,7 @@ struct SignatureMerge {
     private func _translate(_ value: PDFValue) -> PDFValue {
         switch value {
         case let .ref(num, _): map[num].map { .ref($0, 0) } ?? .null
-        case let .array(items): .array(items.filter { !dropped.contains(Self._num($0) ?? -1) }.map(_translate))
+        case let .array(items): .array(items.filter { !dropped.contains($0.ref ?? -1) }.map(_translate))
         case let .dict(entries): .dict(entries.mapValues(_translate))
         case let .stream(entries, data): .stream(entries.filter { $0.key != "Length" }.mapValues(_translate), data)
         default: value
@@ -141,13 +141,9 @@ struct SignatureMerge {
         }
     }
 
-    private static func _num(_ value: PDFValue?) -> Int? {
-        if case let .ref(num, _)? = value { num } else { nil }
-    }
-
     private static func _key(_ value: PDFValue, _ reader: PDFFileReader) -> String? {
-        guard _num(value) != nil, let dict = reader.resolve(value).dict else { return nil }
-        let rect = dict["Rect"].flatMap { PageContent.rect(reader.resolve($0)) }
+        guard value.ref != nil, let dict = reader.resolve(value).dict else { return nil }
+        let rect = reader.resolve(dict["Rect"]).rect
             .map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.maxX)),\(Int($0.maxY))" }
         let parts = ["Type", "Subtype", "FT", "T", "NM"].map { reader.resolve(dict[$0]).name ?? reader.resolve(dict[$0]).text ?? "" }
         return (parts + [rect ?? ""]).joined(separator: "|")

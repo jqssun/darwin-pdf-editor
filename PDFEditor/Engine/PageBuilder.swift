@@ -56,7 +56,7 @@ struct PageBuilder {
         stream.append(body)
         stream.append(contentsOf: Array("\nQ\n".utf8))
         stream.append(appended)
-        let contents = writer.add(.stream(["Filter": .name("FlateDecode")], PDFFileReader.deflate(stream)))
+        let contents = writer.add(.flate(stream))
         var dict: [String: PDFValue] = ["Type": .name("Page"), "Parent": pages, "Contents": contents, "Resources": .dict(resources)]
         for key in ["MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox", "Rotate", "UserUnit", "Group"] {
             if let value = content.page[key] { dict[key] = writer.copy(value, from: reader) }
@@ -151,8 +151,7 @@ struct PageBuilder {
         objects.merge(additions) { _, new in new }
         own["XObject"] = .dict(objects)
         copy["Resources"] = .dict(own)
-        copy["Filter"] = .name("FlateDecode")
-        return writer.add(.stream(copy, PDFFileReader.deflate(body)))
+        return writer.add(.flate(body, copy))
     }
 
     private func _show(_ op: ContentOp, glyphs: [ContentGlyph]) -> Data {

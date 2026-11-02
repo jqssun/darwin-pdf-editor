@@ -13,23 +13,24 @@ struct EnhanceOptions: View {
         Text(session.enhance.filter.summary)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
-        Divider().frame(height: 18)
+        ToolDivider()
         Toggle("Remove Distortion", isOn: $session.enhance.flatten)
             .help("Distortion - visual artifacts in scanned image like shadows or bends")
-        Divider().frame(height: 18)
-        Toggle("Set Page Size", isOn: $session.sizing)
-        Picker("Page Size", selection: $session.paper) {
-            ForEach(Array(PaperSize.groups.enumerated()), id: \.offset) { index, group in
-                if index > 0 { Divider() }
-                ForEach(group) { paper in
-                    Text(paper.title).tag(paper)
+        ToolDivider()
+        HStack {
+            Toggle("Set Page Size", isOn: $session.sizing)
+            Picker("Page Size", selection: $session.paper) {
+                ForEach(Array(PaperSize.groups.enumerated()), id: \.offset) { index, group in
+                    if index > 0 { Divider() }
+                    ForEach(group) { paper in
+                        Text(paper.title).tag(paper)
+                    }
                 }
             }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(!session.sizing)
         }
-        .labelsHidden()
-        .fixedSize()
-        .disabled(!session.sizing)
         if session.paper == .custom {
             HStack(spacing: 4) {
                 _field(\.width)

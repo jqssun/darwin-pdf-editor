@@ -35,12 +35,14 @@ final class EditingTests: XCTestCase {
 
     func testReplacingPageCarriesAnnotationsAndSignalsReload() throws {
         let (editor, page, square) = try makeEditorWithSquare()
-        let replacement = try XCTUnwrap(PDFDocument(data: makePDF(size: CGSize(width: 300, height: 300)))?.page(at: 0))
         var reloads = 0
         let subscription = editor.contentChanged.sink { reloads += 1 }
         defer { subscription.cancel() }
 
-        editor.replacePage(at: 0, with: replacement, name: "Recognize Text")
+        let replacement = try XCTUnwrap(editor.replacePages(
+            [(page, [makePDF(size: CGSize(width: 300, height: 300))])],
+            name: "Recognize Text"
+        )?.first?.first)
 
         XCTAssertTrue(editor.document.page(at: 0) === replacement)
         XCTAssertTrue(replacement.annotations.contains(square))

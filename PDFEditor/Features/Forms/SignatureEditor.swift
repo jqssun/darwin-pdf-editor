@@ -6,12 +6,11 @@ import UniformTypeIdentifiers
 enum SignatureEditorPanel {
     static func run(
         in window: NSWindow?,
-        type: SignatureType,
         editing: (any Signature)? = nil,
         completion: @escaping (any Signature) -> Void
     ) {
         var sheet: NSWindow?
-        sheet = Sheet.show(SignatureEditor(type: type, editing: editing) { result in
+        sheet = Sheet.show(SignatureEditor(editing: editing) { result in
             sheet.map(Sheet.close)
             result.map(completion)
         }, on: window)
@@ -54,7 +53,6 @@ struct SignatureEditor: View {
         case keyboard, trackpad, mouse
     }
 
-    let type: SignatureType
     let editing: (any Signature)?
     let finish: ((any Signature)?) -> Void
     @State private var input = Input.mouse
@@ -201,13 +199,13 @@ struct SignatureEditor: View {
     }
 
     private func _openImage() {
-        image = ImagePicker.image()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        image = ImagePicker.image()?.cgImage
     }
 
     private func _drop(_ providers: [NSItemProvider]) -> Bool {
         guard let provider = providers.first else { return false }
         _ = provider.loadDataRepresentation(for: .image) { data, _ in
-            guard let data, let picture = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+            guard let data, let picture = NSImage(data: data)?.cgImage else { return }
             DispatchQueue.main.async {
                 image = picture
             }

@@ -2,6 +2,37 @@ import AppKit
 import Combine
 import PDFKit
 
+/// per mode state owned by editor
+@MainActor
+protocol EditorSession: AnyObject {
+    associatedtype Tool: CaseIterable & Equatable
+    static var mode: EditorMode { get }
+    var editor: DocumentEditor { get }
+    var tool: Tool? { get }
+    init(editor: DocumentEditor)
+    func page(_ tool: Tool) -> PageTool?
+    func select(_ tool: Tool)
+}
+
+extension EditorSession {
+    var tool: Tool? {
+        Tool.allCases.first { page($0) === editor.tool }
+    }
+
+    func select(_ tool: Tool) {
+        if let page = page(tool) { editor.use(page, in: Self.mode) }
+    }
+
+    /// clicking selected tool goes back to pointer
+    func toggle(_ tool: Tool) {
+        if self.tool == tool {
+            editor.use(editor.pointer)
+        } else {
+            select(tool)
+        }
+    }
+}
+
 @MainActor
 final class DocumentEditor: ObservableObject {
     let document: PDFDocument
@@ -11,11 +42,11 @@ final class DocumentEditor: ObservableObject {
     let navigation = PassthroughSubject<Int, Never>()
     let selectTool = TextSelectTool()
     let pointer: PointerTool
-    var formFiller: FormFilling?
+    let formFiller: FormFiller
     weak var host: PageHosting?
     @Published private(set) var tool: PageTool
     @Published private(set) var mode: EditorMode?
-    @Published private(set) var revision = 0
+    private var sessions: [ObjectIdentifier: any EditorSession] = [:]
 
     init(document: PDFDocument, undoManager: UndoManager) {
         self.document = document
@@ -27,9 +58,22 @@ final class DocumentEditor: ObservableObject {
         formFiller = FormFiller(document: document)
     }
 
+    func session<S: EditorSession>(_ type: S.Type) -> S {
+        if let found = sessions[ObjectIdentifier(type)] as? S { return found }
+        let made = S(editor: self)
+        sessions[ObjectIdentifier(type)] = made
+        return made
+    }
+
     func choose(_ next: EditorMode?) {
         mode = next
         use(pointer)
+    }
+
+    /// enters mode first
+    func use(_ next: PageTool, in mode: EditorMode) {
+        if self.mode != mode { choose(mode) }
+        use(next)
     }
 
     func use(_ next: PageTool) {
@@ -55,15 +99,26 @@ final class DocumentEditor: ObservableObject {
         }
     }
 
-    func replacePage(at index: Int, with page: PDFPage, name: String) {
-        guard let old = document.page(at: index) else { return }
-        replacePages([(old, [page])], name: name)
-    }
-
-    func replacePages(_ swaps: [(old: PDFPage, new: [PDFPage])], name: String) {
-        let swaps = swaps.filter { !$0.new.isEmpty && $0.old.document === document }
-        guard let first = swaps.first else { return }
-        perform(name, on: document.index(for: first.old), change: { $0._swap(swaps) }, revert: { $0._unswap(swaps) })
+    @discardableResult
+    func replacePages(_ swaps: [(old: PDFPage, data: [Data])], name: String, then: ([[PDFPage]]) -> Void = { _ in }) -> [[PDFPage]]? {
+        let sources = swaps.map { $0.data.compactMap(PDFDocument.init(data:)) }
+        let pages = sources.map { $0.compactMap { $0.page(at: 0) } }
+        guard document.allowsDocumentAssembly, zip(swaps, pages).allSatisfy({ $0.data.count == $1.count }) else {
+            NSSound.beep()
+            return nil
+        }
+        let changes = zip(swaps, pages).filter { !$1.isEmpty && $0.old.document === document }.map { (old: $0.old, new: $1) }
+        for change in changes {
+            change.new.forEach { $0.rotation = change.old.rotation }
+        }
+        guard let first = changes.first else { return pages }
+        withExtendedLifetime(sources) {
+            group(name) {
+                perform(name, on: document.index(for: first.old), change: { $0._swap(changes) }, revert: { $0._unswap(changes) })
+                then(pages)
+            }
+        }
+        return pages
     }
 
     private func _swap(_ swaps: [(old: PDFPage, new: [PDFPage])]) {
@@ -97,6 +152,55 @@ final class DocumentEditor: ObservableObject {
         contentChanged.send()
     }
 
+    /// one undo step swapping annotations on page
+    func replace(_ old: [PDFAnnotation], with new: [PDFAnnotation], on page: PDFPage, name: String) {
+        let detach = { (annotation: PDFAnnotation) in
+            annotation.popup.map(page.removeAnnotation)
+            page.removeAnnotation(annotation)
+        }
+        perform(name, on: document.index(for: page), change: { _ in
+            old.forEach(detach)
+            new.forEach(page.addAnnotation)
+        }, revert: { _ in
+            new.reversed().forEach(detach)
+            old.forEach(page.addAnnotation)
+        })
+    }
+
+    func add(_ new: [PDFAnnotation], to page: PDFPage, name: String) {
+        replace([], with: new, on: page, name: name)
+    }
+
+    func remove(_ old: [PDFAnnotation], from page: PDFPage, name: String) {
+        replace(old, with: [], on: page, name: name)
+    }
+
+    func reshape(
+        _ annotations: [PDFAnnotation],
+        on index: Int,
+        name: String,
+        from before: [AnnotationShape]? = nil,
+        _ change: () -> Void = {}
+    ) {
+        let before = before ?? annotations.map(AnnotationShape.init)
+        change()
+        let after = annotations.map(AnnotationShape.init)
+        perform(
+            name,
+            on: index,
+            change: { _ in zip(annotations, after).forEach { $1.restore($0) } },
+            revert: { _ in zip(annotations, before).forEach { $1.restore($0) } }
+        )
+    }
+
+    /// several changes as one undo step
+    func group(_ name: String, _ body: () -> Void) {
+        undoManager.beginUndoGrouping()
+        body()
+        undoManager.setActionName(name)
+        undoManager.endUndoGrouping()
+    }
+
     func redraw(page: Int) {
         pageChanged.send(page)
     }
@@ -110,7 +214,7 @@ final class DocumentEditor: ObservableObject {
         }
         undoManager.setActionName(name)
         if grouped { undoManager.endUndoGrouping() }
-        revision += 1
+        objectWillChange.send()
         pageChanged.send(page)
     }
 }

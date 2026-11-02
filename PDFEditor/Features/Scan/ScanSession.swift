@@ -44,7 +44,7 @@ enum ScanTool: String, CaseIterable, Identifiable {
     }
 }
 
-enum PageRange: String, CaseIterable {
+enum PageRange: String {
     case all
     case current
     case custom
@@ -141,24 +141,24 @@ enum ScanError: LocalizedError {
 }
 
 @MainActor
-final class ScanSession: ObservableObject {
+final class ScanSession: ObservableObject, EditorSession {
+    static let mode = EditorMode.scan
     static let languagesKey = "PDFEditor.scan.languages"
     static let levelKey = "PDFEditor.scan.ocrLevel"
     static let rangeKey = "PDFEditor.scan.pages"
-    private static let sessions = NSMapTable<DocumentEditor, ScanSession>.weakToStrongObjects()
 
-    private weak var editor: DocumentEditor?
+    unowned let editor: DocumentEditor
     let recognizer: RecognizeTool
     let content: PageAnalysis<CGRect>
     let cropper: ContentTool
     let clearer: ContentTool
     let splitter: SplitTool
     let enhancer: EnhanceTool
-    @Published var tool: ScanTool? {
-        didSet { activate() }
+    /// redraw so recognize panels hide while job runs and come back after
+    @Published private(set) var job: ScanJob? {
+        didSet { _redrawAll() }
     }
 
-    @Published private(set) var job: ScanJob?
     @Published var notice: String?
     @Published var enhance = EnhanceSettings() {
         didSet { enhancer.settings = enhance }
@@ -195,13 +195,6 @@ final class ScanSession: ObservableObject {
         TextRecognizer.languages(for: level)
     }
 
-    static func of(_ editor: DocumentEditor) -> ScanSession {
-        if let session = sessions.object(forKey: editor) { return session }
-        let session = ScanSession(editor: editor)
-        sessions.setObject(session, forKey: editor)
-        return session
-    }
-
     init(editor: DocumentEditor) {
         self.editor = editor
         let redraw: (PDFPage) -> Void = { [weak editor] page in
@@ -227,22 +220,17 @@ final class ScanSession: ObservableObject {
     }
 
     private func _redrawAll() {
-        guard let editor else { return }
         (0 ..< editor.document.pageCount).forEach(editor.redraw(page:))
     }
 
-    func activate() {
-        guard let editor, editor.mode == .scan else { return }
-        let page: PageTool? = switch tool {
+    func page(_ tool: ScanTool) -> PageTool? {
+        switch tool {
         case .recognize: recognizer
         case .crop: cropper
         case .margins: clearer
         case .split: splitter
         case .enhance: enhancer
-        case nil: nil
         }
-        editor.use(page ?? editor.pointer)
-        _redrawAll()
     }
 
     private func _supported(_ chosen: [String]) -> [String] {
@@ -260,7 +248,6 @@ final class ScanSession: ObservableObject {
     }
 
     func run(_ tool: ScanTool, on indices: [Int]) {
-        guard let editor else { return }
         run(tool, pages: indices.compactMap { editor.document.page(at: $0) })
     }
 
@@ -271,9 +258,9 @@ final class ScanSession: ObservableObject {
             if blank.count < pages.count {
                 notice = String(localized: "\(pages.count - blank.count) pages already have text and were skipped.")
             }
-            let languages = languages, level = level
-            _start(tool, blank) { page in
-                let dpi = max(300, PageImages.dominant(on: page)?.dpi ?? 0)
+            let languages = languages, level = level, sources = blank.map(\.dataRepresentation)
+            _start(tool, blank) { position, page in
+                let dpi = max(300, sources[position].flatMap { try? PageContent(data: $0) }?.scan()?.dpi ?? 0)
                 guard let image = PageRaster.render(page, dpi: dpi) else { throw ScanError.content }
                 let words = try await TextRecognizer.recognize(image, languages: languages, level: level)
                 guard !words.isEmpty else { return .skip }
@@ -294,9 +281,9 @@ final class ScanSession: ObservableObject {
                 (known[position] ?? ContentDetector.contentRect(of: page)).map { .crop($0) } ?? .skip
             }
         case .margins:
-            let known = pages.map { content.known($0) }, color = clearer.fill
+            let known = pages.map { content.known($0) }, color = clearer.fill, sources = pages.map(\.dataRepresentation)
             _start(tool, pages) { position, page in
-                guard PageImages.dominant(on: page) != nil else { throw ScanError.notImage }
+                guard sources[position].flatMap({ try? PageContent(data: $0) })?.scan() != nil else { throw ScanError.notImage }
                 guard let rect = known[position] ?? ContentDetector.contentRect(of: page) else { return .skip }
                 return PageEdits.clearMargins(page, keeping: rect, color: color).map { .pages([$0]) } ?? .skip
             }
@@ -309,21 +296,22 @@ final class ScanSession: ObservableObject {
         }
     }
 
-    private func _start(_ tool: ScanTool, _ pages: [PDFPage], work: @escaping @Sendable (CGPDFPage) async throws -> ScanJob.Outcome) {
-        _start(tool, pages) { _, page in try await work(page) }
-    }
-
     private func _start(_ tool: ScanTool, _ pages: [PDFPage], work: @escaping @Sendable (Int, CGPDFPage) async throws -> ScanJob.Outcome) {
-        guard let editor, job == nil, !pages.isEmpty, let data = editor.document.dataRepresentation() else { return }
+        guard job == nil, !pages.isEmpty, let data = editor.document.dataRepresentation() else { return }
         let job = ScanJob(total: pages.count)
+        let indices = pages.map { editor.document.index(for: $0) }
         self.job = job
-        job.task = Task {
-            let results = await ScanJob.process(data, pages: pages.map { editor.document.index(for: $0) }, work: work) { count in
+        // weak so closing window mid-job drops results instead of touching freed editor
+        job.task = Task { [weak self] in
+            let results = await ScanJob.process(data, pages: indices, work: work) { count in
                 await job.advance(count)
             }
             if !Task.isCancelled {
                 job.finish()
                 await Task.yield()
+            }
+            guard let self else { return }
+            if !Task.isCancelled {
                 _apply(tool, zip(pages, results))
             }
             self.job = nil
@@ -331,16 +319,13 @@ final class ScanSession: ObservableObject {
     }
 
     private func _apply(_ tool: ScanTool, _ results: Zip2Sequence<[PDFPage], [Result<ScanJob.Outcome, Error>]>) {
-        guard let editor else { return }
-        var swaps: [(old: PDFPage, new: [PDFPage])] = []
+        var swaps: [(old: PDFPage, data: [Data])] = []
         var crops: [(page: PDFPage, rect: CGRect)] = []
         var failure: Error?
         for (page, result) in results where page.document === editor.document {
             switch result {
             case let .success(.pages(data)):
-                let new = data.compactMap { PDFDocument(data: $0)?.page(at: 0) }
-                new.forEach { $0.rotation = page.rotation }
-                swaps.append((page, new))
+                swaps.append((page, data))
             case let .success(.crop(rect)):
                 crops.append((page, rect))
             case .success(.skip):
@@ -349,9 +334,8 @@ final class ScanSession: ObservableObject {
                 failure = failure ?? error
             }
         }
-        if !swaps.isEmpty {
-            editor.replacePages(swaps, name: tool.name)
-            if tool == .enhance { enhancer.done(swaps.flatMap(\.new)) }
+        if !swaps.isEmpty, let pages = editor.replacePages(swaps, name: tool.name), tool == .enhance {
+            enhancer.done(pages.flatMap(\.self))
         }
         if let first = crops.first {
             let before = crops.map { ($0.page, $0.page.bounds(for: .cropBox)) }

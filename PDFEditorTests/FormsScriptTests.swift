@@ -53,7 +53,7 @@ final class FormsScriptTests: XCTestCase {
 
     private func setUp(_ data: Data = ScriptFixture.form()) throws -> (DocumentEditor, FormFiller, FormScripts) {
         let editor = try FormsFixture.editor(data)
-        let filler = try XCTUnwrap(editor.formFiller as? FormFiller)
+        let filler = editor.formFiller
         let scripts = try XCTUnwrap(filler.scripts)
         scripts.present = { [weak self] alert in
             self?.alerts.append(alert)

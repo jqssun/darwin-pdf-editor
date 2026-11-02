@@ -3,13 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ExportFormat: String, CaseIterable, Identifiable {
-    case word, excel, powerPoint, text, rtf, html, png, jpg
+    case word, text, rtf, html, png, jpg
 
-    static let lastKey = "lastUsedExportFormat"
-    static var offlineHelp: LocalizedStringKey {
-        "Needs online conversion, not available"
-    }
-
+    static let lastKey = "PDFEditor.export.format"
     static var lastImage: ExportFormat {
         guard let last = UserDefaults.standard.string(forKey: lastKey).flatMap(ExportFormat.init(rawValue:)),
               last.isImage else { return .jpg }
@@ -23,8 +19,6 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .word: String(localized: "Word 2007 (.docx) Document")
-        case .excel: String(localized: "Excel 2007 (.xlsx) Spreadsheet")
-        case .powerPoint: String(localized: "PowerPoint 2007 (.pptx) Presentation")
         case .text: String(localized: "Plain Text")
         case .rtf: String(localized: "Rich Text Document (.rtf)")
         case .html: String(localized: "Web Page (.html)")
@@ -36,8 +30,6 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     var type: UTType {
         switch self {
         case .word: UTType(filenameExtension: "docx") ?? .data
-        case .excel: UTType(filenameExtension: "xlsx") ?? .data
-        case .powerPoint: UTType(filenameExtension: "pptx") ?? .data
         case .text: .plainText
         case .rtf: .rtf
         case .html: .html
@@ -53,11 +45,6 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .html: .html
         default: nil
         }
-    }
-
-    /// requires online conversion
-    var isAvailable: Bool {
-        self != .excel && self != .powerPoint
     }
 
     var isImage: Bool {

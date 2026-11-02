@@ -52,7 +52,7 @@ final class AnnotationOverlay: NSView {
     func draw(_ page: PDFPage, multiplied: Bool, in context: CGContext) {
         context.concatenate(PageGeometry(page: page, zoom: zoom).toView)
         if !multiplied { editor?.tool.drawUnder(on: page, zoom: zoom, in: context) }
-        for annotation in page.annotations
+        for annotation in page.annotations + (editor?.tool.previews(on: page) ?? [])
             where annotation.shouldDisplay && annotation.type != "Popup" && annotation.multiplies == multiplied
             && editor?.tool.hides(annotation) != true
         {

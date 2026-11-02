@@ -33,13 +33,13 @@ final class DistanceTool: PageTool {
     func end(_ hit: PageHit, editor: DocumentEditor) {
         drag(hit, editor: editor)
         defer { deactivate(editor: editor) }
-        guard let from, let to, let page, MeasureAnnotation.distance(from, to) * hit.zoom >= 25 else { return }
+        guard let from, let to, let page, from.distance(to: to) * hit.zoom >= 25 else { return }
         session.add(DistanceAnnotation(from: from, to: to), on: page, at: index, name: String(localized: "Distance"))
     }
 
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, let from, let to, from != to else { return }
-        let caption = session.format.length(MeasureAnnotation.distance(from, to), units: false)
+        let caption = session.format.length(from.distance(to: to), units: false)
         DistanceAnnotation.preview(from: from, to: to, caption: caption, rotation: page.rotation, in: context)
     }
 
@@ -82,7 +82,7 @@ final class PolyTool: VertexTool {
         PolyMeasureAnnotation.preview(kind, vertices: vertices, in: context)
         super.draw(on: page, zoom: zoom, in: context)
         guard dragging, vertices.count > 1, let last = vertices.last else { return }
-        let length = session.format.length(MeasureAnnotation.distance(vertices[vertices.count - 2], last))
+        let length = session.format.length(vertices[vertices.count - 2].distance(to: last))
         MeasureCaption(length, color: kind.tint)?.draw(
             at: CGPoint(x: last.x + 24 / zoom, y: last.y + 16 / zoom),
             angle: CGFloat(page.rotation) * .pi / 180,
@@ -134,7 +134,7 @@ final class CalibrateTool: PageTool, ObservableObject {
     }
 
     private var length: CGFloat {
-        points.count == 2 ? MeasureAnnotation.distance(points[0], points[1]) : 0
+        points.count == 2 ? points[0].distance(to: points[1]) : 0
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -169,8 +169,8 @@ final class CalibrateTool: PageTool, ObservableObject {
         editor.redraw(page: index)
     }
 
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        guard event.keyCode == 53, step != .first else { return false }
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)), step != .first else { return false }
         restart(editor: editor)
         return true
     }

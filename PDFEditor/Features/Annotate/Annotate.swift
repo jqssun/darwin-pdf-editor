@@ -8,12 +8,12 @@ protocol AnnotatingTool: PageTool {
 }
 
 extension AnnotatingTool {
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        leave(event, editor: editor)
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        leave(selector, editor: editor)
     }
 
-    func leave(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        guard event.keyCode == 53 else { return false }
+    func leave(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
         editor.use(editor.pointer)
         return true
     }
@@ -26,14 +26,12 @@ enum Annotate {
     }
 
     static func select(_ button: AnnotateTool, editor: DocumentEditor, settings: AnnotateSettings = .shared) {
-        guard let tool = make(button, settings: settings) else { return }
-        if editor.mode != .annotate {
-            editor.choose(.annotate)
-        }
-        if let kind = tool.params, kind.markup != nil, let selection = editor.selectTool.selection {
+        let tool = make(button, settings: settings)
+        let selection = editor.selectTool.selection
+        editor.use(tool, in: .annotate)
+        if let kind = tool.params, kind.markup != nil, let selection {
             Markup.apply(kind, color: settings[kind].color, to: selection, editor: editor, author: settings.author)
         }
-        editor.use(tool)
     }
 
     static func toggle(_ button: AnnotateTool, editor: DocumentEditor, settings: AnnotateSettings = .shared) {
@@ -63,11 +61,11 @@ enum Annotate {
         }
     }
 
-    static func make(_ button: AnnotateTool, settings: AnnotateSettings) -> AnnotatingTool? {
+    static func make(_ button: AnnotateTool, settings: AnnotateSettings) -> AnnotatingTool {
         switch button {
         case .highlight: MarkupTool(.highlight, settings: settings)
         case .underline: MarkupTool(settings.underline == .straight ? .underline : .squiggly, settings: settings)
-        case .strikeout: MarkupTool(.strikeout, settings: settings)
+        case .strikethrough: MarkupTool(.strikethrough, settings: settings)
         case .pen: PenTool(settings: settings)
         case .eraser: EraserTool(settings: settings)
         case .text: TextBoxTool(settings: settings)
@@ -75,17 +73,7 @@ enum Annotate {
         case .shapes: ShapeTool(settings.shape, settings: settings)
         case .note: NoteTool(settings: settings)
         case .stamp: StampTool(settings.stamp, settings: settings)
-        case .signature: nil
         }
-    }
-
-    static func add(_ annotations: [PDFAnnotation], to page: PDFPage, index: Int, name: String, editor: DocumentEditor) {
-        editor.perform(
-            name,
-            on: index,
-            change: { _ in annotations.forEach(page.addAnnotation) },
-            revert: { _ in annotations.reversed().forEach(page.removeAnnotation) }
-        )
     }
 }
 
@@ -95,7 +83,7 @@ extension ToolKind {
         case .highlight: .highlight
         case .underline: .underline
         case .squiggly: .squiggly
-        case .strikeout: .strikeOut
+        case .strikethrough: .strikeOut
         default: nil
         }
     }
@@ -105,7 +93,7 @@ extension ToolKind {
         case .highlight: String(localized: "Highlight")
         case .underline: String(localized: "Underline")
         case .squiggly: String(localized: "Squiggly")
-        case .strikeout: String(localized: "Strikeout")
+        case .strikethrough: String(localized: "Strikethrough")
         case .pen: String(localized: "Pen")
         case .eraser: String(localized: "Eraser")
         case .text: String(localized: "Text")

@@ -90,7 +90,6 @@ extension PDFAnnotation {
     }
 
     var rotation: Int {
-        // counterclockwise, snapped to quarter turns
         get { Self._quarter((value(forAnnotationKey: .rotation) as? NSNumber)?.doubleValue ?? 0) }
         set {
             let turn = Self._quarter(Double(newValue))
@@ -150,7 +149,6 @@ final class StyledAnnotation: PDFAnnotation {
         }
         context.saveGState()
         defer { context.restoreGState() }
-        // pdfkit drops transparency groups from saved /AP of opened files, so alpha goes per drawing op
         context.setAlpha(opacity)
         let rect = _upright(context)
         if let art {

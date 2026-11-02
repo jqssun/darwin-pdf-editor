@@ -57,7 +57,7 @@ extension ToolKind {
         case "Highlight": self = .highlight
         case "Underline": self = .underline
         case "Squiggly": self = .squiggly
-        case "StrikeOut": self = .strikeout
+        case "StrikeOut": self = .strikethrough
         case "Ink": self = .pen
         case "FreeText": self = .text
         case "Square": self = .rect

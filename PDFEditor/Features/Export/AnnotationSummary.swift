@@ -90,7 +90,7 @@ struct AnnotationSummary {
     private var _html: String {
         var out = """
         <!DOCTYPE html>
-        <html><head><meta charset="utf-8"><title>\(Self._escape(title))</title><style>
+        <html><head><meta charset="utf-8"><title>\(title.xmlEscaped)</title><style>
         body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; color: rgb(34, 34, 34); }
         .row.by-date > .text { display: inline-block; margin: 0; color: rgba(34, 34, 34, 0.5); font-size: 0.875em; }
         .row.by-date > .text.dateAndAuthor { float: right; }
@@ -98,17 +98,17 @@ struct AnnotationSummary {
         span.underline { text-decoration-line: underline; text-decoration-color: rgb(222, 24, 31); }
         span.strikethrough { text-decoration-line: line-through; text-decoration-color: rgb(222, 24, 31); }
         </style></head><body><div class="content">
-        <h1>\(Self._escape(title))</h1>
+        <h1>\(title.xmlEscaped)</h1>
 
         """
         for group in groups {
-            if let title = group.title { out += "<h2>\(Self._escape(title))</h2>\n" }
+            if let title = group.title { out += "<h2>\(title.xmlEscaped)</h2>\n" }
             for item in group.items {
                 if let quote = item.quote {
-                    out += "<div class=\"row\"><p class=\"text\"><span class=\"\(item.style ?? "")\">\(Self._escape(quote))</span></p></div>\n"
+                    out += "<div class=\"row\"><p class=\"text\"><span class=\"\(item.style ?? "")\">\(quote.xmlEscaped)</span></p></div>\n"
                 }
-                if let note = item.note { out += "<div class=\"row\"><p class=\"text\">\(Self._escape(note))</p></div>\n" }
-                out += "<div class=\"row by-date\"><p class=\"text page\">\(Self._page(item))</p><p class=\"text dateAndAuthor\">\(Self._escape(item.details ?? ""))</p></div>\n"
+                if let note = item.note { out += "<div class=\"row\"><p class=\"text\">\(note.xmlEscaped)</p></div>\n" }
+                out += "<div class=\"row by-date\"><p class=\"text page\">\(Self._page(item))</p><p class=\"text dateAndAuthor\">\((item.details ?? "").xmlEscaped)</p></div>\n"
             }
         }
         return out + "</div></body></html>\n"
@@ -125,18 +125,7 @@ struct AnnotationSummary {
     }
 
     private static func _marked(_ annotation: PDFAnnotation, on page: PDFPage) -> String? {
-        let origin = annotation.bounds.origin
-        let points = annotation.quadrilateralPoints?.map { CGPoint(x: $0.pointValue.x + origin.x, y: $0.pointValue.y + origin.y) } ?? []
-        let rects = stride(from: 0, to: points.count - 3, by: 4).map { start in
-            let quad = points[start ..< start + 4]
-            let xs = quad.map(\.x), ys = quad.map(\.y)
-            return CGRect(
-                x: xs.min() ?? 0,
-                y: ys.min() ?? 0,
-                width: (xs.max() ?? 0) - (xs.min() ?? 0),
-                height: (ys.max() ?? 0) - (ys.min() ?? 0)
-            )
-        }
+        let rects = annotation.quadRects
         let text = (rects.isEmpty ? [annotation.bounds] : rects)
             .compactMap { page.selection(for: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -147,9 +136,8 @@ struct AnnotationSummary {
     private static func _sections(of document: PDFDocument) -> [(page: Int, title: String)] {
         var sections: [(page: Int, title: String)] = []
         func walk(_ item: PDFOutline) {
-            for index in 0 ..< item.numberOfChildren {
-                guard let child = item.child(at: index) else { continue }
-                if let page = (child.destination ?? (child.action as? PDFActionGoTo)?.destination)?.page {
+            for child in item.children {
+                if let page = child.target {
                     sections.append((document.index(for: page), child.label ?? ""))
                 }
                 walk(child)
@@ -165,12 +153,5 @@ struct AnnotationSummary {
 
     private static func _footer(_ item: Item) -> String {
         [_page(item), item.details].compactMap(\.self).joined(separator: " · ")
-    }
-
-    private static func _escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }

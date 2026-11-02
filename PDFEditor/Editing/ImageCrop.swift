@@ -81,11 +81,11 @@ final class ImageCrop: ObservableObject {
         if !dragged, outside { commit(editor: editor) }
     }
 
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        switch event.keyCode {
-        case 36, 76: commit(editor: editor)
-        case 53: cancel(editor: editor)
-        case 51, 117: delete(editor: editor)
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): commit(editor: editor)
+        case #selector(NSResponder.cancelOperation(_:)): cancel(editor: editor)
+        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)): delete(editor: editor)
         default: return false
         }
         return true
@@ -94,7 +94,6 @@ final class ImageCrop: ObservableObject {
     func zoom(to value: CGFloat, editor: DocumentEditor) {
         guard value != zoom else { return }
         guard let next = Self.zoomed(image, area, by: value / zoom, within: bounds) else {
-            // beep once per rejected streak, slider snaps back
             if beeps { NSSound.beep() }
             beeps = false
             objectWillChange.send()
@@ -138,12 +137,7 @@ final class ImageCrop: ObservableObject {
             context.saveGState()
             picture(image)
             context.restoreGState()
-            context.saveGState()
-            context.setFillColor(NSColor.gray.withAlphaComponent(0.5).cgColor)
-            context.addRect(image)
-            context.addRect(area)
-            context.fillPath(using: .evenOdd)
-            context.restoreGState()
+            context.fill(image, outside: area, color: NSColor.gray.withAlphaComponent(0.5).cgColor)
         }
         context.saveGState()
         context.clip(to: area)
@@ -179,8 +173,8 @@ struct CropControls: View {
                 Text("\(Int((crop.zoom * 100).rounded()))%").monospacedDigit()
             }
             .fixedSize()
-            Button { crop.cancel(editor: editor) } label: { Label("Cancel", systemImage: "xmark") }
-            Button { crop.commit(editor: editor) } label: { Label("Done", systemImage: "checkmark") }
+            Button("Cancel") { crop.cancel(editor: editor) }
+            Button("Done") { crop.commit(editor: editor) }
         }
     }
 }

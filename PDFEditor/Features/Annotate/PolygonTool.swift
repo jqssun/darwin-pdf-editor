@@ -40,12 +40,12 @@ final class PolygonTool: VertexTool, AnnotatingTool {
         shape == .polygon
     }
 
-    override func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
-        super.key(event, editor: editor) || leave(event, editor: editor)
+    override func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        super.command(selector, editor: editor) || leave(selector, editor: editor)
     }
 
     override func finish(_ vertices: [CGPoint], on page: PDFPage, at index: Int, editor: DocumentEditor) {
-        Annotate.add([_make(vertices)], to: page, index: index, name: shape.params.name, editor: editor)
+        editor.add([_make(vertices)], to: page, name: shape.params.name)
     }
 
     override func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {

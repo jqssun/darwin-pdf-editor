@@ -28,11 +28,6 @@ enum FontResolver {
         return _fallback(serif: serif, fixed: fixed, bold: bold || lower.contains("bold"), italic: italic, size: size)
     }
 
-    static func font(family: String, size: CGFloat, bold: Bool, italic: Bool) -> NSFont {
-        _font(family: family, size: size, bold: bold, italic: italic)
-            ?? _fallback(serif: false, fixed: false, bold: bold, italic: italic, size: size)
-    }
-
     static func canDisplay(_ text: String, with font: NSFont) -> Bool {
         let units = Array(text.utf16)
         var glyphs = [CGGlyph](repeating: 0, count: units.count)

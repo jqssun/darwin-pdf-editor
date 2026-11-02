@@ -4,74 +4,73 @@ import SwiftUI
 struct AnnotateToolbar: View {
     @ObservedObject var editor: DocumentEditor
     @ObservedObject private var settings = AnnotateSettings.shared
-    @State private var selection = 0
 
     var body: some View {
-        HStack(spacing: 12) {
-            ForEach(Array(AnnotateGroup.allCases.enumerated()), id: \.offset) { index, group in
-                if index > 0 {
-                    Divider().frame(height: 20)
-                }
-                HStack(spacing: 2) {
-                    ForEach(group.tools, id: \.self) { _button($0) }
-                }
+        ForEach(Array(AnnotateGroup.allCases.enumerated()), id: \.offset) { index, group in
+            if index > 0 {
+                ToolDivider()
             }
-            Divider().frame(height: 20)
-            _properties
-            Spacer(minLength: 0)
-            if let tool = editor.tool as? PolygonTool {
-                VertexBanner(editor: editor, tool: tool)
+            HStack(spacing: 2) {
+                ForEach(group.tools, id: \.self) { _button($0) }
             }
         }
-        .onReceive(editor.pageChanged) { _ in selection &+= 1 }
     }
 
     @ViewBuilder private func _button(_ tool: AnnotateTool) -> some View {
-        let active = Annotate.active(in: editor)?.button == tool
-        Group {
-            switch tool {
-            case .underline:
-                Menu {
-                    ForEach(UnderlineStyle.allCases, id: \.self) { style in
-                        Button(style.title) { Annotate.select(style, editor: editor, settings: settings) }
-                    }
-                } label: {
-                    Label(tool.title, systemImage: settings.underline == .squiggly ? "scribble" : tool.symbol)
-                } primaryAction: {
-                    Annotate.toggle(tool, editor: editor, settings: settings)
+        switch tool {
+        case .underline:
+            _toggle(tool, symbol: settings.underline == .squiggly ? "scribble" : tool.symbol)
+            _variants(tool) {
+                ForEach(UnderlineStyle.allCases, id: \.self) { style in
+                    Button(style.title) { Annotate.select(style, editor: editor, settings: settings) }
                 }
-            case .shapes:
-                Menu {
-                    ForEach(ShapeKind.allCases, id: \.self) { shape in
-                        Button { Annotate.select(shape, editor: editor, settings: settings) } label: { Label(
-                            shape.title,
-                            systemImage: shape.symbol
-                        ) }
-                    }
-                } label: {
-                    Label(tool.title, systemImage: settings.shape.symbol)
-                } primaryAction: {
-                    Annotate.toggle(tool, editor: editor, settings: settings)
-                }
-            case .stamp:
-                Button { StampPicker.present(editor: editor, settings: settings) } label: { Label(tool.title, systemImage: tool.symbol) }
-            case .signature:
-                SignatureButton(editor: editor)
-            default:
-                Button { Annotate.toggle(tool, editor: editor, settings: settings) } label: { Label(tool.title, systemImage: tool.symbol) }
             }
+        case .shapes:
+            _toggle(tool, symbol: settings.shape.symbol)
+            _variants(tool) {
+                ForEach(ShapeKind.allCases, id: \.self) { shape in
+                    Button { Annotate.select(shape, editor: editor, settings: settings) } label: {
+                        Label(shape.title, systemImage: shape.symbol)
+                    }
+                }
+            }
+        case .stamp:
+            ToolButton(tool.title, symbol: tool.symbol, active: _active(tool)) { StampPicker.present(editor: editor, settings: settings) }
+        default:
+            _toggle(tool, symbol: tool.symbol)
         }
-        .labelStyle(.iconOnly)
-        .menuStyle(.borderlessButton)
-        .buttonStyle(.borderless)
-        .fixedSize()
-        .padding(4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(active ? Color.accentColor.opacity(0.25) : .clear))
-        .help(tool.help)
+    }
+
+    private func _active(_ tool: AnnotateTool) -> Bool {
+        Annotate.active(in: editor)?.button == tool
+    }
+
+    private func _toggle(_ tool: AnnotateTool, symbol: String) -> some View {
+        ToolButton(tool.title, symbol: symbol, selected: _active(tool)) { Annotate.toggle(tool, editor: editor, settings: settings) }
+    }
+
+    /// chevron next to toggle picks variant
+    private func _variants(_ tool: AnnotateTool, @ViewBuilder _ items: () -> some View) -> some View {
+        Menu(content: items) { EmptyView() }
+            .tool(Text(tool.title))
+            .accessibilityLabel(tool.title)
+    }
+}
+
+struct AnnotateOptions: View {
+    @ObservedObject var editor: DocumentEditor
+    // bumped on page changes since pointer selection isn't published
+    let revision: Int
+    @ObservedObject private var settings = AnnotateSettings.shared
+
+    var body: some View {
+        _properties
+        if let tool = editor.tool as? PolygonTool {
+            VertexBanner(editor: editor, tool: tool)
+        }
     }
 
     @ViewBuilder private var _properties: some View {
-        let _ = selection
         if let crop = editor.tool as? CropTool {
             CropControls(crop: crop.crop, editor: editor)
         } else if let tool = Annotate.active(in: editor) {
@@ -113,14 +112,13 @@ struct StyleControls: View {
     @Binding var params: ToolParams
 
     var body: some View {
-        HStack(spacing: 10) {
+        Group {
             if let palette = kind.palette {
-                PaletteView(palette: palette, color: $params.color, custom: $params.custom)
-                    .help(kind == .text ? "Text Color" : "Color")
+                let title: LocalizedStringKey = kind.isShape ? "Border Color" : kind == .text ? "Text Color" : "Color"
+                _color(palette, title: title, $params.color, $params.custom)
             }
             if let fill = kind.fillPalette {
-                PaletteView(palette: fill, color: $params.fill, custom: $params.fillCustom)
-                    .help(kind == .text ? "Background Color" : "Fill Color")
+                _color(fill, title: kind == .text ? "Background Color" : "Fill Color", $params.fill, $params.fillCustom)
             }
             if kind.hasHatch {
                 HatchControls(hatch: $params.hatch)
@@ -156,8 +154,16 @@ struct StyleControls: View {
                 .help("Opacity")
             }
             if kind == .text {
-                FontControls(name: $params.font, size: $params.fontSize)
-                TextFormatControls(params: $params)
+                TextStyleControls(
+                    family: $params.font,
+                    size: $params.fontSize,
+                    bold: $params.bold,
+                    italic: $params.italic,
+                    underline: $params.underline,
+                    strike: $params.strike,
+                    alignment: $params.alignment,
+                    alignments: [.left, .center, .right]
+                )
             }
             if kind == .eraser {
                 Slider(value: $params.radius, in: 2 ... 40) { Text("Eraser Size") }
@@ -165,6 +171,17 @@ struct StyleControls: View {
             }
         }
         .menuStyle(.borderlessButton)
+    }
+
+    private func _color(_ palette: Palette, title: LocalizedStringKey, _ color: Binding<RGBA>, _ custom: Binding<RGBA>) -> some View {
+        Group {
+            if kind.isShape {
+                ColorWell(color: color)
+            } else {
+                PaletteView(palette: palette, color: color, custom: custom)
+            }
+        }
+        .help(title)
     }
 }
 
@@ -189,17 +206,12 @@ private struct HatchControls: View {
         }
         .fixedSize()
         .help("Hatch Pattern")
-        Button {
+        ToolButton("Rotate Hatch Pattern", symbol: "rotate.left") {
             guard let next = hatch?.rotated else { return }
             hatch = next
             settings.hatches = settings.hatches.map { $0.type == next.type ? next : $0 }
-        } label: {
-            Label("Rotate Hatch Pattern", systemImage: "rotate.left")
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
         .disabled(hatch?.type.rotates != true)
-        .help("Rotate Hatch Pattern")
     }
 }
 
@@ -218,8 +230,8 @@ struct PaletteView: View {
                 ColorPicker("Custom", selection: Binding(get: { Color(nsColor: custom.ns) }, set: {
                     custom = RGBA(NSColor($0))
                     color = custom
-                }), supportsOpacity: false)
-                    .labelsHidden()
+                }))
+                .labelsHidden()
             }
         }
     }
@@ -249,56 +261,5 @@ private struct Swatch: View {
             .frame(width: 16, height: 16)
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct FontControls: View {
-    @Binding var name: String
-    @Binding var size: Double
-
-    var body: some View {
-        Menu {
-            ForEach(NSFontManager.shared.availableFontFamilies, id: \.self) { family in
-                Button(family) { name = family }
-            }
-        } label: {
-            Text(NSFont(name: name, size: size)?.familyName ?? name)
-        }
-        .fixedSize()
-        .help("Font")
-        TextField("Size", value: $size, format: .number)
-            .frame(width: 36)
-            .help("Font Size")
-        Stepper("Font Size", value: $size, in: 4 ... 144)
-            .labelsHidden()
-    }
-}
-
-private struct TextFormatControls: View {
-    @Binding var params: ToolParams
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Toggle(isOn: $params.bold) { Label("Bold", systemImage: "bold") }
-                .help("Bold")
-            Toggle(isOn: $params.italic) { Label("Italic", systemImage: "italic") }
-                .help("Italic")
-            Toggle(isOn: $params.underline) { Label("Underline", systemImage: "underline") }
-                .help("Underline")
-            Toggle(isOn: $params.strike) { Label("Strikethrough", systemImage: "strikethrough") }
-                .help("Strikethrough")
-        }
-        .toggleStyle(.button)
-        .labelStyle(.iconOnly)
-        Picker("Alignment", selection: $params.alignment) {
-            ForEach(TextAlign.allCases, id: \.self) { align in
-                Label(align.title, systemImage: align.symbol).tag(align)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .labelStyle(.iconOnly)
-        .fixedSize()
-        .help("Alignment")
     }
 }

@@ -8,7 +8,7 @@ extension PDFAnnotationKey {
 
 struct StampStyle: Codable, Hashable {
     enum Shape: String, Codable {
-        case plain, box, tag, pill
+        case box, tag, pill
     }
 
     static let customName = "Custom"
@@ -83,12 +83,12 @@ struct StampStyle: Codable, Hashable {
         let width = zip(lines(at: moment), _fonts(height: height)).map { text, font in
             CTLineGetTypographicBounds(FreeTextLayout.line(text, font: font, color: .black), nil, nil, nil)
         }.max() ?? 0
-        let pad = _glyph ? height * 0.1 : height * 0.6
+        let pad = height * 0.6
         return CGSize(width: max(ceil(width + pad + (shape == .tag ? height * 0.35 : 0)), height), height: height)
     }
 
     func draw(in rect: CGRect, context: CGContext, date moment: Date) {
-        let stroke = _glyph ? 0 : max(1, rect.height * 0.05)
+        let stroke = max(1, rect.height * 0.05)
         let path = _path(rect.insetBy(dx: stroke / 2, dy: stroke / 2))
         context.saveGState()
         if let start, let end, start.visible || end.visible,
@@ -108,7 +108,7 @@ struct StampStyle: Codable, Hashable {
             )
         }
         context.restoreGState()
-        if !_glyph, let border, border.visible {
+        if let border, border.visible {
             context.setStrokeColor(border.ns.cgColor)
             context.setLineWidth(stroke)
             context.addPath(path)
@@ -148,12 +148,8 @@ struct StampStyle: Codable, Hashable {
         }
     }
 
-    private var _glyph: Bool {
-        shape == .plain
-    }
-
     private func _fonts(height: CGFloat) -> [NSFont] {
-        let sizes: [CGFloat] = date || time ? [0.36, 0.2] : [_glyph ? 0.8 : 0.5]
+        let sizes: [CGFloat] = date || time ? [0.36, 0.2] : [0.5]
         return sizes.map { NSFont(name: "Helvetica-Bold", size: height * $0) ?? .boldSystemFont(ofSize: height * $0) }
     }
 
@@ -170,7 +166,7 @@ struct StampStyle: Codable, Hashable {
             return path
         case .pill:
             return CGPath(roundedRect: rect, cornerWidth: rect.height / 2, cornerHeight: rect.height / 2, transform: nil)
-        case .plain, .box:
+        case .box:
             let radius = rect.height * 0.15
             return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         }
@@ -228,8 +224,6 @@ extension StampStyle {
             start: RGBA(255, 124, 102),
             end: RGBA(206, 22, 7)
         ),
-        StampStyle(name: Mark.checkmark.rawValue, text: "✔", shape: .plain, scale: 20, textColor: .black, border: .black),
-        StampStyle(name: Mark.cross.rawValue, text: "✕", shape: .plain, scale: 20, textColor: .black, border: .black),
         StampStyle(
             name: "SHWitness",
             text: "WITNESS",
@@ -350,9 +344,12 @@ final class StampTool: AnnotatingTool {
             Self.place(style, at: hit.point, on: hit.page, editor: editor, author: settings.author)
         case let .image(id):
             guard let stamp = images.stamp(id), let image = images.image(id) else { return }
-            let size = CGSize(width: stamp.scale * Double(image.width) / Double(image.height), height: stamp.scale)
-            let annotation = ImageStamp.annotation(image, uid: id, in: CGRect(origin: .zero, size: size), author: settings.author)
-            Self.place(annotation, at: hit.point, on: hit.page, editor: editor)
+            Self.place(
+                ImageStamp.annotation(image, uid: id, height: stamp.scale, author: settings.author),
+                at: hit.point,
+                on: hit.page,
+                editor: editor
+            )
         }
     }
 
@@ -364,14 +361,20 @@ final class StampTool: AnnotatingTool {
     }
 
     @discardableResult
-    static func place(_ annotation: PDFAnnotation, at point: CGPoint, on page: PDFPage, editor: DocumentEditor) -> PDFAnnotation {
+    static func place(
+        _ annotation: PDFAnnotation,
+        at point: CGPoint,
+        on page: PDFPage,
+        editor: DocumentEditor,
+        name: String = String(localized: "Stamp")
+    ) -> PDFAnnotation {
         let size = annotation.bounds.size
         var rect = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
         while page.annotations.contains(where: { $0.type == "Stamp" && $0.bounds.equalTo(rect) }) {
             rect = rect.offsetBy(dx: overlapStep, dy: -overlapStep)
         }
         annotation.bounds = rect
-        Annotate.add([annotation], to: page, index: editor.document.index(for: page), name: String(localized: "Stamp"), editor: editor)
+        editor.add([annotation], to: page, name: name)
         return annotation
     }
 }

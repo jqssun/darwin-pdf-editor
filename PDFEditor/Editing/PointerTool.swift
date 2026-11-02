@@ -2,6 +2,41 @@ import AppKit
 import PDFKit
 
 @MainActor
+protocol PointerBacked: PageTool {
+    var pointer: PointerTool { get }
+}
+
+extension PointerBacked {
+    var cursor: NSCursor {
+        pointer.cursor
+    }
+
+    func begin(_ hit: PageHit, editor: DocumentEditor) {
+        pointer.begin(hit, editor: editor)
+    }
+
+    func drag(_ hit: PageHit, editor: DocumentEditor) {
+        pointer.drag(hit, editor: editor)
+    }
+
+    func end(_ hit: PageHit, editor: DocumentEditor) {
+        pointer.end(hit, editor: editor)
+    }
+
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+        pointer.command(selector, editor: editor)
+    }
+
+    func deactivate(editor: DocumentEditor) {
+        pointer.deactivate(editor: editor)
+    }
+
+    func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
+        pointer.draw(on: page, zoom: zoom, in: context)
+    }
+}
+
+@MainActor
 final class PointerTool: PageTool {
     private enum Gesture {
         case frame(FrameDrag)
@@ -11,6 +46,7 @@ final class PointerTool: PageTool {
     }
 
     let text: TextSelectTool
+    private lazy var notes = NoteTool(settings: .shared)
     private(set) var selection: [PDFAnnotation] = []
     private(set) var selectedIndex = 0
     private var gesture: Gesture?
@@ -30,17 +66,29 @@ final class PointerTool: PageTool {
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
-        if let selected, selected.page == hit.page, let handle = FrameHandle.at(hit.point, around: selected.bounds, zoom: hit.zoom) {
+        if notes.finish(hit) { return }
+        if let selected, selected.page == hit.page, selected.isResizable, let handle = FrameHandle.at(
+            hit.point,
+            around: selected.bounds,
+            zoom: hit.zoom
+        ) {
             _grab(FrameDrag(selected.bounds, start: hit.point, handle: handle))
             return
         }
-        if editor.formFiller?.handle(hit, editor: editor) == true {
+        if editor.formFiller.handle(hit, editor: editor) {
             gesture = nil
             return
         }
         if let annotation = _annotation(at: hit) {
             if annotation.type == "Link" {
                 gesture = .link(annotation)
+                return
+            }
+            if annotation.type == "Text", hit.event.clickCount == 2 {
+                gesture = nil
+                // nothing selected while editing
+                deselect(editor: editor)
+                notes.open(annotation, at: hit.point, on: hit.page, editor: editor)
                 return
             }
             if hit.event.modifierFlags.contains(.command) {
@@ -94,16 +142,8 @@ final class PointerTool: PageTool {
         case .text:
             text.end(hit, editor: editor)
         case let .frame(drag):
-            let moved = selection
-            let before = original
-            let after = moved.map(AnnotationShape.init)
-            guard after.map(\.bounds) != before.map(\.bounds) else { return }
-            editor.perform(
-                drag.name,
-                on: selectedIndex,
-                change: { _ in zip(moved, after).forEach { $1.restore($0) } },
-                revert: { _ in zip(moved, before).forEach { $1.restore($0) } }
-            )
+            guard selection.map(\.bounds) != original.map(\.bounds) else { return }
+            editor.reshape(selection, on: selectedIndex, name: drag.name, from: original)
             if drag.handle != nil, let selected {
                 ImageStamps.shared.remember(selected)
             }
@@ -121,23 +161,33 @@ final class PointerTool: PageTool {
         }
     }
 
-    func key(_ event: NSEvent, editor: DocumentEditor) -> Bool {
+    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
         guard !selection.isEmpty else { return false }
-        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
-        switch event.keyCode {
-        case 51, 117: delete(editor: editor)
-        case 53: deselect(editor: editor)
-        case 123: _nudge(dx: -step, dy: 0, editor: editor)
-        case 124: _nudge(dx: step, dy: 0, editor: editor)
-        case 125: _nudge(dx: 0, dy: -step, editor: editor)
-        case 126: _nudge(dx: 0, dy: step, editor: editor)
-        default:
-            return false
+        if let step = Self._nudges[selector] {
+            _nudge(by: step, editor: editor)
+            return true
+        }
+        switch selector {
+        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)): delete(editor: editor)
+        case #selector(NSResponder.cancelOperation(_:)): deselect(editor: editor)
+        default: return false
         }
         return true
     }
 
+    private static let _nudges: [Selector: CGVector] = [
+        #selector(NSResponder.moveLeft(_:)): CGVector(dx: -1, dy: 0),
+        #selector(NSResponder.moveRight(_:)): CGVector(dx: 1, dy: 0),
+        #selector(NSResponder.moveDown(_:)): CGVector(dx: 0, dy: -1),
+        #selector(NSResponder.moveUp(_:)): CGVector(dx: 0, dy: 1),
+        #selector(NSResponder.moveLeftAndModifySelection(_:)): CGVector(dx: -10, dy: 0),
+        #selector(NSResponder.moveRightAndModifySelection(_:)): CGVector(dx: 10, dy: 0),
+        #selector(NSResponder.moveDownAndModifySelection(_:)): CGVector(dx: 0, dy: -10),
+        #selector(NSResponder.moveUpAndModifySelection(_:)): CGVector(dx: 0, dy: 10)
+    ]
+
     func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu? {
+        notes.field?.commit()
         if let annotation = _annotation(at: hit), annotation.type != "Link", !selection.contains(annotation) {
             select(annotation, on: hit.index, editor: editor)
         }
@@ -147,6 +197,7 @@ final class PointerTool: PageTool {
     func deactivate(editor: DocumentEditor) {
         deselect(editor: editor)
         text.deactivate(editor: editor)
+        notes.deactivate(editor: editor)
     }
 
     func draw(on page: PDFPage, zoom: CGFloat, in context: CGContext) {
@@ -159,7 +210,7 @@ final class PointerTool: PageTool {
             context.stroke(marquee.rect)
         }
         for annotation in selection where annotation.page == page {
-            FrameHandle.draw(around: annotation.bounds, zoom: zoom, in: context, handles: selection.count == 1)
+            FrameHandle.draw(around: annotation.bounds, zoom: zoom, in: context, handles: selection.count == 1 && annotation.isResizable)
         }
     }
 
@@ -175,18 +226,12 @@ final class PointerTool: PageTool {
     func delete(editor: DocumentEditor) {
         guard let page = selection.first?.page else { return }
         let removed = selection
-        let index = selectedIndex
         deselect(editor: editor)
-        editor.perform(
-            String(localized: "Delete"),
-            on: index,
-            change: { _ in removed.forEach(page.removeAnnotation) },
-            revert: { _ in removed.forEach(page.addAnnotation) }
-        )
+        editor.remove(removed, from: page, name: String(localized: "Delete"))
     }
 
     static func selectable(_ annotation: PDFAnnotation) -> Bool {
-        annotation.shouldDisplay && !["Popup", "Widget", "Link"].contains(annotation.type ?? "")
+        annotation.shouldDisplay && annotation.isEditable
     }
 
     private func _set(_ annotations: [PDFAnnotation], on index: Int, editor: DocumentEditor) {
@@ -208,27 +253,17 @@ final class PointerTool: PageTool {
         gesture = .frame(drag)
     }
 
-    private func _nudge(dx: CGFloat, dy: CGFloat, editor: DocumentEditor) {
-        let moved = selection
-        let before = moved.map(AnnotationShape.init)
-        for (annotation, shape) in zip(moved, before) {
-            shape.apply(to: annotation, bounds: shape.bounds.offsetBy(dx: dx, dy: dy))
+    private func _nudge(by step: CGVector, editor: DocumentEditor) {
+        editor.reshape(selection, on: selectedIndex, name: String(localized: "Move")) {
+            for annotation in selection {
+                let shape = AnnotationShape(annotation)
+                shape.apply(to: annotation, bounds: shape.bounds.offsetBy(dx: step.dx, dy: step.dy))
+            }
         }
-        let after = moved.map(AnnotationShape.init)
-        editor.perform(
-            String(localized: "Move"),
-            on: selectedIndex,
-            change: { _ in zip(moved, after).forEach { $1.restore($0) } },
-            revert: { _ in zip(moved, before).forEach { $1.restore($0) } }
-        )
     }
 
     private func _annotation(at hit: PageHit) -> PDFAnnotation? {
-        let slack = 4 / hit.zoom
-        return hit.page.annotations.reversed().first { annotation in
-            annotation.shouldDisplay && !["Popup", "Widget"].contains(annotation.type ?? "")
-                && annotation.bounds.insetBy(dx: -slack, dy: -slack).contains(hit.point)
-        }
+        hit.annotation { !["Popup", "Widget"].contains($0.type ?? "") }
     }
 
     private func _onText(_ hit: PageHit) -> Bool {
@@ -246,8 +281,12 @@ struct AnnotationShape {
     let end: CGPoint
     let widths: NSArray?
     let vertices: [CGPoint]
+    let rotation: Int
+    let popup: CGRect?
 
     init(_ annotation: PDFAnnotation) {
+        rotation = annotation.rotation
+        popup = annotation.popup?.bounds
         bounds = annotation.bounds
         paths = (annotation.paths ?? []).compactMap { $0.copy() as? NSBezierPath }
         start = annotation.startPoint
@@ -263,6 +302,9 @@ struct AnnotationShape {
             annotation.vertices = _vertices(in: next)
         }
         annotation.bounds = next
+        if let popup {
+            annotation.popup?.bounds = popup.offsetBy(dx: next.minX - bounds.minX, dy: next.maxY - bounds.maxY)
+        }
         if !paths.isEmpty {
             for path in annotation.paths ?? [] {
                 annotation.remove(path)
@@ -280,6 +322,7 @@ struct AnnotationShape {
     }
 
     func restore(_ annotation: PDFAnnotation) {
+        if annotation.rotation != rotation { annotation.rotation = rotation }
         apply(to: annotation, bounds: bounds)
         guard annotation.value(forAnnotationKey: .widths) as? NSArray != widths else { return }
         if let widths {
@@ -291,10 +334,20 @@ struct AnnotationShape {
 
     /// only vertex box scales
     private func _vertices(in next: CGRect) -> [CGPoint] {
-        let box = Geometry.box(vertices)
+        let box = CGRect(bounding: vertices)
         let fx = box.width > 0 ? max(next.width - bounds.width + box.width, 0) / box.width : 1
         let fy = box.height > 0 ? max(next.height - bounds.height + box.height, 0) / box.height : 1
         let origin = CGPoint(x: next.minX + box.minX - bounds.minX, y: next.minY + box.minY - bounds.minY)
         return vertices.map { CGPoint(x: origin.x + ($0.x - box.minX) * fx, y: origin.y + ($0.y - box.minY) * fy) }
+    }
+}
+
+extension PDFAnnotation {
+    var isEditable: Bool {
+        !["Popup", "Widget", "Link"].contains(type ?? "")
+    }
+
+    var isResizable: Bool {
+        !["Text", "FileAttachment", "Sound"].contains(type ?? "")
     }
 }

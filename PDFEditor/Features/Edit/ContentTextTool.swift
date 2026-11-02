@@ -180,6 +180,8 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
         if range.length == 0 || { if case .alignment = change { true } else { false } }() {
             range = NSRange(location: 0, length: storage.length)
         }
+        // bracketed so text view records undo and fires textDidChange
+        guard view.shouldChangeText(in: range, replacementString: nil) else { return }
         storage.beginEditing()
         switch change {
         case let .color(color):
@@ -187,9 +189,7 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
             view.typingAttributes[.foregroundColor] = color
         case let .alignment(alignment):
             storage.enumerateAttribute(.paragraphStyle, in: range) { value, part, _ in
-                guard let style = ((value as? NSParagraphStyle) ?? .default).mutableCopy() as? NSMutableParagraphStyle else { return }
-                style.alignment = alignment
-                storage.addAttribute(.paragraphStyle, value: style, range: part)
+                storage.addAttribute(.paragraphStyle, value: ((value as? NSParagraphStyle) ?? .default).aligned(alignment), range: part)
             }
         default:
             storage.enumerateAttribute(.font, in: range) { value, part, _ in
@@ -202,8 +202,7 @@ final class ContentTextTool: NSObject, PageTool, NSTextViewDelegate {
             ) }
         }
         storage.endEditing()
-        dirty = true
-        _layout()
+        view.didChangeText()
         textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: view))
     }
 

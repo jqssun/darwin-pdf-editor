@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-enum RedactStyle: Int, CaseIterable {
+enum RedactStyle: Int {
     case blackout = 1
     case erase = 2
 }
@@ -47,13 +47,13 @@ enum Redactor {
         func flush() {
             guard let first = run.first else { return }
             let turn = CGAffineTransform(rotationAngle: -first.angle)
-            let box = run.flatMap(\.quad).map { $0.applying(turn) }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+            let box = CGRect(bounding: run.flatMap(\.quad).map { $0.applying(turn) })
             out.append(box.corners.map { $0.applying(turn.inverted()) })
             run = []
         }
         for glyph in glyphs {
             if let last = run.last,
-               abs(last.flow - glyph.flow) > 0.01 || hypot(last.end.x - glyph.origin.x, last.end.y - glyph.origin.y) > last.size * 0.6
+               abs(last.flow - glyph.flow) > 0.01 || last.end.distance(to: glyph.origin) > last.size * 0.6
             {
                 flush()
             }

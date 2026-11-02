@@ -129,19 +129,6 @@ enum ContentEditing {
         return try builder.build()
     }
 
-    static func clamped(_ frame: CGRect, in box: CGRect) -> CGRect {
-        var out = frame.width > box.width || frame.height > box.height ? fitted(frame.size, in: box) : frame
-        out.origin.x = min(max(out.minX, box.minX), box.maxX - out.width)
-        out.origin.y = min(max(out.minY, box.minY), box.maxY - out.height)
-        return out
-    }
-
-    static func fitted(_ size: CGSize, in rect: CGRect) -> CGRect {
-        let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
-        let fit = CGSize(width: size.width * scale, height: size.height * scale)
-        return CGRect(x: rect.midX - fit.width / 2, y: rect.midY - fit.height / 2, width: fit.width, height: fit.height)
-    }
-
     static func rotated(_ ctm: CGAffineTransform, by angle: CGFloat) -> CGAffineTransform {
         let frame = CGRect(x: 0, y: 0, width: 1, height: 1).applying(ctm)
         return ctm.concatenating(CGAffineTransform(translationX: -frame.midX, y: -frame.midY))
@@ -194,17 +181,11 @@ enum ContentEditing {
         )
         var origin = CGPoint.zero
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &origin)
-        let data = NSMutableData()
-        var box = CGRect(origin: .zero, size: size)
-        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else {
-            throw PDFFileReader.Unsupported()
-        }
-        context.beginPDFPage(nil)
-        context.textMatrix = .identity
-        CTFrameDraw(frame, context)
-        context.endPDFPage()
-        context.closePDF()
-        let reader = try PDFFileReader(data: data as Data)
+        guard let data = PDFCanvas.page(CGRect(origin: .zero, size: size), draw: { context in
+            context.textMatrix = .identity
+            CTFrameDraw(frame, context)
+        }) else { throw PDFFileReader.Unsupported() }
+        let reader = try PDFFileReader(data: data)
         guard let page = reader.pages.first else { throw PDFFileReader.Unsupported() }
         let contents = reader.resolve(page["Contents"])
         var body = Data()
@@ -213,10 +194,10 @@ enum ContentEditing {
             body.append(0x0A)
         }
         let resources = builder.copy(page["Resources"] ?? .dict([:]), from: reader)
-        let form = PDFValue.stream([
-            "Type": .name("XObject"), "Subtype": .name("Form"), "Filter": .name("FlateDecode"),
+        let form = PDFValue.flate(body, [
+            "Type": .name("XObject"), "Subtype": .name("Form"),
             "BBox": .array([.int(0), .int(0), .real(size.width), .real(size.height)]), "Resources": resources
-        ], PDFFileReader.deflate(body))
+        ])
         return (
             builder.xobject(form, prefix: "Form"),
             size.height,

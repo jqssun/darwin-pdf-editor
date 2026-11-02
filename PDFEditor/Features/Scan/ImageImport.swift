@@ -6,9 +6,7 @@ import UniformTypeIdentifiers
 enum ImagePDF {
     /// one page per image
     static func make(_ sources: [CGImageSource]) -> Data? {
-        let data = NSMutableData()
-        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: nil, nil) else { return nil }
-        var pages = 0
+        guard let canvas = PDFCanvas() else { return nil }
         for source in sources {
             guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
@@ -16,15 +14,12 @@ enum ImagePDF {
             let dpiY = (properties[kCGImagePropertyDPIHeight] as? CGFloat).flatMap { $0 > 0 ? $0 : nil } ?? 72
             let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
             let size = CGSize(width: CGFloat(image.width) * 72 / dpiX, height: CGFloat(image.height) * 72 / dpiY)
-            var box = CGRect(origin: .zero, size: orientation >= 5 ? CGSize(width: size.height, height: size.width) : size)
-            context.beginPDFPage([kCGPDFContextMediaBox: Data(bytes: &box, count: MemoryLayout<CGRect>.size)] as CFDictionary)
-            context.concatenate(_orient(orientation, size))
-            context.draw(image, in: CGRect(origin: .zero, size: size))
-            context.endPDFPage()
-            pages += 1
+            canvas.page(CGRect(origin: .zero, size: orientation >= 5 ? CGSize(width: size.height, height: size.width) : size)) { context in
+                context.concatenate(_orient(orientation, size))
+                context.draw(image, in: CGRect(origin: .zero, size: size))
+            }
         }
-        context.closePDF()
-        return pages > 0 ? data as Data : nil
+        return canvas.pages > 0 ? canvas.finish() : nil
     }
 
     static func make(urls: [URL]) -> Data? {
@@ -47,11 +42,6 @@ enum ImagePDF {
             item.availableType(from: types).flatMap(item.data(forType:)).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
         }
         return make(images)
-    }
-
-    static func canMake(from pasteboard: NSPasteboard) -> Bool {
-        pasteboard.availableType(from: [.pdf] + NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) }) != nil
-            || pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]])
     }
 
     private static func _orient(_ orientation: Int, _ size: CGSize) -> CGAffineTransform {

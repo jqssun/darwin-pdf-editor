@@ -6,6 +6,8 @@ import PDFKit
 
 @MainActor
 final class ReaderModel: ObservableObject {
+    static let zoomKey = "PDFEditor.reader.zoom"
+
     @Published private(set) var fileName = ""
     @Published private(set) var pageCount = 0
     @Published private(set) var frames: [PageFrame] = []
@@ -13,11 +15,11 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var zoom: CGFloat
     @Published private(set) var currentPage = 0
     @Published var query = ""
+    @Published var showsResults = false
     @Published private(set) var hits: [SearchHit] = []
     @Published private(set) var indexReady = false
     @Published private(set) var isIndexing = false
     @Published var lastError: String?
-    @Published private(set) var scrollToken = 0
     @Published private(set) var editor: DocumentEditor?
     var viewportSize: CGSize = .zero
     private var pendingReveal: Int?
@@ -60,7 +62,7 @@ final class ReaderModel: ObservableObject {
     ) {
         self.documentLoader = documentLoader
         self.textLoader = textLoader
-        let stored = UserDefaults.standard.double(forKey: AppSettings.zoomKey)
+        let stored = UserDefaults.standard.double(forKey: Self.zoomKey)
         zoom = stored == 0 ? 1 : PageLayout.clamp(CGFloat(stored))
         memoryPressure.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
@@ -74,12 +76,15 @@ final class ReaderModel: ObservableObject {
         memoryPressure.cancel()
     }
 
+    var zoomText: String {
+        Double(zoom).formatted(.percent.precision(.fractionLength(0)))
+    }
+
     var statusLine: String {
-        guard file != nil else { return "Open a PDF to start reading." }
-        let page = "Page \(min(currentPage + 1, max(pageCount, 1))) of \(pageCount)"
-        let percent = "\(Int((zoom * 100).rounded()))%"
-        let indexing = isIndexing ? " · Indexing" : ""
-        return "\(fileName) · \(page) · \(percent)\(indexing)"
+        guard file != nil else { return String(localized: "Open a PDF to start reading.") }
+        var parts = [fileName, String(localized: "Page \(min(currentPage + 1, max(pageCount, 1))) of \(pageCount)"), zoomText]
+        if isIndexing { parts.append(String(localized: "Indexing")) }
+        return parts.joined(separator: " · ")
     }
 
     @discardableResult
@@ -169,7 +174,7 @@ final class ReaderModel: ObservableObject {
 
     func reveal(page: Int) {
         pendingReveal = page
-        scrollToken += 1
+        objectWillChange.send()
     }
 
     func consumeReveal() -> Int? {
@@ -184,6 +189,7 @@ final class ReaderModel: ObservableObject {
 
     func runSearch() {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        showsResults = !needle.isEmpty
         guard !needle.isEmpty else {
             hits = []
             return
@@ -237,14 +243,7 @@ final class ReaderModel: ObservableObject {
     }
 
     private func adopt(_ opened: PDFFile, source: Data, name: String, editor: DocumentEditor) async {
-        indexTask?.cancel()
-        extractionCancellation?.cancel()
-        indexTask = nil
-        extractionCancellation = nil
-        documentGeneration += 1
-        let generation = documentGeneration
-        file = opened
-        self.source = source
+        let generation = _install(opened, source: source)
         self.editor = editor
         editorChanges = []
         editor.navigation
@@ -254,20 +253,32 @@ final class ReaderModel: ObservableObject {
             .sink { [weak self] in self?.reloadContent() }
             .store(in: &editorChanges)
         fileName = name
-        pageCount = opened.pageCount
         currentPage = 0
         pendingReveal = 0
+        lastError = nil
+        await search.prepare(forDocumentGeneration: generation)
+    }
+
+    /// new render file
+    private func _install(_ opened: PDFFile, source: Data) -> Int {
+        indexTask?.cancel()
+        extractionCancellation?.cancel()
+        indexTask = nil
+        extractionCancellation = nil
+        documentGeneration += 1
+        file = opened
+        self.source = source
+        pageCount = opened.pageCount
         hits = []
         indexReady = false
         isIndexing = false
-        lastError = nil
         let fresh = RenderStore()
         cache = fresh
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: opened, cache: fresh)
         pageSizes = opened.pageSizes
         relayout()
-        await search.prepare(forDocumentGeneration: generation)
+        return documentGeneration
     }
 
     private func scheduleZoomPersistence() {
@@ -277,31 +288,14 @@ final class ReaderModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.zoomPersistenceScheduled = false
-                UserDefaults.standard.set(Double(self.zoom), forKey: AppSettings.zoomKey)
+                UserDefaults.standard.set(Double(self.zoom), forKey: Self.zoomKey)
             }
         }
     }
 
     private func reloadContent() {
         guard let data = editor?.document.dataRepresentation(), let reloaded = PDFFile(data: data, password: password) else { return }
-        indexTask?.cancel()
-        extractionCancellation?.cancel()
-        indexTask = nil
-        extractionCancellation = nil
-        documentGeneration += 1
-        let generation = documentGeneration
-        file = reloaded
-        source = data
-        pageCount = reloaded.pageCount
-        hits = []
-        indexReady = false
-        isIndexing = false
-        let fresh = RenderStore()
-        cache = fresh
-        scheduler?.cancelAll()
-        scheduler = ViewportScheduler(renderer: reloaded, cache: fresh)
-        pageSizes = reloaded.pageSizes
-        relayout()
+        let generation = _install(reloaded, source: data)
         Task {
             await search.prepare(forDocumentGeneration: generation)
         }

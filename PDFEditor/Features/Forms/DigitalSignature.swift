@@ -27,34 +27,31 @@ struct SignatureCheck: Equatable {
 extension PDFFileReader {
     var signatureFields: [SignatureField] {
         var out: [SignatureField] = []
-        _collect(resolve(dict(dict(trailer["Root"])["AcroForm"])["Fields"]).array ?? [], prefix: "", type: nil, into: &out, depth: 0)
+        _collectFields(resolve(acroForm["Fields"]).array ?? [], prefix: "", type: nil, into: &out, depth: 0)
         return out
     }
 
     func annotations(tagged key: String) -> [TaggedAnnotation] {
-        pageRefs.compactMap(\.self).flatMap { page in
-            (resolve(dict(.ref(page, 0))["Annots"]).array ?? []).compactMap { item in
-                guard case let .ref(num, _) = item, let value = resolve(dict(item)[key]).text else { return nil }
-                return TaggedAnnotation(page: page, annot: num, value: value)
-            }
+        annotationRefs.compactMap { page, num in
+            resolve(dict(.ref(num, 0))[key]).text.map { TaggedAnnotation(page: page, annot: num, value: $0) }
         }
     }
 
-    private func _collect(_ kids: [PDFValue], prefix: String, type: String?, into out: inout [SignatureField], depth: Int) {
+    private func _collectFields(_ kids: [PDFValue], prefix: String, type: String?, into out: inout [SignatureField], depth: Int) {
         guard depth < 32 else { return }
         for kid in kids {
-            guard case let .ref(num, _) = kid else { continue }
+            guard let num = kid.ref else { continue }
             let field = dict(kid)
             let name = resolve(field["T"]).text.map { prefix.isEmpty ? $0 : prefix + "." + $0 } ?? prefix
             let kind = resolve(field["FT"]).name ?? type
             let children = resolve(field["Kids"]).array ?? []
             if children.contains(where: { dict($0)["T"] != nil }) {
-                _collect(children, prefix: name, type: kind, into: &out, depth: depth + 1)
+                _collectFields(children, prefix: name, type: kind, into: &out, depth: depth + 1)
                 continue
             }
             guard kind == "Sig" else { continue }
-            let widgets = children.isEmpty ? [num] : children.compactMap { if case let .ref(widget, _) = $0 { widget } else { nil } }
-            let value = if case let .ref(sig, _)? = field["V"] { sig } else { Int?.none }
+            let widgets = children.isEmpty ? [num] : children.compactMap(\.ref)
+            let value = field["V"]?.ref
             out.append(SignatureField(name: name, ref: num, widgets: widgets, value: value, lock: resolve(field["Lock"]).dict))
         }
     }
@@ -131,7 +128,7 @@ enum DigitalSignature {
             changes[ap] = look
             edit(widget) { $0["AP"] = .dict(["N": .ref(ap, 0)]) }
         }
-        if case let .ref(form, _)? = reader.dict(.ref(root, 0))["AcroForm"] {
+        if let form = reader.dict(.ref(root, 0))["AcroForm"]?.ref {
             edit(form) { $0["SigFlags"] = .int(3) }
         } else {
             edit(root) { catalog in
@@ -170,9 +167,9 @@ enum DigitalSignature {
             let removed = Set(stamps.filter { $0.page == page }.map(\.annot))
             let info = reader.dict(.ref(page, 0))
             let kept = (reader.resolve(info["Annots"]).array ?? []).filter { item in
-                if case let .ref(num, _) = item { !removed.contains(num) } else { true }
+                item.ref.map { !removed.contains($0) } ?? true
             }
-            if case let .ref(list, _)? = info["Annots"] {
+            if let list = info["Annots"]?.ref {
                 changes[list] = .array(kept)
             } else {
                 changes[page] = .dict(info.merging(["Annots": .array(kept)]) { _, new in new })
@@ -183,12 +180,11 @@ enum DigitalSignature {
 
     private static func _appearance(_ stamp: [String: PDFValue], widget: [String: PDFValue], reader: PDFFileReader) -> PDFValue? {
         guard case let .ref(form, _)? = reader.dict(stamp["AP"])["N"],
-              let bbox = PageContent.rect(reader.resolve(reader.dict(.ref(form, 0))["BBox"])),
-              let rect = stamp["Rect"].flatMap({ PageContent.rect(reader.resolve($0)) }),
-              let target = widget["Rect"].flatMap({ PageContent.rect(reader.resolve($0)) }),
+              let bbox = reader.resolve(reader.dict(.ref(form, 0))["BBox"]).rect,
+              let rect = reader.resolve(stamp["Rect"]).rect,
+              let target = reader.resolve(widget["Rect"]).rect,
               bbox.width > 0, bbox.height > 0 else { return nil }
-        let numbers = reader.resolve(reader.dict(.ref(form, 0))["Matrix"]).numbers ?? []
-        let box = bbox.applying(numbers.count == 6 ? PageContent.matrix(numbers) : .identity)
+        let box = bbox.applying(reader.resolve(reader.dict(.ref(form, 0))["Matrix"]).matrix ?? .identity)
         let sx = rect.width / box.width, sy = rect.height / box.height
         let place = [sx, 0, 0, sy, rect.minX - box.minX * sx - target.minX, rect.minY - box.minY * sy - target.minY]
         let content = "q " + place.map { PDFValue.format($0) }.joined(separator: " ") + " cm /S Do Q"

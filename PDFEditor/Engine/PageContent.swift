@@ -39,13 +39,7 @@ struct ContentGlyph {
     }
 
     func frame(_ back: CGAffineTransform) -> CGRect {
-        quad.reduce(CGRect.null) { $0.union(CGRect(origin: $1.applying(back), size: .zero)) }
-    }
-}
-
-extension CGRect {
-    var corners: [CGPoint] {
-        [CGPoint(x: minX, y: minY), CGPoint(x: maxX, y: minY), CGPoint(x: maxX, y: maxY), CGPoint(x: minX, y: maxY)]
+        CGRect(bounding: quad.map { $0.applying(back) })
     }
 }
 
@@ -55,9 +49,16 @@ struct ContentImage {
     let ctm: CGAffineTransform
     let ref: PDFValue
     let isMask: Bool
+    let pixels: CGSize
 
     var frame: CGRect {
         CGRect(x: 0, y: 0, width: 1, height: 1).applying(ctm)
+    }
+
+    var dpi: CGFloat {
+        let across = hypot(ctm.a, ctm.b), down = hypot(ctm.c, ctm.d)
+        guard across > 0, down > 0 else { return 0 }
+        return max(pixels.width / across, pixels.height / down) * 72
     }
 }
 
@@ -75,12 +76,12 @@ final class PageContent {
         let data: Data
         let ops: [ContentOp]
         let resources: [String: PDFValue]
-        let form: PDFValue?
     }
 
     private struct State {
         var ctm = CGAffineTransform.identity
         var fill = CGColor(gray: 0, alpha: 1)
+        var fillAlpha = 1.0
         var fillComponents = 1
         var charSpacing = 0.0
         var wordSpacing = 0.0
@@ -110,7 +111,8 @@ final class PageContent {
     private var tm = CGAffineTransform.identity
     private var tlm = CGAffineTransform.identity
     private var path: [OpKey] = []
-    private var pathBounds = CGRect.null
+    /// current path in device space
+    private var shape = CGMutablePath()
     private var current = CGPoint.zero
     private var clipping = false
     private var marks: [(op: OpKey, actual: String?, first: Int)] = []
@@ -125,8 +127,8 @@ final class PageContent {
     init(reader: PDFFileReader, page: [String: PDFValue]) throws {
         self.reader = reader
         self.page = page
-        mediaBox = Self.rect(reader.resolve(page["MediaBox"])) ?? CGRect(x: 0, y: 0, width: 612, height: 792)
-        cropBox = Self.rect(reader.resolve(page["CropBox"]))?.intersection(mediaBox) ?? mediaBox
+        mediaBox = reader.resolve(page["MediaBox"]).rect ?? CGRect(x: 0, y: 0, width: 612, height: 792)
+        cropBox = reader.resolve(page["CropBox"]).rect?.intersection(mediaBox) ?? mediaBox
         rotation = ((reader.resolve(page["Rotate"]).int ?? 0) % 360 + 360) % 360
         let contents = reader.resolve(page["Contents"])
         var data = Data()
@@ -135,18 +137,13 @@ final class PageContent {
             data.append(0x0A)
         }
         state.clip = mediaBox
-        try _run(Stream(data: data, ops: ContentStream.ops(data), resources: reader.dict(page["Resources"]), form: nil), usage: [])
+        try _run(Stream(data: data, ops: ContentStream.ops(data), resources: reader.dict(page["Resources"])), usage: [])
     }
 
     func bytes(_ key: OpKey) -> Data {
         guard let stream = streams[key.usage], stream.ops.indices.contains(key.op) else { return Data() }
         let range = stream.ops[key.op].range
         return stream.data.subdata(in: stream.data.startIndex + range.lowerBound ..< stream.data.startIndex + range.upperBound)
-    }
-
-    static func rect(_ value: PDFValue) -> CGRect? {
-        guard let box = value.numbers, box.count == 4 else { return nil }
-        return CGRect(x: min(box[0], box[2]), y: min(box[1], box[3]), width: abs(box[2] - box[0]), height: abs(box[3] - box[1]))
     }
 
     private func _run(_ stream: Stream, usage: [Int]) throws {
@@ -201,13 +198,14 @@ final class PageContent {
         case "Q":
             if let last = stack.popLast() { state = last }
         case "cm" where numbers.count == 6:
-            state.ctm = Self.matrix(numbers).concatenating(state.ctm)
+            state.ctm = (CGAffineTransform(pdf: numbers) ?? .identity).concatenating(state.ctm)
         case "w":
             state.lineWidth = numbers.first ?? 1
         case "gs":
             guard let name = op.operands.first?.name else { return }
             let dict = reader.dict(reader.dict(resources["ExtGState"])[name])
             if let width = reader.resolve(dict["LW"]).number { state.lineWidth = width }
+            if let alpha = reader.resolve(dict["ca"]).number { state.fillAlpha = alpha }
             if let font = reader.resolve(dict["Font"]).array, font.count == 2 {
                 state.font = try _font(font[0], key: "gs:\(name)")
                 state.size = reader.resolve(font[1]).number ?? state.size
@@ -225,14 +223,14 @@ final class PageContent {
         }
     }
 
-    private func _components(_ space: String, resources: [String: PDFValue]) -> Int {
-        switch space {
+    func components(_ space: PDFValue?) -> Int {
+        let space = reader.resolve(space)
+        switch space.name {
         case "DeviceGray", "CalGray", "G": return 1
         case "DeviceRGB", "CalRGB", "RGB": return 3
         case "DeviceCMYK", "CMYK": return 4
         default:
-            let value = reader.resolve(reader.dict(resources["ColorSpace"])[space])
-            guard let array = value.array, let family = array.first?.name else { return 0 }
+            guard let array = space.array, let family = reader.resolve(array.first).name else { return 0 }
             switch family {
             case "ICCBased": return reader.resolve(array.count > 1 ? array[1] : nil)["N"]?.int ?? 3
             case "CalRGB", "Lab": return 3
@@ -242,18 +240,16 @@ final class PageContent {
         }
     }
 
+    private func _components(_ space: String, resources: [String: PDFValue]) -> Int {
+        let known = components(.name(space))
+        return known > 0 ? known : components(reader.dict(resources["ColorSpace"])[space])
+    }
+
     private func _fill(_ numbers: [Double]) {
         switch numbers.count {
         case 1: state.fill = CGColor(gray: numbers[0], alpha: 1)
         case 3: state.fill = CGColor(srgbRed: numbers[0], green: numbers[1], blue: numbers[2], alpha: 1)
-        case 4:
-            let black = 1 - numbers[3]
-            state.fill = CGColor(
-                srgbRed: (1 - numbers[0]) * black,
-                green: (1 - numbers[1]) * black,
-                blue: (1 - numbers[2]) * black,
-                alpha: 1
-            )
+        case 4: state.fill = CGColor(genericCMYKCyan: numbers[0], magenta: numbers[1], yellow: numbers[2], black: numbers[3], alpha: 1)
         default: return
         }
         state.fillComponents = numbers.count
@@ -261,23 +257,23 @@ final class PageContent {
 
     private func _path(_ op: ContentOp, key: OpKey) {
         let numbers = op.operands.compactMap(\.number)
-        var points: [CGPoint] = []
+        let ctm = state.ctm
         var end = current
         switch op.name {
         case "m", "l":
             guard numbers.count == 2 else { return }
             end = CGPoint(x: numbers[0], y: numbers[1])
-            points = [end]
+            if op.name == "m" {
+                shape.move(to: end, transform: ctm)
+            } else {
+                _continue(ctm)
+                shape.addLine(to: end, transform: ctm)
+            }
         case "re":
             guard numbers.count == 4 else { return }
             let rect = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
             end = rect.origin
-            points = [
-                rect.origin,
-                CGPoint(x: rect.maxX, y: rect.maxY),
-                CGPoint(x: rect.minX, y: rect.maxY),
-                CGPoint(x: rect.maxX, y: rect.minY)
-            ]
+            shape.addRect(rect, transform: ctm)
         case "c", "v", "y":
             let pairs = stride(from: 0, to: numbers.count - 1, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
             guard pairs.count == (op.name == "c" ? 3 : 2) else { return }
@@ -287,7 +283,8 @@ final class PageContent {
             default: [pairs[0], pairs[1], pairs[1]]
             }
             end = controls[2]
-            points = Self.curveExtremes(from: current, controls[0], controls[1], controls[2])
+            _continue(ctm)
+            shape.addCurve(to: end, control1: controls[0], control2: controls[1], transform: ctm)
         case "h":
             path.append(key)
             return
@@ -301,51 +298,31 @@ final class PageContent {
         }
         current = end
         path.append(key)
-        for point in points {
-            pathBounds = pathBounds.union(CGRect(origin: point.applying(state.ctm), size: .zero))
-        }
+    }
+
+    /// line or curve without leading m starts from current point
+    private func _continue(_ ctm: CGAffineTransform) {
+        if shape.isEmpty { shape.move(to: current, transform: ctm) }
     }
 
     private func _paint(_ op: ContentOp, key: OpKey) {
         defer {
             path = []
-            pathBounds = .null
+            shape = CGMutablePath()
             clipping = false
         }
-        if clipping, !pathBounds.isNull { state.clip = state.clip.intersection(pathBounds) }
-        guard op.name != "n", !pathBounds.isNull else { return }
+        let bounds = shape.boundingBoxOfPath
+        if clipping, !bounds.isNull { state.clip = state.clip.intersection(bounds) }
+        guard op.name != "n", !bounds.isNull else { return }
         let stroke = ["S", "s", "B", "B*", "b", "b*"].contains(op.name)
         let grow = stroke ? state.lineWidth * max(hypot(state.ctm.a, state.ctm.b), hypot(state.ctm.c, state.ctm.d)) / 2 : 0
         paints.append(ContentPaint(
             kind: .path,
             ops: path + [key],
-            bounds: pathBounds.insetBy(dx: -grow, dy: -grow),
+            bounds: bounds.insetBy(dx: -grow, dy: -grow),
             clips: clipping,
             ctm: state.ctm
         ))
-    }
-
-    static func curveExtremes(from p0: CGPoint, _ p1: CGPoint, _ p2: CGPoint, _ p3: CGPoint) -> [CGPoint] {
-        var ts: [CGFloat] = [1]
-        for axis in [\CGPoint.x, \CGPoint.y] {
-            let a = -p0[keyPath: axis] + 3 * p1[keyPath: axis] - 3 * p2[keyPath: axis] + p3[keyPath: axis]
-            let b = 2 * (p0[keyPath: axis] - 2 * p1[keyPath: axis] + p2[keyPath: axis])
-            let c = p1[keyPath: axis] - p0[keyPath: axis]
-            if abs(a) < 1e-9 {
-                if abs(b) > 1e-9 { ts.append(-c / b) }
-            } else {
-                let disc = b * b - 4 * a * c
-                if disc >= 0 {
-                    ts += [(-b + disc.squareRoot()) / (2 * a), (-b - disc.squareRoot()) / (2 * a)]
-                }
-            }
-        }
-        return ts.filter { $0 > 0 && $0 <= 1 }.map { t in
-            let u = 1 - t
-            let x = u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x
-            let y = u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y
-            return CGPoint(x: x, y: y)
-        }
     }
 
     private func _draw(_ op: ContentOp, key: OpKey, resources: [String: PDFValue]) throws {
@@ -354,22 +331,23 @@ final class PageContent {
         switch object["Subtype"]?.name {
         case "Image":
             let isMask = reader.resolve(object["ImageMask"]) == .bool(true)
-            images.append(ContentImage(key: key, name: name, ctm: state.ctm, ref: ref, isMask: isMask))
+            let pixels = CGSize(width: reader.resolve(object["Width"]).int ?? 0, height: reader.resolve(object["Height"]).int ?? 0)
+            images.append(ContentImage(key: key, name: name, ctm: state.ctm, ref: ref, isMask: isMask, pixels: pixels))
         case "Form":
-            let id = if case let .ref(num, _) = ref { num } else { -1 }
+            let id = ref.ref ?? -1
             guard !drawing.contains(id), key.usage.count < 8, let dict = object.dict else { return }
             drawing.insert(id)
             defer { drawing.remove(id) }
             let saved = state
             let savedStack = stack
-            if let matrix = reader.resolve(dict["Matrix"]).numbers, matrix.count == 6 {
-                state.ctm = Self.matrix(matrix).concatenating(state.ctm)
+            if let matrix = reader.resolve(dict["Matrix"]).matrix {
+                state.ctm = matrix.concatenating(state.ctm)
             }
-            if let box = Self.rect(reader.resolve(dict["BBox"])) { state.clip = state.clip.intersection(box.applying(state.ctm)) }
+            if let box = reader.resolve(dict["BBox"]).rect { state.clip = state.clip.intersection(box.applying(state.ctm)) }
             let data = try reader.decoded(object)
             let own = reader.dict(dict["Resources"])
             try _run(
-                Stream(data: data, ops: ContentStream.ops(data), resources: own.isEmpty ? resources : own, form: ref),
+                Stream(data: data, ops: ContentStream.ops(data), resources: own.isEmpty ? resources : own),
                 usage: key.usage + [key.op]
             )
             state = saved
@@ -386,10 +364,6 @@ final class PageContent {
         return font
     }
 
-    static func matrix(_ numbers: [Double]) -> CGAffineTransform {
-        CGAffineTransform(a: numbers[0], b: numbers[1], c: numbers[2], d: numbers[3], tx: numbers[4], ty: numbers[5])
-    }
-
     private func _text(_ op: ContentOp, key: OpKey, resources: [String: PDFValue]) throws {
         let numbers = op.operands.compactMap(\.number)
         switch op.name {
@@ -401,7 +375,7 @@ final class PageContent {
             tlm = CGAffineTransform(translationX: numbers[0], y: numbers[1]).concatenating(tlm)
             tm = tlm
         case "Tm" where numbers.count == 6:
-            tlm = Self.matrix(numbers)
+            tlm = CGAffineTransform(pdf: numbers) ?? .identity
             tm = tlm
         case "T*":
             _nextLine()
@@ -413,7 +387,7 @@ final class PageContent {
         case "Ts": state.rise = numbers.first ?? 0
         case "Tf":
             guard let name = op.operands.first?.name, let ref = reader.dict(resources["Font"])[name] else { return }
-            let id = if case let .ref(num, _) = ref { "\(num)" } else { "\(name)@\(key.usage)" }
+            let id = ref.ref.map(String.init) ?? "\(name)@\(key.usage)"
             state.font = try _font(ref, key: id)
             state.size = numbers.first ?? 0
         case "Tj":
@@ -462,7 +436,7 @@ final class PageContent {
                 ? CGRect(x: 0, y: shift.vy + shift.advance, width: width, height: -shift.advance)
                 : CGRect(x: 0, y: font.descent / 1000, width: width, height: (font.ascent - font.descent) / 1000)
             let quad = box.corners.map { $0.applying(trm) }
-            let bounds = quad.dropFirst().reduce(CGRect(origin: quad[0], size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+            let bounds = CGRect(bounding: quad)
             let angle = atan2(trm.b, trm.a)
             let up = CGPoint(x: trm.c, y: trm.d).applying(CGAffineTransform(rotationAngle: -angle))
             glyphs.append(ContentGlyph(
@@ -478,7 +452,7 @@ final class PageContent {
                 skew: abs(up.y) > 1e-6 ? up.x / up.y : 0,
                 vertical: font.vertical,
                 font: font,
-                color: state.fill,
+                color: state.fill.copy(alpha: state.fillAlpha) ?? state.fill,
                 adjust: state.size == 0 ? -shift.advance * 1000 : -(shift.advance * 1000 + 1000 * spacing / state.size),
                 invisible: state.render == 3 || state.render == 7,
                 marks: marked

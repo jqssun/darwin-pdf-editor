@@ -1,10 +1,11 @@
 import AppKit
 import PDFKit
+import SwiftUI
 import Vision
 
 /// date format is runtime only
 enum DatePresets {
-    static let key = "dateFormatString"
+    static let key = "PDFEditor.forms.dateFormat"
 
     static var format: String {
         get { UserDefaults.standard.string(forKey: key) ?? formats()[0] }
@@ -29,13 +30,71 @@ enum DatePresets {
     }
 }
 
+enum FormsTool: CaseIterable, Identifiable {
+    case text, signature, date, checkmark, cross, image
+
+    var id: Self {
+        self
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .text: "Text"
+        case .signature: "Signature"
+        case .date: "Date"
+        case .checkmark: "Checkmark"
+        case .cross: "Cross"
+        case .image: "Image"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .text: "character.textbox"
+        case .signature: "signature"
+        case .date: "calendar"
+        case .checkmark: "checkmark"
+        case .cross: "xmark"
+        case .image: "photo"
+        }
+    }
+}
+
 @MainActor
-final class FormsTools: ObservableObject {
+final class FormsSession: ObservableObject, EditorSession {
+    static let mode = EditorMode.forms
+    unowned let editor: DocumentEditor
     let text = TextBoxTool(.formText, settings: .shared)
     let date = TextBoxTool(.date, settings: .shared)
     let checkmark = MarkTool(.checkmark)
     let cross = MarkTool(.cross)
     let image = ImageTool()
+
+    init(editor: DocumentEditor) {
+        self.editor = editor
+    }
+
+    /// signature tool comes from picker so only active one counts
+    func page(_ tool: FormsTool) -> PageTool? {
+        switch tool {
+        case .text: text
+        case .signature: editor.tool as? SignatureTool
+        case .date: date
+        case .checkmark: checkmark
+        case .cross: cross
+        case .image: image
+        }
+    }
+
+    /// signature always asks which one first
+    func select(_ tool: FormsTool) {
+        if tool == .signature {
+            if editor.mode != Self.mode { editor.choose(Self.mode) }
+            SignatureList.present(editor: editor)
+        } else if let page = page(tool) {
+            editor.use(page, in: Self.mode)
+        }
+    }
 }
 
 @MainActor
@@ -53,20 +112,13 @@ final class MarkTool: PageTool {
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
-        (editor.formFiller as? FormFiller)?.end(editor: editor)
+        editor.formFiller.end(editor: editor)
         let page = hit.page
         if let existing = Self.mark(at: hit.point, on: page) {
-            editor.perform(
-                String(localized: "Delete"),
-                on: hit.index,
-                change: { _ in page.removeAnnotation(existing) },
-                revert: { _ in page.addAnnotation(existing) }
-            )
-            return
+            return editor.remove([existing], from: page, name: String(localized: "Delete"))
         }
         let added = Self.annotation(mark, in: Self.rect(around: hit.point, on: page))
-        let name = mark == .checkmark ? String(localized: "Checkmark") : String(localized: "Cross")
-        editor.perform(name, on: hit.index, change: { _ in page.addAnnotation(added) }, revert: { _ in page.removeAnnotation(added) })
+        editor.add([added], to: page, name: mark == .checkmark ? String(localized: "Checkmark") : String(localized: "Cross"))
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {}
@@ -82,7 +134,7 @@ final class MarkTool: PageTool {
     }
 
     static func annotation(_ mark: Mark, in rect: CGRect) -> PDFAnnotation {
-        let annotation = StyledAnnotation(bounds: rect, forType: .stamp, withProperties: nil)
+        let annotation = StyledAnnotation(.stamp, bounds: rect, author: AnnotateSettings.shared.author)
         annotation.art = mark
         annotation.setValue("/" + mark.rawValue, forAnnotationKey: .iconName)
         return annotation
@@ -98,18 +150,7 @@ final class MarkTool: PageTool {
     static func boxes(in area: CGRect, on page: PDFPage, scale: CGFloat = 4) -> [CGRect] {
         guard !area.isEmpty, let source = page.pageRef else { return [] }
         let width = Int(area.width * scale), height = Int(area.height * scale)
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        )
-        else { return [] }
-        context.setFillColor(.white)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let context = CGContext.paper(width: width, height: height) else { return [] }
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -area.minX, y: -area.minY)
         context.drawPDFPage(source)
@@ -138,27 +179,19 @@ final class ImageTool: PageTool {
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
-        (editor.formFiller as? FormFiller)?.end(editor: editor)
+        editor.formFiller.end(editor: editor)
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {}
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
-        guard let image = ImagePicker.image(message: String(localized: "Choose an image to insert in a page."))?
-            .cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        guard let image = ImagePicker.image(message: String(localized: "Choose an image to insert in a page."))?.cgImage else { return }
         Self.place(image, at: hit.point, page: hit.index, editor: editor)
     }
 
     static func place(_ image: CGImage, at point: CGPoint, page index: Int, editor: DocumentEditor) {
         guard let page = editor.document.page(at: index) else { return }
-        let crop = page.bounds(for: .cropBox)
-        let k = min(1, crop.width / 2 / CGFloat(image.width), crop.height / 2 / CGFloat(image.height))
-        let size = CGSize(width: CGFloat(image.width) * k, height: CGFloat(image.height) * k)
-        let annotation = ImageStamp.annotation(
-            image,
-            in: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height),
-            author: AnnotateSettings.shared.author
-        )
-        Annotate.add([annotation], to: page, index: index, name: String(localized: "Insert Image"), editor: editor)
+        let annotation = ImageStamp.annotation(image, author: AnnotateSettings.shared.author)
+        StampTool.place(annotation, at: point, on: page, editor: editor, name: String(localized: "Insert Image"))
     }
 }

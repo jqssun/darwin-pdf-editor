@@ -189,7 +189,7 @@ final class DocumentView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if let editor = model?.editor, editor.tool.key(event, editor: editor) { return }
+        if let editor = model?.editor, KeyBindings.claim(event, command: { editor.tool.command($0, editor: editor) }) { return }
         super.keyDown(with: event)
     }
 
@@ -212,12 +212,22 @@ final class DocumentView: NSView {
             if let editor = model.editor {
                 editor.host = self
                 editor.pageChanged
-                    .sink { [weak self] index in self?.pages[index]?.overlay.needsDisplay = true }
+                    .sink { [weak self] index in
+                        guard let self, let page = pages[index], let tool = self.model?.editor?.tool else { return }
+                        page.overlay.needsDisplay = true
+                        _accessorize(page, tool: tool)
+                    }
                     .store(in: &editorChanges)
                 editor.$tool
-                    .sink { [weak self] _ in
+                    .sink { [weak self] tool in
                         guard let self else { return }
                         window?.invalidateCursorRects(for: self)
+                        // old tool's drawing goes away and new one's shows up
+                        for page in pages.values {
+                            page.overlay.needsDisplay = true
+                            page.accessory = nil
+                            _accessorize(page, tool: tool)
+                        }
                     }
                     .store(in: &editorChanges)
             }
@@ -463,7 +473,7 @@ final class DocumentView: NSView {
     private func _anchorPageCenter(in clip: CGRect) -> CGPoint {
         let center = CGPoint(x: clip.midX, y: clip.midY)
         guard !frames.isEmpty else { return center }
-        let index = PageLayout.frameIndex(containingY: center.y, frames: frames) ?? frames.count - 1
+        let index = _index(atY: center.y)
         let seen = frames[index].rect.intersection(clip)
         return seen.isNull ? center : CGPoint(x: seen.midX, y: seen.midY)
     }
@@ -515,7 +525,7 @@ final class DocumentView: NSView {
 
     private func _pagePoint(_ point: CGPoint) -> (index: Int, local: CGPoint)? {
         guard !frames.isEmpty else { return nil }
-        let index = PageLayout.frameIndex(containingY: point.y, frames: frames) ?? frames.count - 1
+        let index = _index(atY: point.y)
         let rect = frames[index].rect
         return (index, CGPoint(x: (point.x - rect.minX) / zoom, y: (point.y - rect.minY) / zoom))
     }
@@ -528,7 +538,7 @@ final class DocumentView: NSView {
 
     private func _locate(_ point: CGPoint) -> (index: Int, point: CGPoint)? {
         guard let document = model?.editor?.document, !frames.isEmpty else { return nil }
-        let frame = frames[PageLayout.frameIndex(containingY: point.y, frames: frames) ?? frames.count - 1]
+        let frame = frames[_index(atY: point.y)]
         guard let page = document.page(at: frame.index) else { return nil }
         let local = CGPoint(x: point.x - frame.rect.minX, y: point.y - frame.rect.minY)
         return (frame.index, PageGeometry(page: page, zoom: zoom).pagePoint(local))
@@ -554,9 +564,15 @@ final class DocumentView: NSView {
             page.thumbnail = cache.image(for: .thumbnail(page: frame.index))
             page.overlay.page = model?.editor?.document.page(at: frame.index)
             page.overlay.editor = model?.editor
+            if let tool = model?.editor?.tool { _accessorize(page, tool: tool) }
             addSubview(page, positioned: .below, relativeTo: nil)
             pages[frame.index] = page
         }
+    }
+
+    private func _accessorize(_ view: PageView, tool: PageTool) {
+        guard let page = view.overlay.page else { return }
+        view.accessory = tool.accessory(for: page, current: view.accessory)
     }
 
     private func _place(_ view: NSView, page: Int, rect: CGRect) {
@@ -569,6 +585,10 @@ final class DocumentView: NSView {
         page.removeFromSuperview()
         page.reset()
         spare.append(page)
+    }
+
+    private func _index(atY y: CGFloat) -> Int {
+        PageLayout.frameIndex(containingY: y, frames: frames) ?? frames.count - 1
     }
 
     private var _zoomMillis: Int {
@@ -593,7 +613,7 @@ final class DocumentView: NSView {
         reportScheduled = false
         guard let model, !frames.isEmpty else { return }
         let probe = visibleRect.minY + PageLayout.margin
-        model.noteVisiblePage(PageLayout.frameIndex(containingY: probe, frames: frames) ?? frames.count - 1)
+        model.noteVisiblePage(_index(atY: probe))
     }
 
     private func _scrollTo(page: Int, in scroll: NSScrollView) {
@@ -660,7 +680,7 @@ extension DocumentView: NSMenuItemValidation {
 extension DocumentView: PageHosting {
     var visibleCenter: (index: Int, point: CGPoint)? {
         guard !frames.isEmpty else { return nil }
-        let frame = frames[PageLayout.frameIndex(containingY: visibleRect.midY, frames: frames) ?? frames.count - 1].rect
+        let frame = frames[_index(atY: visibleRect.midY)].rect
         let seen = frame.intersection(visibleRect)
         let center = seen.isNull ? CGPoint(x: frame.midX, y: frame.midY) : CGPoint(x: seen.midX, y: seen.midY)
         return _locate(center)

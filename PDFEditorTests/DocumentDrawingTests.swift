@@ -68,13 +68,13 @@ final class DocumentDrawingTests: XCTestCase {
         func close() {
             window.close()
             try? FileManager.default.removeItem(at: url)
-            UserDefaults.standard.set(storedZoom, forKey: AppSettings.zoomKey)
+            UserDefaults.standard.set(storedZoom, forKey: ReaderModel.zoomKey)
         }
     }
 
     private func hosted(pages: Int = 1) async throws -> Hosted {
-        let storedZoom = UserDefaults.standard.object(forKey: AppSettings.zoomKey)
-        UserDefaults.standard.set(1.0, forKey: AppSettings.zoomKey)
+        let storedZoom = UserDefaults.standard.object(forKey: ReaderModel.zoomKey)
+        UserDefaults.standard.set(1.0, forKey: ReaderModel.zoomKey)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-\(UUID().uuidString).pdf")
         try makeTopRedPDF(at: url, size: CGSize(width: 595, height: 842), pages: pages)
         let model = ReaderModel()

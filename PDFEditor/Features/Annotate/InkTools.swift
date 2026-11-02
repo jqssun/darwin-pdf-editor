@@ -17,7 +17,7 @@ final class PenTool: AnnotatingTool {
     private var start: TimeInterval = 0
     private var last: Last?
     private var lastPressure: NSEvent?
-    private var smoother: Butterworth?
+    private var smoother = InkPressure()
 
     init(settings: AnnotateSettings) {
         self.settings = settings
@@ -42,13 +42,13 @@ final class PenTool: AnnotatingTool {
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         page = hit.page
         start = hit.event.timestamp
-        smoother = nil
+        smoother = InkPressure()
         points = [_point(hit)]
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
         guard hit.page === page, let previous = points.last,
-              hypot(hit.point.x - previous.x, hit.point.y - previous.y) > 0.5 / hit.zoom else { return }
+              hit.point.distance(to: previous.point) > 0.5 / hit.zoom else { return }
         points.append(_point(hit))
         editor.redraw(page: hit.index)
     }
@@ -68,21 +68,13 @@ final class PenTool: AnnotatingTool {
            start - last.end < Self.joinWindow
         {
             annotation = last.annotation
-            let before = AnnotationShape(annotation)
-            annotation.setInk(annotation.ink + [stroke])
-            let after = AnnotationShape(annotation)
-            editor.perform(
-                ToolKind.pen.name,
-                on: index,
-                change: { _ in after.restore(annotation) },
-                revert: { _ in before.restore(annotation) }
-            )
+            editor.reshape([annotation], on: index, name: ToolKind.pen.name) { annotation.setInk(annotation.ink + [stroke]) }
         } else {
             annotation = StyledAnnotation(.ink, bounds: .zero, author: settings.author)
             annotation.stroke = params.color
             annotation.border = PDFBorder(width: params.width, dash: [])
             annotation.setInk([stroke])
-            Annotate.add([annotation], to: page, index: index, name: ToolKind.pen.name, editor: editor)
+            editor.add([annotation], to: page, name: ToolKind.pen.name)
         }
         last = Last(annotation: annotation, end: hit.event.timestamp, params: params)
     }
@@ -92,28 +84,13 @@ final class PenTool: AnnotatingTool {
         InkSignature.stroke([points], color: settings[.pen].color.ns, in: context)
     }
 
-    static func factor(_ event: NSEvent, pressure: NSEvent?) -> CGFloat {
-        let raw: CGFloat = switch event.subtype {
-        case .mouseEvent: 1
-        case .tabletPoint: CGFloat(event.pressure)
-        default: pressure.map { $0.stage == 0 ? 0 : $0.stage == 1 ? CGFloat($0.pressure) : 1 } ?? 0
-        }
-        let x = max(0.5, raw * 2.5)
-        return x < 2 ? x / 2 : 1.5 - 1 / x
-    }
-
     private func _point(_ hit: PageHit) -> InkPoint {
         let params = settings[.pen]
         guard params.variable else { return InkPoint(point: hit.point, width: params.width) }
-        let raw = Self.factor(hit.event, pressure: lastPressure)
-        if smoother == nil {
-            var fresh = Butterworth(Butterworth.stylus)
-            // first sample gets 10 passes in total
-            fresh.prime(raw, count: 9)
-            smoother = fresh
-        }
-        let factor = smoother?.callAsFunction(raw) ?? raw
-        return InkPoint(point: hit.point, width: params.width * factor)
+        return InkPoint(
+            point: hit.point,
+            width: smoother.width(params.width, factor: InkPressure.factor(hit.event, pressure: lastPressure))
+        )
     }
 }
 
@@ -186,7 +163,7 @@ final class EraserTool: AnnotatingTool {
     private func _erase(to point: CGPoint, editor: DocumentEditor, index: Int) {
         guard let page else { return }
         let from = brush ?? point
-        let steps = max(1, Int(ceil(hypot(point.x - from.x, point.y - from.y) / (radius / 2))))
+        let steps = max(1, Int(ceil(point.distance(to: from) / (radius / 2))))
         let centers = (1 ... steps).map { step in
             let t = CGFloat(step) / CGFloat(steps)
             return CGPoint(x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t)
@@ -209,7 +186,7 @@ final class EraserTool: AnnotatingTool {
     }
 
     static func erasable(_ annotation: PDFAnnotation) -> Bool {
-        annotation.type == "Ink" && annotation.value(forAnnotationKey: .signType) == nil
+        annotation.type == "Ink" && !annotation.isSignature
     }
 }
 
