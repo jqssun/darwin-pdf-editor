@@ -1,33 +1,13 @@
 import AppKit
 import CoreImage
 
-final class AnnotationOverlay: NSView {
-    var page: Page? {
-        didSet { needsDisplay = true }
+extension NSView {
+    var renderSpace: CGColorSpace {
+        window?.colorSpace?.cgColorSpace ?? CGDisplayCopyColorSpace(CGMainDisplayID())
     }
+}
 
-    weak var editor: DocumentEditor?
-
-    var zoom: CGFloat = 1 {
-        didSet {
-            if zoom != oldValue { needsDisplay = true }
-        }
-    }
-
-    var origin: CGPoint = .zero {
-        didSet {
-            if origin != oldValue { needsDisplay = true }
-        }
-    }
-
-    let blend = BlendOverlay()
-
-    override var needsDisplay: Bool {
-        willSet {
-            if newValue { blend.needsDisplay = true }
-        }
-    }
-
+class PageLayer: NSView {
     override var isFlipped: Bool {
         true
     }
@@ -36,7 +16,6 @@ final class AnnotationOverlay: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        blend.source = self
     }
 
     required init?(coder: NSCoder) {
@@ -46,55 +25,202 @@ final class AnnotationOverlay: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }
+}
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let page, let context = NSGraphicsContext.current?.cgContext else { return }
-        draw(page, multiplied: false, in: context)
-        editor?.tool.draw(on: page, zoom: zoom, in: context)
+class PageCanvas: PageLayer {
+    override var wantsUpdateLayer: Bool {
+        true
+    }
+
+    var isPending: Bool {
+        false
+    }
+
+    var isBlank: Bool {
+        false
+    }
+
+    override func updateLayer() {
+        guard !isPending else { return }
+        layer?.contents = isBlank ? nil : _image()
+    }
+
+    func paint(in context: CGContext) {}
+
+    private func _image() -> CGImage? {
+        guard let window else { return nil }
+        let scale = window.backingScaleFactor
+        let width = Int((bounds.width * scale).rounded())
+        let height = Int((bounds.height * scale).rounded())
+        guard width > 0, height > 0, let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: renderSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.scaleBy(x: scale, y: -scale)
+        context.translateBy(x: 0, y: -bounds.height)
+        effectiveAppearance.performAsCurrentDrawingAppearance { paint(in: context) }
+        return context.makeImage()
+    }
+}
+
+final class AnnotationOverlay: PageCanvas {
+    private struct _Geometry {
+        let frame: CGRect
+        let origin: CGPoint
+        let zoom: CGFloat
+    }
+
+    var page: Page? {
+        didSet { needsDisplay = true }
+    }
+
+    weak var editor: DocumentEditor?
+    private(set) var zoom: CGFloat = 1
+    private(set) var origin: CGPoint = .zero
+    let blend = BlendOverlay()
+    let under = MarkOverlay(.under)
+    let marks = MarkOverlay(.search)
+    let decor = MarkOverlay(.tool)
+    private var pending: _Geometry?
+    private var link: CADisplayLink?
+
+    override var isPending: Bool {
+        pending != nil
+    }
+
+    override var isBlank: Bool {
+        page.map { isEmpty($0, multiplied: false) } ?? true
+    }
+
+    override var needsDisplay: Bool {
+        willSet {
+            guard newValue else { return }
+            blend.needsDisplay = true
+            under.needsDisplay = true
+            marks.needsDisplay = true
+            decor.needsDisplay = true
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        blend.source = self
+        under.source = self
+        marks.source = self
+        decor.source = self
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    func show(_ frame: CGRect, origin: CGPoint, zoom: CGFloat) {
+        let waiting = pending != nil
+        pending = _Geometry(frame: frame, origin: origin, zoom: zoom)
+        guard !waiting else { return }
+        if zoom != self.zoom, !frame.isEmpty, layer?.contents != nil {
+            let link = displayLink(target: self, selector: #selector(_refresh(_:)))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        } else {
+            _apply(redraw: false)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil, let link { _refresh(link) }
+    }
+
+    @objc private func _refresh(_ link: CADisplayLink) {
+        link.invalidate()
+        self.link = nil
+        _apply(redraw: true)
+    }
+
+    func rescale(by ratio: CGFloat) {
+        let scaled = frame.applying(CGAffineTransform(scaleX: ratio, y: ratio))
+        frame = scaled
+        blend.frame = scaled
+    }
+
+    private func _apply(redraw: Bool) {
+        guard let next = pending else { return }
+        pending = nil
+        guard redraw || frame != next.frame || origin != next.origin || zoom != next.zoom else { return }
+        frame = next.frame
+        blend.frame = next.frame
+        (origin, zoom) = (next.origin, next.zoom)
+        needsDisplay = true
+    }
+
+    override func paint(in context: CGContext) {
+        if let page { draw(page, multiplied: false, in: context) }
+    }
+
+    func isEmpty(_ page: Page, multiplied: Bool) -> Bool {
+        _art(page, multiplied: multiplied).annots.isEmpty
     }
 
     func draw(_ page: Page, multiplied: Bool, in context: CGContext) {
         guard let editor else { return }
         context.translateBy(x: -origin.x, y: -origin.y)
         context.concatenate(PageGeometry(page: page, zoom: zoom).toView)
-        if !multiplied { editor.tool.drawUnder(on: page, zoom: zoom, in: context) }
-        let previews = editor.tool.previews(on: page)
+        let (annots, previews) = _art(page, multiplied: multiplied)
         let dirty = editor.dirty
         context.saveGState()
         context.clip(to: page.cropBox)
-        if multiplied, let index = page.index {
-            context.setFillColor(NSColor.findHighlightColor.withAlphaComponent(0.45).cgColor)
-            context.fill(editor.search.marks(on: index))
-            context.setFillColor(NSColor.findHighlightColor.cgColor)
-            context.fill(editor.search.focus(on: index))
+        var run: [Annot] = []
+        func flush() {
+            editor.renderer.draw(run, in: context) { Self._paint(AnnotationArt.drawer(for: $0), in: context) }
+            run = []
         }
-        for annot in page.annots + previews
-            where annot.isVisible && AnnotationArt.multiplies(annot) == multiplied && !editor.tool.hides(annot)
-        {
-            context.saveGState()
+        for annot in annots {
             let live = previews.contains(annot) || dirty.contains(annot.num)
             if let draw = live ? AnnotationArt.drawer(for: annot) : nil {
-                draw(context)
-            } else if !editor.renderer.draw(annot, in: context) {
-                AnnotationArt.drawer(for: annot)?(context)
+                flush()
+                Self._paint(draw, in: context)
+            } else {
+                run.append(annot)
             }
-            context.restoreGState()
         }
+        flush()
+        context.restoreGState()
+    }
+
+    private func _art(_ page: Page, multiplied: Bool) -> (annots: [Annot], previews: [Annot]) {
+        guard let tool = editor?.tool else { return ([], []) }
+        let previews = tool.previews(on: page)
+        let annots = (page.annots + previews).filter { $0.isVisible && AnnotationArt.multiplies($0) == multiplied && !tool.hides($0) }
+        return (annots, previews)
+    }
+
+    private static func _paint(_ draw: ((CGContext) -> Void)?, in context: CGContext) {
+        context.saveGState()
+        draw?(context)
         context.restoreGState()
     }
 }
 
-final class BlendOverlay: NSView {
+final class BlendOverlay: PageCanvas {
     weak var source: AnnotationOverlay?
 
-    override var isFlipped: Bool {
-        true
+    override var isPending: Bool {
+        source?.isPending ?? false
+    }
+
+    override var isBlank: Bool {
+        guard let source, let page = source.page else { return true }
+        return source.isEmpty(page, multiplied: true)
     }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.compositingFilter = CIFilter(name: "CIMultiplyBlendMode")
     }
 
@@ -102,12 +228,53 @@ final class BlendOverlay: NSView {
         nil
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
+    override func paint(in context: CGContext) {
+        guard let source, let page = source.page else { return }
+        source.draw(page, multiplied: true, in: context)
+    }
+}
+
+final class MarkOverlay: PageLayer {
+    enum Kind {
+        case under
+        case search
+        case tool
+    }
+
+    weak var source: AnnotationOverlay?
+    private let kind: Kind
+
+    var zoom: CGFloat = 1 {
+        didSet {
+            if zoom != oldValue { needsDisplay = true }
+        }
+    }
+
+    init(_ kind: Kind) {
+        self.kind = kind
+        super.init(frame: .zero)
+        if kind == .search { layer?.compositingFilter = CIFilter(name: "CIMultiplyBlendMode") }
+    }
+
+    required init?(coder: NSCoder) {
         nil
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let source, let page = source.page, let context = NSGraphicsContext.current?.cgContext else { return }
-        source.draw(page, multiplied: true, in: context)
+        guard let page = source?.page, let editor = source?.editor, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.concatenate(PageGeometry(page: page, zoom: zoom).toView)
+        switch kind {
+        case .under:
+            editor.tool.drawUnder(on: page, zoom: zoom, in: context)
+        case .search:
+            guard let index = page.index else { return }
+            context.clip(to: page.cropBox)
+            context.setFillColor(NSColor.findHighlightColor.withAlphaComponent(0.45).cgColor)
+            context.fill(editor.search.marks(on: index))
+            context.setFillColor(NSColor.findHighlightColor.cgColor)
+            context.fill(editor.search.focus(on: index))
+        case .tool:
+            editor.tool.draw(on: page, zoom: zoom, in: context)
+        }
     }
 }

@@ -134,7 +134,7 @@ final class DocumentView: NSView {
     private var pendingDetails: [Int: RenderRequest] = [:]
     private var throttle = ScrollThrottle()
     private var settleTimer: Timer?
-    private var zoomed: CFTimeInterval = 0
+    private var resized: AnyCancellable?
     private var zoomAnimation: ZoomAnimation?
     private var zoomLink: CADisplayLink?
     private var zoomDeadline: Timer?
@@ -177,6 +177,12 @@ final class DocumentView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+        resized = window.map {
+            NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: $0)
+                .compactMap { $0.object as? NSWindow }
+                .filter { !$0.styleMask.contains(.fullScreen) }
+                .sink { ReaderModel.windowSize = $0.contentRect(forFrameRect: $0.frame).size }
+        }
         viewportChanged()
     }
 
@@ -255,7 +261,7 @@ final class DocumentView: NSView {
                     }
                     .store(in: &editorChanges)
                 editor.search.objectWillChange
-                    .sink { [weak self] in self?.pages.values.forEach { $0.overlay.needsDisplay = true } }
+                    .sink { [weak self] in self?.pages.values.forEach { $0.overlay.marks.needsDisplay = true } }
                     .store(in: &editorChanges)
                 editor.$tool
                     .sink { [weak self] tool in
@@ -278,7 +284,7 @@ final class DocumentView: NSView {
         }
         let shown = frames
         if zoom != model.zoom {
-            _deferIfRapid()
+            model.scheduler?.cancelAll()
         }
         if frames != model.frames || zoom != model.zoom || scroll.magnification != 1 {
             _relayout(model, scroll)
@@ -321,9 +327,9 @@ final class DocumentView: NSView {
     }
 
     func viewportChanged() {
-        guard !isRelayouting, let model, generation == model.documentGeneration, let scheduler = model.scheduler,
-              let scroll = enclosingScrollView as? DocumentScrollView, let window else { return }
+        guard !isRelayouting, let model, let scroll = enclosingScrollView as? DocumentScrollView, let window else { return }
         model.viewportSize = scroll.contentSize
+        guard generation == model.documentGeneration, let scheduler = model.scheduler else { return }
         _scheduleReport()
         _adopt(scale: window.backingScaleFactor, cache: model.cache)
         let visible = visibleRect
@@ -336,7 +342,8 @@ final class DocumentView: NSView {
         _updatePages(shown, cache: model.cache)
         _expose(shown, visible: visible, extended: extended)
         let screen = _screenJobs(shown, extended: extended, bitmap: bitmap, scroll: scroll, cache: model.cache)
-        let thumbnails = _thumbnailJobs(shown, current: model.currentPage, sizes: model.pageSizes, cache: model.cache)
+        let current = _visiblePage(model) ?? model.currentPage
+        let thumbnails = _thumbnailJobs(shown, current: current, sizes: model.pageSizes, cache: model.cache)
         let token = token
         scheduler.note(screen + thumbnails) { token.deliver($0, duration: $1) }
     }
@@ -402,7 +409,7 @@ final class DocumentView: NSView {
         return indices.compactMap { index in
             guard cache.image(for: .thumbnail(page: index)) == nil, !_detailed(index) else { return nil }
             var request = RenderRequest.thumbnail(page: index, size: sizes[index], box: RenderRequest.thumbnailBox, scale: scale)
-            request.space = _space
+            request.space = renderSpace
             return RenderJob(request: request, priority: .thumbnail)
         }
     }
@@ -427,7 +434,7 @@ final class DocumentView: NSView {
         }
         guard var request = RenderRequest.detail(page: frame, visible: target, bitmap: bitmap, zoom: zoom, scale: scale)
         else { return nil }
-        request.space = _space
+        request.space = renderSpace
         if let image = cache.image(for: request.key) {
             page.setDetail(image, key: request.key, rect: request.rect)
             pendingDetails[frame.index] = nil
@@ -435,10 +442,6 @@ final class DocumentView: NSView {
         }
         pendingDetails[frame.index] = request
         return request
-    }
-
-    private var _space: CGColorSpace {
-        window?.colorSpace?.cgColorSpace ?? CGDisplayCopyColorSpace(CGMainDisplayID())
     }
 
     private func _adopt(scale newScale: CGFloat, cache: RenderStore) {
@@ -456,12 +459,6 @@ final class DocumentView: NSView {
         _hold()
         model.setZoom(zoom * scroll.magnification)
         sync(to: model)
-    }
-
-    private func _deferIfRapid() {
-        let now = CACurrentMediaTime()
-        if now - zoomed < Self.settleDelay { _hold() }
-        zoomed = now
     }
 
     private func _hold() {
@@ -706,12 +703,17 @@ final class DocumentView: NSView {
 
     private func _report() {
         reportScheduled = false
+        guard let model, let page = _visiblePage(model) else { return }
+        model.noteVisiblePage(page)
+    }
+
+    private func _visiblePage(_ model: ReaderModel) -> Int? {
         let visible = visibleRect
-        guard let model, frames == model.frames,
-              let index = _index(at: CGPoint(x: visible.minX + PageLayout.margin, y: visible.minY + PageLayout.margin)) else { return }
+        guard frames == model.frames,
+              let index = _index(at: CGPoint(x: visible.minX + PageLayout.margin, y: visible.minY + PageLayout.margin)) else { return nil }
         let current = frames[page: model.currentPage]
         let keep = current.map { $0.row == frames[index].row && $0.rect.intersects(visible) } == true
-        model.noteVisiblePage(keep ? model.currentPage : frames[index].index)
+        return keep ? model.currentPage : frames[index].index
     }
 
     private func _scrollTo(page: Int, rect: CGRect?, end: Bool, in scroll: NSScrollView) {

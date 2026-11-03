@@ -10,6 +10,7 @@ struct PDFEditorApp: App {
             )
             .frame(minWidth: 720, minHeight: 480)
         }
+        .defaultWindowPlacement { _, _ in WindowPlacement(size: ReaderModel.windowSize) }
         .commands {
             InspectorCommands()
             EditorCommands()

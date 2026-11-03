@@ -25,8 +25,14 @@ struct Reveal {
 
 @MainActor
 final class ReaderModel: ObservableObject {
-    static let zoomKey = "PDFEditor.reader.zoom"
+    static let zoomKey = "PDFEditor.reader.fitFactor"
     static let displayKey = "PDFEditor.reader.display"
+    nonisolated static let windowKey = "PDFEditor.reader.window"
+
+    nonisolated static var windowSize: CGSize? {
+        get { UserDefaults.standard.string(forKey: windowKey).map(NSSizeFromString) }
+        set { UserDefaults.standard.set(newValue.map(NSStringFromSize), forKey: windowKey) }
+    }
 
     @Published private(set) var fileName = ""
     @Published private(set) var pageCount = 0
@@ -57,7 +63,10 @@ final class ReaderModel: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var editor: DocumentEditor?
     let findRequested = PassthroughSubject<Void, Never>()
-    var viewportSize: CGSize = .zero
+    var viewportSize: CGSize = .zero {
+        didSet { if unfitted { _fitStored() } }
+    }
+    private var unfitted = false
     private var pendingReveal: Reveal?
 
     private(set) var file: PDFFile?
@@ -83,8 +92,7 @@ final class ReaderModel: ObservableObject {
 
     init(documentLoader: @escaping @Sendable (Data, String) async -> PDFFile?) {
         self.documentLoader = documentLoader
-        let stored = UserDefaults.standard.double(forKey: Self.zoomKey)
-        zoom = stored == 0 ? 1 : PageLayout.clamp(CGFloat(stored))
+        zoom = 1
         display = UserDefaults.standard.string(forKey: Self.displayKey).flatMap(PageDisplay.init(rawValue:)) ?? .continuous
         searchMode = UserDefaults.standard.string(forKey: SearchMode.key).flatMap(SearchMode.init(rawValue:)) ?? .any
         memoryPressure.setEventHandler { [weak self] in
@@ -269,6 +277,8 @@ final class ReaderModel: ObservableObject {
 
     private func adopt(_ opened: PDFFile, name: String, editor: DocumentEditor) {
         _install(opened, sizes: editor.doc.pages.map(\.displaySize))
+        unfitted = true
+        _fitStored()
         self.editor = editor
         editorChanges = []
         editor.navigation
@@ -306,9 +316,19 @@ final class ReaderModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.zoomPersistenceScheduled = false
-                UserDefaults.standard.set(Double(self.zoom), forKey: Self.zoomKey)
+                if let fit = self.fitWidthZoom {
+                    UserDefaults.standard.set(Double(self.zoom / fit), forKey: Self.zoomKey)
+                }
             }
         }
+    }
+
+    private func _fitStored() {
+        guard let fit = fitWidthZoom else { return }
+        unfitted = false
+        let stored = UserDefaults.standard.double(forKey: Self.zoomKey)
+        zoom = PageLayout.clamp(fit * (stored == 0 ? 1 : stored))
+        relayout()
     }
 
     private func reloadContent() {

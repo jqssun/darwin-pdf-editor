@@ -67,22 +67,41 @@ final class AppearanceRenderer {
     private enum _Key: Hashable {
         case page(Int)
         case annot(Int)
+        case run([Int])
     }
 
-    private typealias _Slots = [Int: (page: CGPDFPage?, dict: [String: PDFValue])]
+    private struct _Batch {
+        let file: CGPDFDocument?
+        let dicts: [Int: [String: PDFValue]]
+        let parts: [(nums: [Int], page: Int?)]
+        let slots: [Int: Int]
+    }
 
     private static let capacity = 8
 
-    private var batches: [_Key: _Slots] = [:]
+    private var batches: [_Key: _Batch] = [:]
     private var recent: [_Key] = []
 
     @discardableResult
     func draw(_ annot: Annot, in context: CGContext) -> Bool {
         guard let page = _page(annot) else { return false }
-        context.saveGState()
-        context.drawPDFPage(page)
-        context.restoreGState()
+        Self._draw(page, in: context)
         return true
+    }
+
+    func draw(_ annots: [Annot], in context: CGContext, fallback: (Annot) -> Void) {
+        guard !annots.isEmpty else { return }
+        let batch = _fresh(.run(annots.map(\.num)), annots)
+        var rest = annots[...]
+        for part in batch.parts {
+            let slice = rest.prefix(part.nums.count)
+            rest = rest.dropFirst(part.nums.count)
+            if let page = part.page.flatMap({ batch.file?.page(at: $0) }) {
+                Self._draw(page, in: context)
+            } else {
+                slice.forEach(fallback)
+            }
+        }
     }
 
     func reset() {
@@ -90,27 +109,34 @@ final class AppearanceRenderer {
         recent = []
     }
 
+    private static func _draw(_ page: CGPDFPage, in context: CGContext) {
+        context.saveGState()
+        context.drawPDFPage(page)
+        context.restoreGState()
+    }
+
     private func _page(_ annot: Annot) -> CGPDFPage? {
         let dict = annot.dict
-        if let owner = annot.page, let slot = _batch(.page(owner.num), { owner.annots })[annot.num], slot.dict == dict {
-            return slot.page
-        }
-        if let slot = _batch(.annot(annot.num), { [annot] })[annot.num], slot.dict == dict {
-            return slot.page
-        }
-        let slots = Self._build([annot])
-        _keep(slots, for: .annot(annot.num))
-        return slots[annot.num]?.page
+        let shared = annot.page.map { owner in _shared(.page(owner.num)) { owner.annots } }
+        let batch = shared.flatMap { $0.dicts[annot.num] == dict ? $0 : nil } ?? _fresh(.annot(annot.num), [annot])
+        return batch.slots[annot.num].flatMap { batch.parts[$0].page }.flatMap { batch.file?.page(at: $0) }
     }
 
-    private func _batch(_ key: _Key, _ annots: () -> [Annot]) -> _Slots {
-        let slots = batches[key] ?? Self._build(annots())
-        _keep(slots, for: key)
-        return slots
+    private func _shared(_ key: _Key, _ annots: () -> [Annot]) -> _Batch {
+        let batch = batches[key] ?? Self._build(annots(), split: true)
+        _keep(batch, for: key)
+        return batch
     }
 
-    private func _keep(_ slots: _Slots, for key: _Key) {
-        batches[key] = slots
+    private func _fresh(_ key: _Key, _ annots: [Annot]) -> _Batch {
+        let batch = batches[key].flatMap { found in annots.allSatisfy { found.dicts[$0.num] == $0.dict } ? found : nil }
+            ?? Self._build(annots, split: false)
+        _keep(batch, for: key)
+        return batch
+    }
+
+    private func _keep(_ batch: _Batch, for key: _Key) {
+        batches[key] = batch
         recent.removeAll { $0 == key }
         recent.append(key)
         if recent.count > Self.capacity {
@@ -118,28 +144,46 @@ final class AppearanceRenderer {
         }
     }
 
-    private static func _build(_ annots: [Annot]) -> _Slots {
+    private static func _build(_ annots: [Annot], split: Bool) -> _Batch {
         let mini = PDFStore.blank()
         let doc = Doc(store: mini)
         var map: [Int: Int] = [:]
         var pages: [PDFValue] = []
-        var placed: [Int: (page: Int?, dict: [String: PDFValue])] = [:]
+        var parts: [(nums: [Int], page: Int?)] = []
+        var forms: [String: PDFValue] = [:]
+        var body = ""
+        var box = CGRect.null
+        func flush() {
+            guard !body.isEmpty else { return }
+            pages.append(mini.add(.dict([
+                "Type": .name("Page"), "MediaBox": .rect(box), "Resources": .dict(["XObject": .dict(forms)]),
+                "Contents": mini.add(.stream([:], Data(body.utf8)))
+            ])))
+            parts[parts.count - 1].page = pages.count
+            (forms, body, box) = ([:], "", .null)
+        }
         for annot in annots {
             let rect = annot.rect
             guard let form = annot.appearance, let matrix = Appearance.placement(of: form, in: annot.store, onto: rect) else {
-                placed[annot.num] = (nil, annot.dict)
+                flush()
+                parts.append(([annot.num], nil))
                 continue
             }
-            let box = rect.width > 0 && rect.height > 0 ? rect : rect.insetBy(dx: -1, dy: -1)
-            pages.append(mini.add(.dict([
-                "Type": .name("Page"), "MediaBox": .rect(box),
-                "Resources": .dict(["XObject": .dict(["A": mini.copy(form, from: annot.store, map: &map, skip: ["Parent", "P"])])]),
-                "Contents": mini.add(.stream([:], Data("q \(matrix.operands) cm /A Do Q".utf8)))
-            ])))
-            placed[annot.num] = (pages.count, annot.dict)
+            if split { flush() }
+            if body.isEmpty { parts.append(([], nil)) }
+            let name = "A\(forms.count)"
+            forms[name] = mini.copy(form, from: annot.store, map: &map, skip: ["Parent", "P"])
+            body += "q \(matrix.operands) cm /\(name) Do Q\n"
+            box = box.union(rect.width > 0 && rect.height > 0 ? rect : rect.insetBy(dx: -1, dy: -1))
+            parts[parts.count - 1].nums.append(annot.num)
         }
+        flush()
         doc.insert(pages, at: 0)
-        let file = pages.isEmpty ? nil : CGPDFDocument.open(mini.rewritten(.none))
-        return placed.mapValues { (page: $0.page.flatMap { file?.page(at: $0) }, dict: $0.dict) }
+        return _Batch(
+            file: pages.isEmpty ? nil : CGPDFDocument.open(mini.rewritten(.none)),
+            dicts: Dictionary(annots.map { ($0.num, $0.dict) }) { $1 },
+            parts: parts,
+            slots: Dictionary(parts.enumerated().flatMap { index, part in part.nums.map { ($0, index) } }) { $1 }
+        )
     }
 }

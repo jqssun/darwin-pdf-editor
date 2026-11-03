@@ -135,7 +135,11 @@ final class PDFFileReader: PDFObjects {
     }
 
     private func _merge(_ section: [Int: Entry]) {
-        entries.merge(section) { newer, _ in newer }
+        if entries.isEmpty {
+            entries = section
+        } else {
+            entries.merge(section) { newer, _ in newer }
+        }
     }
 
     private func _startxref() -> Int? {
@@ -164,6 +168,7 @@ final class PDFFileReader: PDFObjects {
         let index = dict["Index"]?.array?.compactMap(\.int) ?? [0, size]
         let body = [UInt8](data)
         var entries: [Int: Entry] = [:]
+        entries.reserveCapacity(body.count / row)
         var pos = 0
         for pair in stride(from: 0, to: index.count - 1, by: 2) where index[pair] >= 0 && index[pair + 1] >= 0 {
             for num in index[pair] ..< index[pair] + min(index[pair + 1], body.count / row) {
@@ -197,6 +202,7 @@ final class PDFFileReader: PDFObjects {
             guard case let .number(start, true) = token, case let (.number(count, true), _)? = try? lexer.next(),
                   start >= 0, count >= 0, count <= Double(bytes.count / 18) else { return nil }
             var first = Int(start)
+            entries.reserveCapacity(entries.count + Int(count))
             for index in 0 ..< Int(count) {
                 guard case let (.number(offset, true), _)? = try? lexer.next(), case let (.number(gen, true), _)? = try? lexer.next(),
                       case let (.keyword(kind), _)? = try? lexer.next() else { return nil }

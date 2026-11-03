@@ -163,10 +163,7 @@ private extension CGRect {
 extension NSCursor {
     static func resize(along axis: CGVector) -> NSCursor {
         let sector = (Int((atan2(axis.dy, axis.dx) / (.pi / 4)).rounded()) % 4 + 4) % 4
-        if #available(macOS 15, *) {
-            let positions: [FrameResizePosition] = [.right, .bottomRight, .bottom, .topRight]
-            return .frameResize(position: positions[sector], directions: .all)
-        }
-        return sector == 2 ? .resizeUpDown : .resizeLeftRight
+        let positions: [FrameResizePosition] = [.right, .bottomRight, .bottom, .topRight]
+        return .frameResize(position: positions[sector], directions: .all)
     }
 }

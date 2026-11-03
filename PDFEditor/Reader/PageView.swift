@@ -62,8 +62,11 @@ final class PageView: PageTile {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         addSubview(detail)
+        addSubview(overlay.under)
         addSubview(overlay.blend)
+        addSubview(overlay.marks)
         addSubview(overlay)
+        addSubview(overlay.decor)
     }
 
     required init?(coder: NSCoder) {
@@ -72,21 +75,21 @@ final class PageView: PageTile {
 
     func place(_ rect: CGRect, zoom: CGFloat) {
         frame = rect
+        if zoom != self.zoom { overlay.rescale(by: zoom / self.zoom) }
         self.zoom = zoom
-        overlay.zoom = zoom
+        for view in [overlay.under, overlay.marks, overlay.decor] {
+            view.frame = bounds
+            view.zoom = zoom
+        }
         expose(exposed)
         _layoutDetail()
     }
 
     func expose(_ rect: CGRect) {
         let shown = rect.intersection(bounds)
-        exposed = shown.isNull ? .zero : shown
-        let flipped = CGRect(x: exposed.minX, y: bounds.height - exposed.maxY, width: exposed.width, height: exposed.height)
-        guard overlay.frame != flipped else { return }
-        overlay.frame = flipped
-        overlay.blend.frame = flipped
-        overlay.origin = exposed.origin
-        overlay.needsDisplay = true
+        let frame = shown.isNull ? .zero : backingAlignedRect(_flip(shown), options: .alignAllEdgesOutward)
+        exposed = shown.isNull ? .zero : _flip(frame)
+        overlay.show(frame, origin: exposed.origin, zoom: zoom)
     }
 
     func exposes(_ rect: CGRect) -> Bool {
@@ -119,6 +122,10 @@ final class PageView: PageTile {
         detailKey = nil
         detailRect = .zero
         expose(.zero)
+    }
+
+    private func _flip(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX, y: bounds.height - rect.maxY, width: rect.width, height: rect.height)
     }
 
     private func _layoutDetail() {
