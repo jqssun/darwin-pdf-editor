@@ -1,5 +1,4 @@
-import AppKit
-import PDFKit
+import Foundation
 
 enum SearchMode: String, CaseIterable {
     case any
@@ -23,36 +22,48 @@ enum SearchMode: String, CaseIterable {
 }
 
 @MainActor
-final class DocumentSearch: NSObject, ObservableObject {
-    @Published private(set) var hits: [PDFSelection] = []
+final class DocumentSearch: ObservableObject {
+    @Published private(set) var hits: [SearchHit] = []
     @Published private(set) var isSearching = false
-    @Published var current: Int? {
-        didSet { [oldValue, current].compactMap(_hit).flatMap(\.indices).forEach { editor?.redraw(page: $0) } }
-    }
+    @Published var current: Int?
 
     weak var editor: DocumentEditor?
     private var terms: [String] = []
-    private var pending: [PDFSelection] = []
     private var marks: [Int: [CGRect]] = [:]
-    private weak var document: PDFDocument?
+    private var task: Task<Void, Never>?
 
     func run(_ terms: [String]) {
-        _stop()
-        let touched = marks.keys
+        task?.cancel()
         hits = []
         marks = [:]
         current = nil
         self.terms = terms
-        touched.forEach { editor?.redraw(page: $0) }
-        guard let text = editor?.text, !terms.isEmpty else { return }
-        document = text
-        text.delegate = self
-        isSearching = true
-        text.beginFindStrings(terms, withOptions: [.caseInsensitive, .diacriticInsensitive])
+        isSearching = editor != nil && !terms.isEmpty
+        guard let editor, isSearching else { return }
+        let found = SearchEngine.hits(in: editor.store.data(), password: editor.doc.password, terms: terms)
+        task = Task { [weak self] in
+            for await batch in found where !Task.isCancelled {
+                self?._add(batch)
+            }
+            if !Task.isCancelled { self?.isSearching = false }
+        }
     }
 
     func refresh() {
         run(terms)
+    }
+
+    var hit: SearchHit? {
+        hit(at: current)
+    }
+
+    func hit(at index: Int?) -> SearchHit? {
+        index.flatMap { hits.indices.contains($0) ? hits[$0] : nil }
+    }
+
+    func step(_ delta: Int) {
+        guard !hits.isEmpty else { return }
+        current = current.map { ($0 + delta + hits.count) % hits.count } ?? (delta > 0 ? 0 : hits.count - 1)
     }
 
     func marks(on page: Int) -> [CGRect] {
@@ -60,72 +71,13 @@ final class DocumentSearch: NSObject, ObservableObject {
     }
 
     func focus(on page: Int) -> [CGRect] {
-        _hit(current)?.lineRects(at: page) ?? []
+        hit.flatMap { $0.page == page ? $0.rects : nil } ?? []
     }
 
-    private func _hit(_ index: Int?) -> PDFSelection? {
-        index.flatMap { hits.indices.contains($0) ? hits[$0] : nil }
-    }
-
-    /// delegate off first since cancel reports end synchronously
-    private func _stop() {
-        document?.delegate = nil
-        document?.cancelFindString()
-        document = nil
-        pending = []
-        isSearching = false
-    }
-
-    /// multi term finds group by term within page
-    private func _flush() {
-        guard !pending.isEmpty else { return }
-        let batch = pending.sorted { $0.location < $1.location }
-        pending = []
+    private func _add(_ batch: [SearchHit]) {
         for hit in batch {
-            for (page, rects) in hit.lineRects {
-                marks[page, default: []] += rects
-            }
+            marks[hit.page, default: []] += hit.rects
         }
         hits += batch
-        Set(batch.flatMap(\.indices)).forEach { editor?.redraw(page: $0) }
-    }
-}
-
-extension DocumentSearch: @preconcurrency PDFDocumentDelegate {
-    func didMatchString(_ instance: PDFSelection) {
-        pending.append(instance)
-    }
-
-    func documentDidEndPageFind(_ notification: Notification) {
-        _flush()
-    }
-
-    func documentDidEndDocumentFind(_ notification: Notification) {
-        _flush()
-        document?.delegate = nil
-        document = nil
-        isSearching = false
-    }
-}
-
-extension PDFSelection {
-    var location: (page: Int, offset: Int) {
-        guard let page = pages.first else { return (0, 0) }
-        return (page.document?.index(for: page) ?? 0, range(at: 0, on: page).location)
-    }
-
-    func snippet(context: Int = 40) -> AttributedString {
-        guard let page = pages.first, let text = page.string.map(NSString.init(string:)) else { return AttributedString(string ?? "") }
-        let found = range(at: 0, on: page)
-        guard found.location != NSNotFound, NSMaxRange(found) <= text.length else { return AttributedString(string ?? "") }
-        let start = max(0, found.location - context)
-        let end = min(text.length, NSMaxRange(found) + context)
-        let piece = { (lower: Int, upper: Int) in
-            text.substring(with: NSRange(lower ..< upper)).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-        }
-        var match = AttributedString(piece(found.location, NSMaxRange(found)))
-        match.inlinePresentationIntent = .stronglyEmphasized
-        return AttributedString((start > 0 ? "…" : "") + piece(start, found.location)) + match
-            + AttributedString(piece(NSMaxRange(found), end) + (end < text.length ? "…" : ""))
     }
 }

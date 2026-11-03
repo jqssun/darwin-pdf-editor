@@ -5,7 +5,7 @@ struct ScanToolbar: View {
     @ObservedObject var session: ScanSession
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack {
             ForEach(ScanTool.allCases) { tool in
                 ToolButton(tool.name, symbol: tool.icon, selected: session.tool == tool) { session.toggle(tool) }
             }
@@ -49,14 +49,17 @@ struct ScanOptions: View {
         case .crop:
             _apply(tool).help("Crops pages to their content. Drag the frame to adjust.")
         case .margins:
-            Text("Color")
-            ColorWell(color: $session.fill)
+            LabeledContent("Color") {
+                ColorWell(color: $session.fill)
+            }
             _apply(tool).help("Fills page margins with color to free up space for notes and improve your printing experience.")
         case .recognize:
             Text(_status)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            LanguageMenu(session: session)
+            LabeledContent("Language") {
+                LanguageMenu(session: session)
+            }
             _apply(tool)
         }
     }
@@ -119,7 +122,6 @@ struct LanguageMenu: View {
             Text(session.languages.map(TextRecognizer.name).formatted(.list(type: .and, width: .narrow)))
         }
         .fixedSize()
-        .help("Language")
     }
 }
 

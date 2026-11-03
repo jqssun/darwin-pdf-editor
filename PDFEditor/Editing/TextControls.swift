@@ -69,22 +69,24 @@ struct TextStyleControls: View {
     var alignments = TextAlign.allCases
 
     var body: some View {
-        Menu {
-            ForEach(NSFontManager.shared.availableFontFamilies, id: \.self) { name in
-                Button(name) { family = name }
+        LabeledContent("Font") {
+            Menu {
+                ForEach(NSFontManager.shared.availableFontFamilies, id: \.self) { name in
+                    Button(name) { family = name }
+                }
+            } label: {
+                Text(family)
             }
-        } label: {
-            Text(family)
+            .fixedSize()
         }
-        .fixedSize()
-        .help("Font")
-        HStack(spacing: 2) {
-            TextField("Font Size", value: $size, format: .number.precision(.fractionLength(0 ... 1)))
-                .frame(width: 40)
-            Stepper("Font Size", value: $size, in: 1 ... 400)
+        LabeledContent("Font Size") {
+            HStack(spacing: 2) {
+                TextField("Font Size", value: $size, format: .number.precision(.fractionLength(0 ... 1)))
+                    .frame(width: 40)
+                Stepper("Font Size", value: $size, in: 1 ... 400)
+            }
+            .labelsHidden()
         }
-        .labelsHidden()
-        .help("Font Size")
         HStack(spacing: 2) {
             ToolButton("Bold", symbol: "bold", isOn: $bold)
             ToolButton("Italic", symbol: "italic", isOn: $italic)
@@ -102,9 +104,7 @@ struct TextStyleControls: View {
             }
         }
         .pickerStyle(.segmented)
-        .labelsHidden()
         .labelStyle(.iconOnly)
         .fixedSize()
-        .help("Alignment")
     }
 }

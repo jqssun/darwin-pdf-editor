@@ -5,19 +5,14 @@ struct FormsToolbar: View {
     @ObservedObject var session: FormsSession
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(FormsTool.allCases) { tool in
-                if tool == .signature {
-                    ToolButton(tool.title, symbol: tool.symbol, active: session.tool == tool) { session.toggle(tool) }
-                } else {
-                    ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
-                }
-            }
+        ForEach(FormsTool.allCases) { tool in
+            ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
         }
     }
 }
 
 struct FormsOptions: View {
+    @ObservedObject var editor: DocumentEditor
     @ObservedObject var session: FormsSession
 
     var body: some View {
@@ -38,17 +33,18 @@ struct FormsOptions: View {
     }
 
     private var _dateFormat: some View {
-        Menu {
-            ForEach(DatePresets.formats(), id: \.self) { format in
-                Button(DatePresets.string(Date(), format: format)) {
-                    DatePresets.format = format
-                    session.objectWillChange.send()
+        LabeledContent("Date Format") {
+            Menu {
+                ForEach(DatePresets.formats(), id: \.self) { format in
+                    Button(DatePresets.string(Date(), format: format)) {
+                        DatePresets.format = format
+                        session.objectWillChange.send()
+                    }
                 }
+            } label: {
+                Text(DatePresets.string(Date(), format: DatePresets.format))
             }
-        } label: {
-            Text(DatePresets.string(Date(), format: DatePresets.format))
+            .fixedSize()
         }
-        .help("Date Format")
-        .fixedSize()
     }
 }

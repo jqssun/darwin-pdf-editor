@@ -13,11 +13,13 @@ struct EnhanceOptions: View {
         Text(session.enhance.filter.summary)
             .font(.caption)
             .foregroundStyle(.secondary)
-        ToolDivider()
-        Toggle("Remove Distortion", isOn: $session.enhance.flatten)
-            .help("Distortion - visual artifacts in scanned image like shadows or bends")
-        ToolDivider()
         HStack {
+            Divider()
+            Toggle("Remove Distortion", isOn: $session.enhance.flatten)
+                .help("Distortion - visual artifacts in scanned image like shadows or bends")
+        }
+        HStack {
+            Divider()
             Toggle("Set Page Size", isOn: $session.sizing)
             Picker("Page Size", selection: $session.paper) {
                 ForEach(Array(PaperSize.groups.enumerated()), id: \.offset) { index, group in
@@ -33,9 +35,9 @@ struct EnhanceOptions: View {
         }
         if session.paper == .custom {
             HStack(spacing: 4) {
-                _field(\.width)
+                _field("Width", \.width)
                 Text("×")
-                _field(\.height)
+                _field("Height", \.height)
                 Text(_unit.symbol)
             }
             .disabled(!session.sizing)
@@ -46,9 +48,9 @@ struct EnhanceOptions: View {
         Locale.current.measurementSystem == .us ? .inches : .millimeters
     }
 
-    private func _field(_ side: WritableKeyPath<CGSize, CGFloat>) -> some View {
+    private func _field(_ title: LocalizedStringKey, _ side: WritableKeyPath<CGSize, CGFloat>) -> some View {
         let points = Measurement(value: 1 / 72, unit: UnitLength.inches).converted(to: _unit).value
-        return TextField("", value: Binding(
+        return TextField(title, value: Binding(
             get: { session.custom[keyPath: side] * points },
             set: { session.custom[keyPath: side] = max($0, 1) / points }
         ), format: .number.precision(.fractionLength(0 ... 2)))

@@ -46,14 +46,13 @@ final class DocumentEditor: ObservableObject {
     weak var host: PageHosting?
     @Published private(set) var tool: PageTool
     @Published private(set) var mode: EditorMode?
-    private(set) var text: PDFDocument
+    private var mirror: PDFDocument?
     private var sessions: [ObjectIdentifier: any EditorSession] = [:]
     private var live = false
 
     init(doc: Doc, undoManager: UndoManager) {
         self.doc = doc
         self.undoManager = undoManager
-        text = Self._text(doc)
         pointer = PointerTool(text: selectTool)
         tool = pointer
         formFiller = FormFiller(doc: doc)
@@ -90,6 +89,14 @@ final class DocumentEditor: ObservableObject {
     func select(_ annots: [Annot]) {
         use(pointer)
         if let index = annots.first?.page?.index { pointer.select(annots, on: index, editor: self) }
+    }
+
+    var text: PDFDocument {
+        if let mirror { return mirror }
+        let made = PDFDocument(data: store.data()) ?? PDFDocument()
+        made.unlock(withPassword: doc.password)
+        mirror = made
+        return made
     }
 
     func textPage(at index: Int) -> PDFPage? {
@@ -221,6 +228,11 @@ final class DocumentEditor: ObservableObject {
         }
     }
 
+    func close() {
+        mirror = nil
+        renderer.reset()
+    }
+
     func redraw(page: Int) {
         pageChanged.send(page)
     }
@@ -278,18 +290,12 @@ final class DocumentEditor: ObservableObject {
         }
         if content {
             renderer.reset()
-            text = Self._text(doc)
+            mirror = nil
             search.refresh()
             contentChanged.send()
         }
         pages.forEach(pageChanged.send)
         pointer.prune(editor: self)
         objectWillChange.send()
-    }
-
-    private static func _text(_ doc: Doc) -> PDFDocument {
-        let text = PDFDocument(data: doc.store.data()) ?? PDFDocument()
-        text.unlock(withPassword: doc.password)
-        return text
     }
 }

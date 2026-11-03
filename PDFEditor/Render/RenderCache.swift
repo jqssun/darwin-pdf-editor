@@ -16,15 +16,22 @@ final class RenderCache: @unchecked Sendable {
         }
     }
 
-    private let budgetBytes: Int
     private let lock = NSLock()
+    private var budget: Int
     private var store: [RenderKey: Entry] = [:]
     private var leastRecent: Entry?
     private var mostRecent: Entry?
     private var bytes = 0
 
-    init(budgetBytes: Int = 256 * 1024 * 1024) {
-        self.budgetBytes = budgetBytes
+    init(budget: Int) {
+        self.budget = budget
+    }
+
+    func limit(to bytes: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        budget = bytes
+        _trim()
     }
 
     func image(for key: RenderKey) -> CGImage? {
@@ -43,9 +50,7 @@ final class RenderCache: @unchecked Sendable {
         store[key] = entry
         _appendMostRecent(entry)
         bytes += entry.cost
-        while bytes > budgetBytes, store.count > 1, let oldest = leastRecent {
-            _remove(oldest)
-        }
+        _trim()
     }
 
     func removeAll(where shouldRemove: (RenderKey) -> Bool) {
@@ -57,6 +62,12 @@ final class RenderCache: @unchecked Sendable {
             if shouldRemove(current.key) {
                 _remove(current)
             }
+        }
+    }
+
+    private func _trim() {
+        while bytes > budget, store.count > 1, let oldest = leastRecent {
+            _remove(oldest)
         }
     }
 
@@ -101,9 +112,9 @@ final class RenderStore: Sendable {
     let thumbnails: RenderCache
     let details: RenderCache
 
-    init(thumbnailBytes: Int = 512 * 1024 * 1024, detailBytes: Int = 256 * 1024 * 1024) {
-        thumbnails = RenderCache(budgetBytes: thumbnailBytes)
-        details = RenderCache(budgetBytes: detailBytes)
+    init(thumbnailBytes: Int = 32 << 20, detailBytes: Int = 64 << 20) {
+        thumbnails = RenderCache(budget: thumbnailBytes)
+        details = RenderCache(budget: detailBytes)
     }
 
     func image(for key: RenderKey) -> CGImage? {

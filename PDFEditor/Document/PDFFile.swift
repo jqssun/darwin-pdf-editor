@@ -3,16 +3,12 @@ import Foundation
 import os
 
 final class PDFFile: PageRendering, @unchecked Sendable {
-    let pageCount: Int
-    let pageSizes: [CGSize]
     let isLocked: Bool
 
     private let data: Data
     private let password: String
     private var document: CGPDFDocument
     private let queue = DispatchQueue(label: "pdfeditor.pdf")
-    private let thumbnailPool = BitmapBufferPool()
-    private let detailPool = BitmapBufferPool()
 
     init?(data: Data, password: String = "") {
         let signpost = OSSignposter.reader.beginInterval("DocumentOpen", id: OSSignposter.reader.makeSignpostID())
@@ -21,35 +17,13 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         self.data = data
         self.password = password
         self.document = document
-        pageCount = document.numberOfPages
-        let locked = document.isEncrypted && !document.isUnlocked
-        isLocked = locked
-        if locked {
-            pageSizes = []
-            return
-        }
-        var sizes: [CGSize] = []
-        sizes.reserveCapacity(pageCount)
-        for index in 0 ..< pageCount {
-            guard let page = document.page(at: index + 1) else {
-                sizes.append(.zero)
-                continue
-            }
-            sizes.append(page.displaySize)
-        }
-        pageSizes = sizes
+        isLocked = document.isEncrypted && !document.isUnlocked
     }
 
     func render(_ request: RenderRequest, isCancelled: @Sendable () -> Bool) -> CGImage? {
-        dispatchPrecondition(condition: .notOnQueue(queue))
-        guard !isCancelled() else { return nil }
-        return queue.sync {
-            guard !isCancelled(), let page = document.page(at: request.key.page + 1) else { return nil }
-            let pool = if case .thumbnail = request.key { thumbnailPool } else { detailPool }
-            let image = Self.rasterize(page: page, request: request, pool: pool)
-            guard !isCancelled() else { return nil }
-            return image
-        }
+        guard !isCancelled(), let page = queue.sync(execute: { document.page(at: request.key.page + 1) }) else { return nil }
+        let image = Self._rasterize(page, request)
+        return isCancelled() ? nil : image
     }
 
     func reopen() {
@@ -60,28 +34,30 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         }
     }
 
-    private static func rasterize(page: CGPDFPage, request: RenderRequest, pool: BitmapBufferPool) -> CGImage? {
+    private static func _rasterize(_ page: CGPDFPage, _ request: RenderRequest) -> CGImage? {
         let scale = request.pixelsPerPoint
         let width = max(1, Int((request.rect.width * scale).rounded()))
         let height = max(1, Int((request.rect.height * scale).rounded()))
-        let lease = pool.checkout(width: width, height: height, bytesPerRow: width * 4)
-        guard let context = lease.makeContext() else { return nil }
-
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: request.space,
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.interpolationQuality = .high
-        context.setAllowsAntialiasing(true)
-
-        let box = page.displaySize
-        context.saveGState()
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -request.rect.minX, y: request.rect.maxY - request.pageSize.height)
+        let box = page.displaySize
         context.scaleBy(x: request.pageSize.width / box.width, y: request.pageSize.height / box.height)
         context.concatenate(page.displayTransform)
         context.clip(to: page.getBoxRect(.cropBox))
         context.drawPDFPage(page)
-        context.restoreGState()
-        return lease.finish()
+        return context.makeImage()
     }
 }
 

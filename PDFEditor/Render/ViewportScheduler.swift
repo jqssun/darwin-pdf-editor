@@ -14,6 +14,18 @@ struct RenderJob {
 
 typealias RenderDelivery = @Sendable (RenderKey, TimeInterval) -> Void
 
+final class DeliveryToken: @unchecked Sendable {
+    var target: (@MainActor (RenderKey, TimeInterval) -> Void)?
+
+    func deliver(_ key: RenderKey, duration: TimeInterval) {
+        DispatchQueue.main.async { [self] in
+            MainActor.assumeIsolated {
+                target?(key, duration)
+            }
+        }
+    }
+}
+
 final class ViewportScheduler: @unchecked Sendable {
     private let renderer: any PageRendering
     private let cache: RenderStore
@@ -102,7 +114,7 @@ private final class PendingRender {
     }
 
     var isDroppable: Bool {
-        priority == .screen && !operation.isExecuting
+        !operation.isExecuting
     }
 }
 

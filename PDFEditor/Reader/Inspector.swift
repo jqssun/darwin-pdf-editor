@@ -3,8 +3,8 @@ import UniformTypeIdentifiers
 
 enum InspectorTab: CaseIterable, Identifiable {
     case info
-    case search
     case security
+    case search
 
     var id: Self {
         self
@@ -13,16 +13,16 @@ enum InspectorTab: CaseIterable, Identifiable {
     var title: LocalizedStringKey {
         switch self {
         case .info: "File Info"
-        case .search: "Search"
         case .security: "Security"
+        case .search: "Search"
         }
     }
 
     var symbol: String {
         switch self {
         case .info: "doc"
-        case .search: "magnifyingglass"
         case .security: "lock"
+        case .search: "magnifyingglass"
         }
     }
 }
@@ -46,8 +46,8 @@ struct InspectorView: View {
             if let editor = model.editor {
                 switch model.inspectorTab {
                 case .info: FileInfoView(model: model, editor: editor)
-                case .search: SearchPanel(model: model, search: editor.search)
                 case .security: SecurityView(model: model, editor: editor)
+                case .search: SearchPanel(model: model, search: editor.search)
                 }
             } else {
                 Spacer()

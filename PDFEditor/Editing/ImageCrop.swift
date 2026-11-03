@@ -160,9 +160,10 @@ struct CropControls: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text("Zoom")
-            Slider(value: Binding(get: { crop.zoom }, set: { crop.zoom(to: $0, editor: editor) }), in: ImageCrop.zooms)
-                .frame(width: 160)
+            Slider(value: Binding(get: { crop.zoom }, set: { crop.zoom(to: $0, editor: editor) }), in: ImageCrop.zooms) {
+                Text("Zoom")
+            }
+            .frame(width: 160)
             Menu {
                 ForEach(ImageCrop.presets, id: \.self) { zoom in
                     Button("\(Int(zoom * 100))%") { crop.zoom(to: zoom, editor: editor) }

@@ -6,6 +6,8 @@ struct ColorWell: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSColorWell {
         let well = NSColorWell(style: .minimal)
+        well.setContentHuggingPriority(.required, for: .horizontal)
+        well.setContentHuggingPriority(.required, for: .vertical)
         well.target = context.coordinator
         well.action = #selector(Coordinator.changed(_:))
         return well

@@ -41,12 +41,6 @@ enum FieldAppearance {
         for (field, restyle) in fields {
             _refresh(field, text: display(field), restyle: restyle)
         }
-        guard doc.acroForm != nil else { return }
-        let lacking = doc.pages.contains { page in
-            page.annots.contains { $0.isWidget && $0.isVisible && store.dict($0.dict["AP"])["N"] == nil }
-        }
-        let flag: PDFValue? = lacking ? .bool(true) : nil
-        if store.dict(doc.acroForm)["NeedAppearances"].map(store.resolve) != flag { doc.updateForm { $0["NeedAppearances"] = flag } }
     }
 
     static func font(for widget: Annot, text: String) -> NSFont {
@@ -557,5 +551,17 @@ enum FieldAppearance {
         private static func _rect(_ rect: CGRect) -> String {
             [rect.minX, rect.minY, rect.width, rect.height].map { PDFValue.format($0) }.joined(separator: " ")
         }
+    }
+}
+
+extension FieldAppearance {
+    nonisolated static func flag(_ doc: Doc) {
+        let store = doc.store
+        guard doc.acroForm != nil else { return }
+        let lacking = doc.pages.contains { page in
+            page.annots.contains { $0.isWidget && $0.isVisible && store.dict($0.dict["AP"])["N"] == nil }
+        }
+        let flag: PDFValue? = lacking ? .bool(true) : nil
+        if store.dict(doc.acroForm)["NeedAppearances"].map(store.resolve) != flag { doc.updateForm { $0["NeedAppearances"] = flag } }
     }
 }

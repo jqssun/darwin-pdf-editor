@@ -41,6 +41,10 @@ enum ScanTool: String, CaseIterable, Identifiable {
         case .recognize: "text.viewfinder"
         }
     }
+
+    var lanes: Int {
+        self == .recognize ? 2 : 5
+    }
 }
 
 enum PageRange: String {
@@ -62,7 +66,7 @@ final class ScanJob: ObservableObject {
     typealias Work = @Sendable (Int, Data, CGPDFPage) throws -> Outcome
 
     enum Outcome {
-        case words([RecognizedWord])
+        case layer(TextLayer)
         case area(CGRect)
         case cut(CGFloat)
         case scan(EnhancedScan)
@@ -77,10 +81,10 @@ final class ScanJob: ObservableObject {
     private var results: [Result<Outcome, Error>]
     private var waiter: CheckedContinuation<[Result<Outcome, Error>]?, Never>?
 
-    init(total: Int) {
+    init(total: Int, lanes: Int) {
         self.total = total
         results = Array(repeating: .success(.skip), count: total)
-        queue.maxConcurrentOperationCount = 5
+        queue.maxConcurrentOperationCount = lanes
     }
 
     func cancel() {
@@ -250,12 +254,13 @@ final class ScanSession: ObservableObject, EditorSession {
     func run(_ tool: ScanTool, pages: [Page]) {
         switch tool {
         case .recognize:
-            let languages = languages, level = level
-            _start(tool, pages) { _, source, page in
+            let languages = languages, level = level, frames = pages.map { (box: $0.cropBox, transform: $0.transform) }
+            _start(tool, pages) { position, source, page in
                 let dpi = max(300, (try? PageContent(data: source))?.scan()?.dpi ?? 0)
                 guard let image = PageRaster.render(page, dpi: dpi) else { throw ScanError.content }
-                let words = try TextRecognizer.recognize(image, languages: languages, level: level)
-                return words.isEmpty ? .skip : .words(words)
+                let lines = try TextRecognizer.recognize(image, languages: languages, level: level)
+                let frame = frames[position]
+                return lines.isEmpty ? .skip : try .layer(TextLayer(lines, box: frame.box, transform: frame.transform))
             }
         case .split:
             let known = pages.map { splitter.cuts.known($0) }
@@ -284,7 +289,7 @@ final class ScanSession: ObservableObject, EditorSession {
     private func _start(_ tool: ScanTool, _ pages: [Page], work: @escaping ScanJob.Work) {
         guard job == nil, !pages.isEmpty else { return }
         let sources = pages.map { $0.standalone() }
-        let job = ScanJob(total: pages.count)
+        let job = ScanJob(total: pages.count, lanes: tool.lanes)
         self.job = job
         Task { [weak self] in
             if let results = await job.run(sources, work: work) {
@@ -304,8 +309,8 @@ final class ScanSession: ObservableObject, EditorSession {
             for (page, result) in results where page.index != nil {
                 do {
                     switch try result.get() {
-                    case let .words(words):
-                        try TextLayer.apply(words, to: page)
+                    case let .layer(layer):
+                        try layer.apply(to: page)
                     case let .area(rect) where tool == .crop:
                         page.setBox("CropBox", to: rect)
                     case let .area(rect):

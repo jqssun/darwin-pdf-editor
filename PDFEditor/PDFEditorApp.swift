@@ -15,6 +15,7 @@ struct PDFEditorApp: App {
             EditorCommands()
             ToolsCommands()
             EditCommands()
+            FindCommands()
             ExportCommands()
             ScanCommands()
         }

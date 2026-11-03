@@ -1,0 +1,220 @@
+import AppKit
+import Combine
+import SwiftUI
+
+struct ContactSheet: NSViewRepresentable {
+    @ObservedObject var model: ReaderModel
+    @ObservedObject var editor: DocumentEditor
+
+    func makeCoordinator() -> ContactGrid {
+        ContactGrid()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        context.coordinator.scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.sync(model)
+    }
+}
+
+@MainActor
+final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
+    let scroll = NSScrollView()
+    private let grid = SheetView()
+    private let feed = ThumbnailFeed()
+    private var model: ReaderModel?
+    private var generation: Int?
+    private var ready: AnyCancellable?
+
+    override init() {
+        super.init()
+        let layout = NSCollectionViewFlowLayout()
+        layout.itemSize = SheetItem.size
+        layout.minimumInteritemSpacing = 8
+        layout.minimumLineSpacing = 8
+        layout.sectionInset = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        grid.collectionViewLayout = layout
+        grid.isSelectable = true
+        grid.focusRingType = .none
+        grid.backgroundColors = [.windowBackgroundColor]
+        grid.register(SheetItem.self, forItemWithIdentifier: SheetItem.id)
+        grid.dataSource = self
+        grid.delegate = self
+        grid.onOpen = { [weak self] in self?.model?.openPage($0) }
+        grid.onWindow = { [weak self] in self?._appear() }
+        scroll.documentView = grid
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        ready = feed.delivered.sink { [weak self] in self?._refresh($0) }
+    }
+
+    func sync(_ model: ReaderModel) {
+        self.model = model
+        if generation != model.documentGeneration {
+            generation = model.documentGeneration
+            _attach()
+            grid.reloadData()
+        }
+        let current: Set = [IndexPath(item: model.currentPage, section: 0)]
+        if grid.selectionIndexPaths != current, model.currentPage < model.pageCount {
+            grid.selectionIndexPaths = current
+        }
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
+        model?.pageCount ?? 0
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+        let item = collectionView.makeItem(withIdentifier: SheetItem.id, for: indexPath)
+        if let item = item as? SheetItem, let model {
+            item.show(indexPath.item, size: ThumbnailFeed.size(indexPath.item, in: model))
+        }
+        return item
+    }
+
+    func collectionView(
+        _ collectionView: NSCollectionView,
+        willDisplay item: NSCollectionViewItem,
+        forRepresentedObjectAt indexPath: IndexPath
+    ) {
+        (item as? SheetItem)?.image = feed.show(indexPath.item)
+    }
+
+    func collectionView(
+        _ collectionView: NSCollectionView,
+        didEndDisplaying item: NSCollectionViewItem,
+        forRepresentedObjectAt indexPath: IndexPath
+    ) {
+        feed.hide(indexPath.item)
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        if let index = indexPaths.first?.item { model?.noteVisiblePage(index) }
+    }
+
+    private func _attach() {
+        guard let model, let window = grid.window else { return }
+        feed.attach(model, scale: window.backingScaleFactor)
+    }
+
+    private func _appear() {
+        _attach()
+        grid.window?.makeFirstResponder(grid)
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?._reveal() }
+        }
+    }
+
+    private func _reveal() {
+        guard let model, model.currentPage < grid.numberOfItems(inSection: 0) else { return }
+        grid.layoutSubtreeIfNeeded()
+        let visible = scroll.documentVisibleRect
+        guard let item = grid.collectionViewLayout?.layoutAttributesForItem(at: IndexPath(item: model.currentPage, section: 0))?.frame,
+              !visible.contains(item) else { return }
+        let y = min(max(item.midY - visible.height / 2, 0), max(grid.bounds.height - visible.height, 0))
+        scroll.contentView.setBoundsOrigin(CGPoint(x: visible.minX, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func _refresh(_ index: Int) {
+        (grid.item(at: IndexPath(item: index, section: 0)) as? SheetItem)?.image = feed.image(index)
+    }
+}
+
+final class SheetView: NSCollectionView {
+    var onOpen: ((Int) -> Void)?
+    var onWindow: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onWindow?() }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        guard event.clickCount == 2, let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return }
+        onOpen?(path.item)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard [.carriageReturn, .enter].contains(event.specialKey), let path = selectionIndexPaths.first else {
+            return super.keyDown(with: event)
+        }
+        onOpen?(path.item)
+    }
+}
+
+final class SheetItem: NSCollectionViewItem {
+    static let id = NSUserInterfaceItemIdentifier("page")
+    static let size = NSSize(width: 180, height: 236)
+
+    private let cell = SheetCell()
+
+    var image: CGImage? {
+        get { cell.page.thumbnail }
+        set { cell.page.thumbnail = newValue }
+    }
+
+    override var isSelected: Bool {
+        didSet { cell.isSelected = isSelected }
+    }
+
+    override func loadView() {
+        view = cell
+    }
+
+    func show(_ index: Int, size: CGSize) {
+        cell.label.stringValue = (index + 1).formatted()
+        cell.aspect = size
+        image = nil
+    }
+}
+
+final class SheetCell: NSView {
+    let page = PageTile()
+    let label = NSTextField(labelWithString: "")
+    var isSelected = false {
+        didSet { needsDisplay = true }
+    }
+
+    var aspect = CGSize(width: 1, height: 1) {
+        didSet { needsLayout = true }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        addSubview(page)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var wantsUpdateLayer: Bool {
+        true
+    }
+
+    override func updateLayer() {
+        layer?.cornerRadius = 8
+        layer?.backgroundColor = isSelected ? NSColor.selectedContentBackgroundColor.cgColor : nil
+    }
+
+    override func layout() {
+        super.layout()
+        let caption = label.intrinsicContentSize.height
+        label.frame = CGRect(x: 8, y: 8, width: bounds.width - 16, height: caption)
+        let box = CGRect(x: 8, y: 8 + caption + 4, width: bounds.width - 16, height: bounds.height - 20 - caption)
+        let fit = min(box.width / max(aspect.width, 1), box.height / max(aspect.height, 1))
+        let size = CGSize(width: (aspect.width * fit).rounded(), height: (aspect.height * fit).rounded())
+        let origin = CGPoint(x: (box.midX - size.width / 2).rounded(), y: (box.midY - size.height / 2).rounded())
+        page.frame = CGRect(origin: origin, size: size)
+    }
+}

@@ -8,8 +8,7 @@ struct ContentOp: Equatable {
 
 enum ContentStream {
     static func ops(_ data: Data) throws -> [ContentOp] {
-        let bytes = [UInt8](data)
-        var lexer = PDFLexer(bytes)
+        var lexer = PDFLexer(data)
         var out: [ContentOp] = []
         var operands: [PDFValue] = []
         var start: Int?

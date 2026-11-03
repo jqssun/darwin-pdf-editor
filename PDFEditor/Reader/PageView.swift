@@ -1,41 +1,16 @@
 import AppKit
 
-final class PageView: NSView {
+class PageTile: NSView {
     var thumbnail: CGImage? {
         didSet {
             if thumbnail !== oldValue { needsDisplay = true }
         }
     }
 
-    var accessory: NSView? {
-        didSet {
-            guard accessory !== oldValue else { return }
-            if let oldValue {
-                let focused = (window?.firstResponder as? NSView)?.isDescendant(of: oldValue) == true
-                oldValue.removeFromSuperview()
-                if focused { window?.makeFirstResponder(superview) }
-            }
-            if let accessory {
-                accessory.frame = bounds
-                accessory.autoresizingMask = [.width, .height]
-                addSubview(accessory)
-            }
-        }
-    }
-
-    private(set) var detailKey: RenderKey?
-    let overlay = AnnotationOverlay()
-    private let detail = BitmapView()
-    private var detailRect: CGRect = .zero
-    private var zoom: CGFloat = 1
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        addSubview(detail)
-        addSubview(overlay.blend)
-        addSubview(overlay)
     }
 
     required init?(coder: NSCoder) {
@@ -58,14 +33,64 @@ final class PageView: NSView {
         layer.borderWidth = 1
         layer.borderColor = NSColor.separatorColor.cgColor
     }
+}
+
+final class PageView: PageTile {
+    var accessory: NSView? {
+        didSet {
+            guard accessory !== oldValue else { return }
+            if let oldValue {
+                let focused = (window?.firstResponder as? NSView)?.isDescendant(of: oldValue) == true
+                oldValue.removeFromSuperview()
+                if focused { window?.makeFirstResponder(superview) }
+            }
+            if let accessory {
+                accessory.frame = bounds
+                accessory.autoresizingMask = [.width, .height]
+                addSubview(accessory)
+            }
+        }
+    }
+
+    private(set) var detailKey: RenderKey?
+    let overlay = AnnotationOverlay()
+    private let detail = BitmapView()
+    private var detailRect: CGRect = .zero
+    private var exposed: CGRect = .zero
+    private var zoom: CGFloat = 1
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(detail)
+        addSubview(overlay.blend)
+        addSubview(overlay)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
 
     func place(_ rect: CGRect, zoom: CGFloat) {
         frame = rect
         self.zoom = zoom
-        overlay.frame = bounds
-        overlay.blend.frame = bounds
         overlay.zoom = zoom
+        expose(exposed)
         _layoutDetail()
+    }
+
+    func expose(_ rect: CGRect) {
+        let shown = rect.intersection(bounds)
+        exposed = shown.isNull ? .zero : shown
+        let flipped = CGRect(x: exposed.minX, y: bounds.height - exposed.maxY, width: exposed.width, height: exposed.height)
+        guard overlay.frame != flipped else { return }
+        overlay.frame = flipped
+        overlay.blend.frame = flipped
+        overlay.origin = exposed.origin
+        overlay.needsDisplay = true
+    }
+
+    func exposes(_ rect: CGRect) -> Bool {
+        exposed.insetBy(dx: -1, dy: -1).contains(rect.intersection(bounds))
     }
 
     func setDetail(_ image: CGImage, key: RenderKey, rect: CGRect) {
@@ -86,10 +111,6 @@ final class PageView: NSView {
         return shown.insetBy(dx: -1, dy: -1).contains(rect)
     }
 
-    func detailCoversPage(zoomMillis: Int, scaleTag: Int) -> Bool {
-        detailCovers(CGRect(origin: .zero, size: frame.size), zoomMillis: zoomMillis, scaleTag: scaleTag)
-    }
-
     func reset() {
         thumbnail = nil
         detail.image = nil
@@ -97,6 +118,7 @@ final class PageView: NSView {
         accessory = nil
         detailKey = nil
         detailRect = .zero
+        expose(.zero)
     }
 
     private func _layoutDetail() {

@@ -28,6 +28,7 @@ final class FormFiller {
         notice = XFAForm.open(doc)
         FieldAppearance.prepare(doc) { scripts?.display($0) }
         _ = doc.store.end()
+        doc.preparers.append { FieldAppearance.flag($0) }
         signing = DigitalSigning(doc: doc)
     }
 

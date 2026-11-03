@@ -136,7 +136,11 @@ enum PageEdits {
 
 extension PageBuilder {
     mutating func overlay(_ rect: CGRect, draw: (CGContext) -> Void) throws {
-        guard let form = Appearance.form(rect, in: store, draw: draw) else { throw PDFFileReader.Unsupported() }
+        try overlay(rect, canvas: Appearance.canvas(rect, draw: draw))
+    }
+
+    mutating func overlay(_ rect: CGRect, canvas: Data?) throws {
+        guard let canvas, let form = Appearance.form(rect, canvas: canvas, in: store) else { throw PDFFileReader.Unsupported() }
         appended = Data("q /\(xobject(form, prefix: "Fm")) Do Q\n".utf8)
     }
 }

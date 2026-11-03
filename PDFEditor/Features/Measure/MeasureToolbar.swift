@@ -6,18 +6,16 @@ struct MeasureToolbar: View {
     @State private var showsSettings = false
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(MeasureTool.allCases) { tool in
-                ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
+        ForEach(MeasureTool.allCases) { tool in
+            ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
+        }
+        HStack {
+            Divider()
+            LabeledContent("Scale") {
+                Text(verbatim: session.format.scaleText).monospacedDigit()
             }
         }
-        ToolDivider()
-        HStack {
-            Text("Scale:").foregroundStyle(.secondary)
-            Text(verbatim: session.format.scaleText).monospacedDigit()
-        }
-        HStack {
-            Text("Length unit:").foregroundStyle(.secondary)
+        LabeledContent("Length Unit") {
             Button(session.format.unit.title) { showsSettings.toggle() }
                 .popover(isPresented: $showsSettings) { MeasureSettings(session: session) }
         }
@@ -65,16 +63,21 @@ private struct CalibrateBanner: View {
             case .second:
                 Text("Select the second point of the segment").foregroundStyle(.secondary)
             case .length:
-                TextField("Distance", text: $tool.text)
-                    .frame(width: 120)
-                    .onSubmit { tool.apply(editor: editor) }
+                LabeledContent("Distance") {
+                    TextField("Distance", text: $tool.text)
+                        .labelsHidden()
+                        .frame(width: 120)
+                        .onSubmit { tool.apply(editor: editor) }
+                }
                 Button("Apply") { tool.apply(editor: editor) }
                 Button("Cancel") { tool.restart(editor: editor) }
             case .manual:
-                TextField("Scale", text: $tool.numerator).frame(width: 60).labelsHidden()
-                Text(verbatim: session.format.unit.isMetric ? ":" : "=")
-                TextField("Scale", text: $tool.denominator).frame(width: 80).labelsHidden()
-                    .onSubmit { tool.applyManual() }
+                LabeledContent("Scale") {
+                    TextField("Scale", text: $tool.numerator).frame(width: 60).labelsHidden()
+                    Text(verbatim: session.format.unit.isMetric ? ":" : "=")
+                    TextField("Scale", text: $tool.denominator).frame(width: 80).labelsHidden()
+                        .onSubmit { tool.applyManual() }
+                }
                 Button("Apply") { tool.applyManual() }
                 Button("Cancel") { tool.restart(editor: editor) }
             case .done:

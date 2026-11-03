@@ -17,6 +17,12 @@ enum PageDisplay: String, CaseIterable {
     }
 }
 
+struct Reveal {
+    var page: Int
+    var rects: [CGRect] = []
+    var flash = false
+}
+
 @MainActor
 final class ReaderModel: ObservableObject {
     static let zoomKey = "PDFEditor.reader.zoom"
@@ -33,20 +39,26 @@ final class ReaderModel: ObservableObject {
     }
 
     @Published private(set) var contactSheet = false
-    @Published var query = ""
+    @Published var query = "" {
+        didSet {
+            if query != oldValue { _search() }
+        }
+    }
+
     @Published var showsInspector = false
     @Published var inspectorTab = InspectorTab.info
     @Published var searchMode: SearchMode {
         didSet {
             UserDefaults.standard.set(searchMode.rawValue, forKey: SearchMode.key)
-            if !query.isEmpty { runSearch() }
+            if !query.isEmpty { _search() }
         }
     }
 
     @Published var lastError: String?
     @Published private(set) var editor: DocumentEditor?
+    let findRequested = PassthroughSubject<Void, Never>()
     var viewportSize: CGSize = .zero
-    private var pendingReveal: (page: Int, rect: CGRect?)?
+    private var pendingReveal: Reveal?
 
     private(set) var file: PDFFile?
     private var editorChanges: Set<AnyCancellable> = []
@@ -174,9 +186,9 @@ final class ReaderModel: ObservableObject {
         currentPage = page
     }
 
-    func reveal(page: Int, rect: CGRect? = nil) {
+    func reveal(page: Int, rects: [CGRect] = [], flash: Bool = false) {
         currentPage = page
-        pendingReveal = (page, rect)
+        pendingReveal = Reveal(page: page, rects: rects, flash: flash)
         if display != .continuous {
             relayout()
         }
@@ -188,7 +200,7 @@ final class ReaderModel: ObservableObject {
         return rows[row + step].lowerBound
     }
 
-    func consumeReveal() -> (page: Int, rect: CGRect?)? {
+    func consumeReveal() -> Reveal? {
         defer { pendingReveal = nil }
         return pendingReveal
     }
@@ -203,12 +215,48 @@ final class ReaderModel: ObservableObject {
         toggleContactSheet()
     }
 
+    func close() {
+        openTask?.cancel()
+        scheduler?.cancelAll()
+        scheduler = nil
+        editorChanges = []
+        editor?.close()
+        editor = nil
+        file = nil
+        cache = RenderStore()
+    }
+
     func relieveMemory() {
         cache.details.removeAll { _ in true }
         file?.reopen()
     }
 
-    func runSearch() {
+    func find() {
+        findRequested.send()
+    }
+
+    func findNext() {
+        editor?.search.step(1)
+    }
+
+    func findPrevious() {
+        editor?.search.step(-1)
+    }
+
+    func useSelectionForFind() {
+        if let text = editor?.selectTool.selection?.string, !text.isEmpty { query = text }
+    }
+
+    func jumpToSelection() {
+        guard let editor else { return }
+        if let selection = editor.selectTool.selection, let page = selection.indices.first {
+            reveal(page: page, rects: selection.lineRects(at: page))
+        } else if let hit = editor.search.hit {
+            reveal(page: hit.page, rects: hit.rects)
+        }
+    }
+
+    private func _search() {
         let terms = searchMode.terms(query)
         if terms.isEmpty {
             if inspectorTab == .search { showsInspector = false }
@@ -220,7 +268,7 @@ final class ReaderModel: ObservableObject {
     }
 
     private func adopt(_ opened: PDFFile, name: String, editor: DocumentEditor) {
-        _install(opened)
+        _install(opened, sizes: editor.doc.pages.map(\.displaySize))
         self.editor = editor
         editorChanges = []
         editor.navigation
@@ -229,21 +277,25 @@ final class ReaderModel: ObservableObject {
         editor.contentChanged
             .sink { [weak self] in self?.reloadContent() }
             .store(in: &editorChanges)
+        editor.search.$current
+            .compactMap { [weak editor] in editor?.search.hit(at: $0) }
+            .sink { [weak self] hit in self?.reveal(page: hit.page, rects: hit.rects, flash: true) }
+            .store(in: &editorChanges)
         fileName = name
         currentPage = 0
-        pendingReveal = (0, nil)
+        pendingReveal = Reveal(page: 0)
         lastError = nil
     }
 
-    private func _install(_ opened: PDFFile) {
+    private func _install(_ opened: PDFFile, sizes: [CGSize]) {
         documentGeneration += 1
         file = opened
-        pageCount = opened.pageCount
+        pageCount = sizes.count
         let fresh = RenderStore()
         cache = fresh
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: opened, cache: fresh)
-        pageSizes = opened.pageSizes
+        pageSizes = sizes
         relayout()
     }
 
@@ -260,8 +312,8 @@ final class ReaderModel: ObservableObject {
     }
 
     private func reloadContent() {
-        guard let data = editor?.store.data(), let reloaded = PDFFile(data: data, password: password) else { return }
-        _install(reloaded)
+        guard let editor, let reloaded = PDFFile(data: editor.store.data(), password: password) else { return }
+        _install(reloaded, sizes: editor.doc.pages.map(\.displaySize))
     }
 
     private var _row: Int? {

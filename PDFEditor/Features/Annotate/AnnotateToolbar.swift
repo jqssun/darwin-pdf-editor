@@ -6,10 +6,10 @@ struct AnnotateToolbar: View {
 
     var body: some View {
         ForEach(Array(AnnotateGroup.allCases.enumerated()), id: \.offset) { index, group in
-            if index > 0 {
-                ToolDivider()
-            }
-            HStack(spacing: 2) {
+            HStack {
+                if index > 0 {
+                    Divider()
+                }
                 ForEach(group.tools, id: \.self) { _button($0) }
             }
         }
@@ -21,15 +21,19 @@ struct AnnotateToolbar: View {
             _toggle(tool, symbol: settings.squiggly ? "scribble" : tool.symbol)
         case .shapes:
             _toggle(tool, symbol: settings.shape.symbol)
-            _variants(tool) {
+            Menu {
                 ForEach(ShapeKind.allCases, id: \.self) { shape in
                     Button { Annotate.select(shape, editor: editor, settings: settings) } label: {
                         Label(shape.title, systemImage: shape.symbol)
                     }
                 }
+            } label: {
+                EmptyView()
             }
+            .help(tool.title)
+            .accessibilityLabel(tool.title)
         case .stamp:
-            ToolButton(tool.title, symbol: tool.symbol, active: _active(tool)) { StampPicker.present(editor: editor, settings: settings) }
+            ToolButton(tool.title, symbol: tool.symbol, selected: _active(tool)) { StampPicker.present(editor: editor, settings: settings) }
         default:
             _toggle(tool, symbol: tool.symbol)
         }
@@ -41,12 +45,6 @@ struct AnnotateToolbar: View {
 
     private func _toggle(_ tool: AnnotateTool, symbol: String) -> some View {
         ToolButton(tool.title, symbol: symbol, selected: _active(tool)) { Annotate.toggle(tool, editor: editor, settings: settings) }
-    }
-
-    private func _variants(_ tool: AnnotateTool, @ViewBuilder _ items: () -> some View) -> some View {
-        Menu(content: items) { EmptyView() }
-            .tool(Text(tool.title))
-            .accessibilityLabel(tool.title)
     }
 }
 
@@ -105,19 +103,21 @@ struct StyleControls: View {
     @Binding var params: ToolParams
 
     var body: some View {
-        Group {
-            if kind.hasColor {
+        if kind.hasColor {
+            LabeledContent(kind.isShape ? "Border Color" : kind == .text ? "Text Color" : "Color") {
                 ColorWell(color: $params.color)
-                    .help(kind.isShape ? "Border Color" : kind == .text ? "Text Color" : "Color")
             }
-            if kind.hasFill {
+        }
+        if kind.hasFill {
+            LabeledContent(kind == .text ? "Background Color" : "Fill Color") {
                 ColorWell(color: $params.fill)
-                    .help(kind == .text ? "Background Color" : "Fill Color")
             }
-            if kind.hasHatch {
-                HatchControls(hatch: $params.hatch)
-            }
-            if kind.hasWidth {
+        }
+        if kind.hasHatch {
+            HatchControls(hatch: $params.hatch)
+        }
+        if kind.hasWidth {
+            LabeledContent("Line Width") {
                 Menu {
                     ForEach(ToolParams.widths, id: \.self) { width in
                         Button("\(Int(width)) pt") { params.width = width }
@@ -126,17 +126,16 @@ struct StyleControls: View {
                     Text("\(params.width, specifier: "%g") pt")
                 }
                 .fixedSize()
-                .help("Line Width")
             }
-            if kind.hasBorder {
-                Picker("Border Style", selection: $params.border) {
-                    ForEach(kind.borders, id: \.self) { Text($0.title).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .help("Border Style")
+        }
+        if kind.hasBorder {
+            Picker("Border Style", selection: $params.border) {
+                ForEach(kind.borders, id: \.self) { Text($0.title).tag($0) }
             }
-            if kind.hasOpacity {
+            .fixedSize()
+        }
+        if kind.hasOpacity {
+            LabeledContent("Opacity") {
                 Menu {
                     ForEach(ToolParams.opacities, id: \.self) { opacity in
                         Button("\(Int(opacity * 100))%") { params.opacity = opacity }
@@ -145,26 +144,24 @@ struct StyleControls: View {
                     Text("\(Int(params.opacity * 100))%")
                 }
                 .fixedSize()
-                .help("Opacity")
-            }
-            if kind == .text {
-                TextStyleControls(
-                    family: $params.font,
-                    size: $params.fontSize,
-                    bold: $params.bold,
-                    italic: $params.italic,
-                    underline: $params.underline,
-                    strike: $params.strike,
-                    alignment: $params.alignment,
-                    alignments: [.left, .center, .right]
-                )
-            }
-            if kind == .eraser {
-                Slider(value: $params.radius, in: 2 ... 40) { Text("Eraser Size") }
-                    .frame(width: 160)
             }
         }
-        .menuStyle(.borderlessButton)
+        if kind == .text {
+            TextStyleControls(
+                family: $params.font,
+                size: $params.fontSize,
+                bold: $params.bold,
+                italic: $params.italic,
+                underline: $params.underline,
+                strike: $params.strike,
+                alignment: $params.alignment,
+                alignments: [.left, .center, .right]
+            )
+        }
+        if kind == .eraser {
+            Slider(value: $params.radius, in: 2 ... 40) { Text("Eraser Size") }
+                .frame(width: 160)
+        }
     }
 }
 
@@ -173,22 +170,23 @@ private struct HatchControls: View {
     @ObservedObject private var settings = AnnotateSettings.shared
 
     var body: some View {
-        Menu {
-            Button("No Hatch") { hatch = nil }
-            ForEach(settings.hatches, id: \.self) { option in
-                Button { hatch = option } label: {
-                    Label { Text(option.type.title) } icon: { Image(nsImage: option.swatch) }
+        LabeledContent("Hatch Pattern") {
+            Menu {
+                Button("No Hatch") { hatch = nil }
+                ForEach(settings.hatches, id: \.self) { option in
+                    Button { hatch = option } label: {
+                        Label { Text(option.type.title) } icon: { Image(nsImage: option.swatch) }
+                    }
+                }
+            } label: {
+                if let hatch {
+                    Label { Text(hatch.type.title) } icon: { Image(nsImage: hatch.swatch) }
+                } else {
+                    Text("No Hatch")
                 }
             }
-        } label: {
-            if let hatch {
-                Label { Text(hatch.type.title) } icon: { Image(nsImage: hatch.swatch) }
-            } else {
-                Text("No Hatch")
-            }
+            .fixedSize()
         }
-        .fixedSize()
-        .help("Hatch Pattern")
         ToolButton("Rotate Hatch Pattern", symbol: "rotate.left") {
             guard let next = hatch?.rotated else { return }
             hatch = next

@@ -14,6 +14,12 @@ final class AnnotationOverlay: NSView {
         }
     }
 
+    var origin: CGPoint = .zero {
+        didSet {
+            if origin != oldValue { needsDisplay = true }
+        }
+    }
+
     let blend = BlendOverlay()
 
     override var needsDisplay: Bool {
@@ -49,6 +55,7 @@ final class AnnotationOverlay: NSView {
 
     func draw(_ page: Page, multiplied: Bool, in context: CGContext) {
         guard let editor else { return }
+        context.translateBy(x: -origin.x, y: -origin.y)
         context.concatenate(PageGeometry(page: page, zoom: zoom).toView)
         if !multiplied { editor.tool.drawUnder(on: page, zoom: zoom, in: context) }
         let previews = editor.tool.previews(on: page)

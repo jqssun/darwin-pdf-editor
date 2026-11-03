@@ -5,15 +5,14 @@ struct EditToolbar: View {
     @ObservedObject var session: EditSession
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(EditTool.allCases) { tool in
-                ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
-            }
+        ForEach(EditTool.allCases) { tool in
+            ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
         }
     }
 }
 
 struct EditOptions: View {
+    @ObservedObject var editor: DocumentEditor
     @ObservedObject var session: EditSession
 
     var body: some View {
@@ -39,7 +38,6 @@ private struct TextControls: View {
             Text("Line").tag(true)
         }
         .pickerStyle(.segmented)
-        .labelsHidden()
         .fixedSize()
         .help("Hold Option to switch")
         TextStyleControls(
@@ -49,8 +47,9 @@ private struct TextControls: View {
             italic: Binding(get: { style.italic }, set: { session.apply(.italic($0)) }),
             alignment: Binding(get: { TextAlign(style.alignment) }, set: { session.apply(.alignment($0.ns)) })
         )
-        ColorWell(color: Binding(get: { RGBA(style.color) }, set: { session.apply(.color($0.ns)) }))
-            .help("Text Color")
+        LabeledContent("Text Color") {
+            ColorWell(color: Binding(get: { RGBA(style.color) }, set: { session.apply(.color($0.ns)) }))
+        }
         if session.text.isEditing {
             RotateControls { session.text.rotate(left: $0) }
             ToolButton(
@@ -112,20 +111,25 @@ private struct LinkControls: View {
                 .foregroundStyle(.secondary)
         } else {
             Picker("Link to", selection: $web) {
-                Text("Link to Page").tag(false)
-                Text("Link to Web").tag(true)
+                Text("Page").tag(false)
+                Text("Web").tag(true)
             }
             .pickerStyle(.segmented)
-            .labelsHidden()
             .fixedSize()
             if web {
-                TextField("Web URL", text: $url)
-                    .frame(width: 220)
-                    .onSubmit { tool.link(to: url) }
+                LabeledContent("Web URL") {
+                    TextField("Web URL", text: $url)
+                        .labelsHidden()
+                        .frame(width: 220)
+                        .onSubmit { tool.link(to: url) }
+                }
             } else {
-                TextField("Landing page", value: $page, format: .number)
-                    .frame(width: 50)
-                    .onSubmit { tool.link(toPage: page - 1) }
+                LabeledContent("Landing Page") {
+                    TextField("Landing Page", value: $page, format: .number)
+                        .labelsHidden()
+                        .frame(width: 50)
+                        .onSubmit { tool.link(toPage: page - 1) }
+                }
                 Button(tool.picking ? "Select destination area" : "Select Destination") { tool.pickDestination() }
                     .help("Navigate through the PDF for the target page and select the destination area.")
                 Text(_summary).foregroundStyle(.secondary)
@@ -150,7 +154,6 @@ private struct RedactControls: View {
             Text("Blackout").help("Replaces selected sensitive content with black boxes").tag(RedactStyle.blackout)
         }
         .pickerStyle(.segmented)
-        .labelsHidden()
         .fixedSize()
         Button("Find and Redact…") { FindRedact.present(session.editor) }
     }

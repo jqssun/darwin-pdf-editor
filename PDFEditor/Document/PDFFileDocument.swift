@@ -18,7 +18,7 @@ final class PDFFileDocument: ReferenceFileDocument, @unchecked Sendable {
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         do {
-            _ = try PDFFileReader(data: data)
+            doc = try Doc(data: data)
         } catch is PDFFileReader.Locked {
         } catch {
             throw CocoaError(.fileReadCorruptFile)

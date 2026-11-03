@@ -24,6 +24,7 @@ struct RenderRequest {
     var rect: CGRect
     var pageSize: CGSize
     var pixelsPerPoint: CGFloat
+    var space = CGDisplayCopyColorSpace(CGMainDisplayID())
 }
 
 protocol PageRendering: AnyObject, Sendable {
@@ -33,8 +34,8 @@ protocol PageRendering: AnyObject, Sendable {
 extension RenderRequest {
     static let thumbnailBox = CGSize(width: 362, height: 512)
 
-    static func thumbnail(page: Int, size: CGSize, scale: CGFloat) -> RenderRequest {
-        let fit = min(thumbnailBox.width / max(size.width, 1), thumbnailBox.height / max(size.height, 1))
+    static func thumbnail(page: Int, size: CGSize, box: CGSize, scale: CGFloat) -> RenderRequest {
+        let fit = min(box.width / max(size.width, 1), box.height / max(size.height, 1))
         return RenderRequest(
             key: .thumbnail(page: page),
             rect: CGRect(origin: .zero, size: size),

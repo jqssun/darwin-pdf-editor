@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 enum SidebarTab: CaseIterable, Identifiable {
@@ -65,19 +66,21 @@ struct ViewModeMenu: View {
 private struct ThumbnailList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
-    @State private var cache = DrawingCache()
+    @StateObject private var feed = ThumbnailFeed()
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
-        let drawing = cache.drawing(for: editor, generation: model.documentGeneration)
         ScrollViewReader { proxy in
             List(0 ..< editor.doc.pageCount, id: \.self, selection: _selection) { index in
-                PageThumbnail(index: index, drawing: drawing)
+                PageThumbnail(index: index, size: ThumbnailFeed.size(index, in: model), feed: feed)
                     .frame(maxWidth: .infinity)
                     .padding(4)
             }
             .listStyle(.sidebar)
             .onChange(of: model.currentPage, initial: true) { proxy.scrollTo($1) }
         }
+        .onChange(of: model.documentGeneration, initial: true) { feed.attach(model, scale: scale) }
+        .onChange(of: scale) { feed.attach(model, scale: $1) }
     }
 
     private var _selection: Binding<Int?> {
@@ -85,80 +88,109 @@ private struct ThumbnailList: View {
     }
 }
 
-struct ContactSheet: View {
-    @ObservedObject var model: ReaderModel
-    @ObservedObject var editor: DocumentEditor
-    @State private var cache = DrawingCache()
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        let drawing = cache.drawing(for: editor, generation: model.documentGeneration)
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 180))]) {
-                    ForEach(0 ..< editor.doc.pageCount, id: \.self) { index in
-                        PageThumbnail(index: index, drawing: drawing)
-                            .padding(8)
-                            .background {
-                                if index == model.currentPage { RoundedRectangle(cornerRadius: 8).fill(.selection) }
-                            }
-                            .contentShape(.rect)
-                            .onTapGesture(count: 2) { model.openPage(index) }
-                            .simultaneousGesture(TapGesture().onEnded { model.noteVisiblePage(index) })
-                    }
-                }
-                .padding()
-            }
-            .focusable()
-            .focusEffectDisabled()
-            .focused($focused)
-            .onKeyPress(.return) {
-                model.openPage(model.currentPage)
-                return .handled
-            }
-            .onAppear {
-                proxy.scrollTo(model.currentPage, anchor: .center)
-                focused = true
-            }
-        }
-    }
-}
-
 private struct PageThumbnail: View {
     let index: Int
-    let drawing: PageDrawing
+    let size: CGSize
+    let feed: ThumbnailFeed
+    @State private var image: CGImage?
     @Environment(\.displayScale) private var scale
 
     var body: some View {
         VStack(spacing: 4) {
-            if let page = drawing.doc.page(at: index), let image = _image(page) {
-                Image(decorative: image, scale: scale)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 200)
-                    .border(Color(nsColor: .separatorColor))
-            }
+            Color.white
+                .aspectRatio(size, contentMode: .fit)
+                .overlay {
+                    if let image {
+                        Image(decorative: image, scale: scale)
+                            .resizable()
+                    }
+                }
+                .frame(maxHeight: 200)
+                .border(Color(nsColor: .separatorColor))
             Text("\(index + 1)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-    }
-
-    private func _image(_ page: Page) -> CGImage? {
-        let size = page.displaySize
-        return drawing.image(page, scale: min(160 / max(size.width, 1), 200 / max(size.height, 1)) * scale)
+        .onAppear { image = feed.show(index) }
+        .onDisappear {
+            feed.hide(index)
+            image = nil
+        }
+        .onReceive(feed.updates(index)) { image = feed.image(index) }
     }
 }
 
 @MainActor
-private final class DrawingCache {
-    private var held: (generation: Int, drawing: PageDrawing)?
+final class ThumbnailFeed: ObservableObject {
+    private static let box = CGSize(width: 160, height: 200)
 
-    func drawing(for editor: DocumentEditor, generation: Int) -> PageDrawing {
-        if let held, held.generation == generation, held.drawing.doc === editor.doc { return held.drawing }
-        let drawing = PageDrawing(editor: editor)
-        held = (generation, drawing)
-        return drawing
+    let delivered = PassthroughSubject<Int, Never>()
+    private let token = DeliveryToken()
+    private let store = RenderStore(thumbnailBytes: 16 << 20, detailBytes: 0)
+    private var shown: Set<Int> = []
+    private var scheduler: ViewportScheduler?
+    private var scale: CGFloat = 1
+    private weak var model: ReaderModel?
+    private var changes: AnyCancellable?
+
+    init() {
+        token.target = { [weak self] key, _ in
+            if case let .thumbnail(index) = key { self?.delivered.send(index) }
+        }
+    }
+
+    func attach(_ model: ReaderModel, scale: CGFloat) {
+        guard let file = model.file else { return }
+        self.model = model
+        self.scale = scale
+        scheduler?.cancelAll()
+        store.thumbnails.removeAll { _ in true }
+        scheduler = ViewportScheduler(renderer: file, cache: store)
+        changes = model.editor?.pageChanged.sink { [weak self] index in
+            guard let self, shown.contains(index) else { return }
+            delivered.send(index)
+        }
+        _request()
+    }
+
+    func show(_ index: Int) -> CGImage? {
+        shown.insert(index)
+        _request()
+        return image(index)
+    }
+
+    func hide(_ index: Int) {
+        shown.remove(index)
+        _request()
+    }
+
+    func updates(_ index: Int) -> AnyPublisher<Void, Never> {
+        delivered.filter { $0 == index }.map { _ in }.eraseToAnyPublisher()
+    }
+
+    static func size(_ index: Int, in model: ReaderModel) -> CGSize {
+        model.pageSizes.indices.contains(index) ? model.pageSizes[index] : box
+    }
+
+    func image(_ index: Int) -> CGImage? {
+        guard let content = store.image(for: .thumbnail(page: index)) else { return nil }
+        guard let editor = model?.editor, let page = editor.doc.page(at: index), page.annots.contains(where: \.isVisible),
+              let context = CGContext.paper(width: content.width, height: content.height) else { return content }
+        let size = page.displaySize
+        context.draw(content, in: CGRect(x: 0, y: 0, width: content.width, height: content.height))
+        context.scaleBy(x: CGFloat(content.width) / size.width, y: CGFloat(content.height) / size.height)
+        PageDrawing.annotate(page, with: editor.renderer, in: context)
+        return context.makeImage() ?? content
+    }
+
+    private func _request() {
+        guard let model, let scheduler else { return }
+        let sizes = model.pageSizes
+        let jobs = shown.sorted().filter { sizes.indices.contains($0) && store.image(for: .thumbnail(page: $0)) == nil }.map {
+            RenderJob(request: .thumbnail(page: $0, size: sizes[$0], box: Self.box, scale: scale), priority: .thumbnail)
+        }
+        let token = token
+        scheduler.note(jobs) { token.deliver($0, duration: $1) }
     }
 }
 
@@ -211,7 +243,7 @@ private struct AnnotationList: View {
                 return pointer.deselect(editor: editor)
             }
             editor.select(page.annots.filter(picked.contains))
-            if let added { model.reveal(page: index, rect: added.rect) }
+            if let added { model.reveal(page: index, rects: [added.rect], flash: true) }
         }
     }
 }

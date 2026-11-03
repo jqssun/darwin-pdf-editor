@@ -4,17 +4,17 @@ struct ReaderView: View {
     @ObservedObject var document: PDFFileDocument
     let name: String
     @StateObject private var model = ReaderModel()
+    @AppStorage("PDFEditor.reader.showsSidebar") private var showsSidebar = true
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: _columns) {
             SidebarView(model: model)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240)
         } detail: {
             VStack(spacing: 0) {
                 if let editor = model.editor {
                     ModeToolbar(editor: editor)
-                        .environmentObject(model)
                 }
                 if model.file == nil {
                     ProgressView()
@@ -26,18 +26,22 @@ struct ReaderView: View {
                 }
                 status
             }
+            .toolbar { toolbar }
+            .environmentObject(model)
         }
         .inspector(isPresented: $model.showsInspector) {
             InspectorView(model: model)
                 .inspectorColumnWidth(min: 260, ideal: 300)
         }
-        .toolbar { toolbar }
+        .searchable(text: $model.query, placement: .toolbar, prompt: Text("Search"))
+        .background(SearchMenu(model: model))
         .task {
             model.open(document.data, name: name, document: document, undoManager: undoManager)
         }
         .focusedSceneObject(model)
         .focusedSceneObject(model.editor)
         .modifier(XFABinding(editor: model.editor))
+        .onDisappear { model.close() }
         .alert(
             "Can't Open PDF",
             isPresented: Binding(
@@ -51,6 +55,10 @@ struct ReaderView: View {
         }
     }
 
+    private var _columns: Binding<NavigationSplitViewVisibility> {
+        Binding { showsSidebar ? .all : .detailOnly } set: { showsSidebar = $0 != .detailOnly }
+    }
+
     private var status: some View {
         Text(model.statusLine)
             .font(.caption)
@@ -62,39 +70,43 @@ struct ReaderView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button {
-                model.zoomOut()
-            } label: {
-                Image(systemName: "minus.magnifyingglass")
-            }
-            .help("Zoom Out")
-            Text(model.zoomText)
-                .monospacedDigit()
-                .frame(width: 48)
-            Button {
-                model.zoomIn()
-            } label: {
-                Image(systemName: "plus.magnifyingglass")
-            }
-            .help("Zoom In")
-        }
         ToolbarItem(placement: .principal) {
             if let editor = model.editor {
                 ModePicker(editor: editor)
             }
         }
-        ToolbarItem(placement: .primaryAction) {
-            SearchField(model: model)
-                .frame(width: 200)
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                model.zoomOut()
+            } label: {
+                Label("Zoom Out", systemImage: "minus.magnifyingglass")
+            }
+            .help("Zoom Out")
+            TextField("Zoom", value: _zoom, format: .percent.precision(.fractionLength(0)))
+                .multilineTextAlignment(.center)
+                .monospacedDigit()
+                .frame(width: 52)
+            Button {
+                model.zoomIn()
+            } label: {
+                Label("Zoom In", systemImage: "plus.magnifyingglass")
+            }
+            .help("Zoom In")
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
                 model.showsInspector.toggle()
             } label: {
-                Image(systemName: "sidebar.right")
+                Label("Inspector", systemImage: "sidebar.right")
             }
             .help("Inspector")
         }
+    }
+
+    private var _zoom: Binding<Double> {
+        Binding { Double(model.zoom) } set: { model.setZoom(CGFloat($0)) }
     }
 }

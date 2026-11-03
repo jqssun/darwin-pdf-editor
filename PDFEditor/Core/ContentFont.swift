@@ -167,7 +167,7 @@ final class ContentFont {
         var mode = 0
 
         init(_ data: Data) {
-            var lexer = PDFLexer([UInt8](data))
+            var lexer = PDFLexer(data)
             var operands: [PDFValue] = []
             while let (token, _) = try? lexer.next() {
                 guard case let .keyword(word) = token else {

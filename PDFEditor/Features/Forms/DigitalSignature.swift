@@ -74,8 +74,7 @@ enum DigitalSignature {
     }
 
     static func checks(in doc: Doc) -> [SignatureCheck] {
-        guard let bytes = doc.store.reader?.bytes else { return [] }
-        let data = Data(bytes)
+        guard let data = doc.store.reader?.bytes else { return [] }
         let store = doc.store
         return doc.fields.filter { $0.type == "Sig" }.compactMap { field in
             guard let sig = field.value?.dict,

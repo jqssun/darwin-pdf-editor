@@ -11,7 +11,7 @@ extension PDFStore {
 
     func data() -> Data {
         guard let reader, let start = reader.startxref else { return rewritten() }
-        if _changed(since: reader).isEmpty, trailer == reader.trailer { return Data(reader.bytes) }
+        if _changed(since: reader).isEmpty, trailer == reader.trailer { return reader.bytes }
         return _appended(to: reader, previous: start)
     }
 
@@ -77,7 +77,7 @@ extension PDFStore {
     }
 
     private func _appended(to reader: PDFFileReader, previous: Int) -> Data {
-        var out = Data(reader.bytes)
+        var out = reader.bytes
         if out.last != 0x0A, out.last != 0x0D { out.append(0x0A) }
         let encryptNum = trailer["Encrypt"]?.ref
         var offsets: [(num: Int, offset: Int, gen: Int)] = []

@@ -43,14 +43,14 @@ enum TextRecognizer {
         return (name ?? language).capitalized(with: .current)
     }
 
-    static func recognize(_ image: CGImage, languages: [String], level: OCRLevel) throws -> [RecognizedWord] {
+    static func recognize(_ image: CGImage, languages: [String], level: OCRLevel) throws -> [[RecognizedWord]] {
         let request = VNRecognizeTextRequest()
         request.revision = VNRecognizeTextRequest.currentRevision
         request.recognitionLevel = level.vision
         request.recognitionLanguages = languages
         request.usesLanguageCorrection = true
         try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).flatMap(_words)
+        return (request.results ?? []).map(_words).filter { !$0.isEmpty }
     }
 
     private static func _words(_ observation: VNRecognizedTextObservation) -> [RecognizedWord] {
@@ -67,46 +67,64 @@ enum TextRecognizer {
     }
 }
 
-enum TextLayer {
-    static func apply(_ words: [RecognizedWord], to page: Page) throws {
-        let size = page.displaySize, back = page.transform.inverted()
+struct TextLayer {
+    let box: CGRect
+    let canvas: Data
+
+    init(_ lines: [[RecognizedWord]], box: CGRect, transform: CGAffineTransform) throws {
+        let size = box.applying(transform).size, back = transform.inverted()
         let font = CTFontCreateWithName("Helvetica" as CFString, 1, nil)
         let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font)
+        let drawn = Appearance.canvas(box) { context in
+            context.concatenate(back)
+            context.setTextDrawingMode(.invisible)
+            for word in lines.flatMap(Self._spaced) {
+                let rect = CGRect(
+                    x: word.box.minX * size.width,
+                    y: word.box.minY * size.height,
+                    width: word.box.width * size.width,
+                    height: word.box.height * size.height
+                )
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: word.text, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font,
+                    NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+                ]))
+                let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+                guard width > 0, rect.width > 0, rect.height > 0 else { continue }
+                let scaleY = rect.height / (ascent + descent)
+                context.saveGState()
+                context.translateBy(x: rect.minX, y: rect.minY + descent * scaleY)
+                context.scaleBy(x: rect.width / width, y: scaleY)
+                context.textMatrix = .identity
+                context.textPosition = .zero
+                CTLineDraw(line, context)
+                context.restoreGState()
+            }
+        }
+        guard let drawn else { throw ScanError.render }
+        self.box = box
+        canvas = drawn
+    }
+
+    func apply(to page: Page) throws {
         do {
             let content = try PageContent(page: page)
             var builder = PageBuilder(content)
             if content.scan() != nil {
                 builder.remove(content.glyphs.filter(\.invisible))
             }
-            try builder.overlay(page.cropBox) { context in
-                context.concatenate(back)
-                context.setTextDrawingMode(.invisible)
-                for word in words {
-                    let box = CGRect(
-                        x: word.box.minX * size.width,
-                        y: word.box.minY * size.height,
-                        width: word.box.width * size.width,
-                        height: word.box.height * size.height
-                    )
-                    let line = CTLineCreateWithAttributedString(NSAttributedString(string: word.text, attributes: [
-                        NSAttributedString.Key(kCTFontAttributeName as String): font,
-                        NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
-                    ]))
-                    let width = CTLineGetTypographicBounds(line, nil, nil, nil)
-                    guard width > 0, box.width > 0, box.height > 0 else { continue }
-                    let scaleY = box.height / (ascent + descent)
-                    context.saveGState()
-                    context.translateBy(x: box.minX, y: box.minY + descent * scaleY)
-                    context.scaleBy(x: box.width / width, y: scaleY)
-                    context.textMatrix = .identity
-                    context.textPosition = .zero
-                    CTLineDraw(line, context)
-                    context.restoreGState()
-                }
-            }
+            try builder.overlay(box, canvas: canvas)
             try builder.build()
         } catch {
             throw ScanError.render
         }
+    }
+
+    private static func _spaced(_ line: [RecognizedWord]) -> [RecognizedWord] {
+        zip(line, line.dropFirst()).flatMap { word, next in
+            let (left, right) = word.box.minX <= next.box.minX ? (word.box, next.box) : (next.box, word.box)
+            let gap = CGRect(x: left.maxX, y: word.box.minY, width: right.minX - left.maxX, height: word.box.height)
+            return [word, RecognizedWord(text: " ", box: gap.standardized)]
+        } + line.suffix(1)
     }
 }

@@ -17,7 +17,7 @@ final class PDFFileReader: PDFObjects {
     }
 
     private struct _Pack {
-        let body: [UInt8]
+        let body: Data
         let first: Int
         let pairs: [(num: Int, offset: Int)]
     }
@@ -37,7 +37,7 @@ final class PDFFileReader: PDFObjects {
         "DL"
     ]
 
-    let bytes: [UInt8]
+    let bytes: Data
     let version: String
     private(set) var trailer: [String: PDFValue] = [:]
     private(set) var entries: [Int: Entry] = [:]
@@ -54,7 +54,7 @@ final class PDFFileReader: PDFObjects {
     private let header: Int
 
     init(data: Data, password: String = "") throws {
-        bytes = [UInt8](data)
+        bytes = data.rebased
         header = Self._find(Array("%PDF-".utf8), in: bytes, from: 0, to: min(bytes.count, 1024)) ?? 0
         let digits = bytes.dropFirst(header + 5).prefix { $0 == UInt8(ascii: ".") || (0x30 ... 0x39).contains($0) }
         version = String(decoding: digits, as: UTF8.self)
@@ -150,7 +150,7 @@ final class PDFFileReader: PDFObjects {
         guard offset >= 0, offset < bytes.count else { return nil }
         var lexer = PDFLexer(bytes, at: offset)
         lexer.skipWhite()
-        if bytes[lexer.pos...].starts(with: Array("xref".utf8)) {
+        if bytes[lexer.pos...].starts(with: "xref".utf8) {
             lexer.pos += 4
             return _table(&lexer)
         }
@@ -259,14 +259,13 @@ final class PDFFileReader: PDFObjects {
         if let hit = packs[stream] { return hit }
         guard case let .stream(info, _)? = object(stream), let data = try? decoded(.ref(stream, 0)),
               let count = resolve(info["N"]).int, let first = resolve(info["First"]).int else { return nil }
-        let body = [UInt8](data)
-        var lexer = PDFLexer(body)
+        var lexer = PDFLexer(data)
         var pairs: [(num: Int, offset: Int)] = []
         for _ in 0 ..< count {
             guard case let .int(num)? = try? lexer.value(), case let .int(offset)? = try? lexer.value() else { break }
             pairs.append((num, offset))
         }
-        let pack = _Pack(body: body, first: first, pairs: pairs)
+        let pack = _Pack(body: lexer.bytes, first: first, pairs: pairs)
         packs[stream] = pack
         return pack
     }
@@ -356,7 +355,7 @@ final class PDFFileReader: PDFObjects {
         return (value.array ?? [value]).map { dict($0) }
     }
 
-    private static func _find(_ marker: [UInt8], in bytes: [UInt8], from: Int, to: Int, last: Bool = false) -> Int? {
+    private static func _find(_ marker: [UInt8], in bytes: Data, from: Int, to: Int, last: Bool = false) -> Int? {
         guard to - from >= marker.count else { return nil }
         let starts = from ... to - marker.count
         let match = { (index: Int) in bytes[index] == marker[0] && bytes[index ..< index + marker.count].elementsEqual(marker) }

@@ -11,11 +11,11 @@ struct PDFLexer {
 
     struct Failure: Error {}
 
-    let bytes: [UInt8]
+    let bytes: Data
     var pos: Int
 
-    init(_ bytes: [UInt8], at pos: Int = 0) {
-        self.bytes = bytes
+    init(_ bytes: Data, at pos: Int = 0) {
+        self.bytes = bytes.rebased
         self.pos = pos
     }
 
@@ -146,12 +146,16 @@ struct PDFLexer {
         }
     }
 
-    private static func _number(_ word: ArraySlice<UInt8>) -> Token? {
-        guard let first = word.first,
-              first == UInt8(ascii: "+") || first == UInt8(ascii: "-") || first == UInt8(ascii: ".") || (0x30 ... 0x39).contains(first)
-        else { return nil }
+    private static func _number(_ word: Data) -> Token? {
+        let digit = { (byte: UInt8) in (0x30 ... 0x39).contains(byte) }
+        let sign = { (byte: UInt8) in byte == UInt8(ascii: "+") || byte == UInt8(ascii: "-") }
+        guard let first = word.first, word.allSatisfy({ digit($0) || sign($0) || $0 == UInt8(ascii: ".") }) else { return nil }
+        let digits = sign(first) ? word.dropFirst() : word
+        if (1 ... 15).contains(digits.count), digits.allSatisfy(digit) {
+            let int = digits.reduce(0) { $0 * 10 + Int($1 - 0x30) }
+            return .number(Double(first == UInt8(ascii: "-") ? -int : int), isInt: true)
+        }
         let text = String(decoding: word, as: UTF8.self)
-        guard text.allSatisfy({ "+-.0123456789".contains($0) }) else { return nil }
         if let int = Int(text), abs(int) < 1 << 52 { return .number(Double(int), isInt: true) }
         let real = Double(text) ?? Double(text.replacingOccurrences(of: "--", with: "-")) ?? 0
         return .number(real.isFinite ? real : 0, isInt: false)
@@ -250,5 +254,11 @@ struct PDFLexer {
             }
         }
         throw Failure()
+    }
+}
+
+extension Data {
+    var rebased: Data {
+        startIndex == 0 ? self : Data(self)
     }
 }
