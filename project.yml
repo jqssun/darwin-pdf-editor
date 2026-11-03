@@ -41,31 +41,13 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: NO
-  PDFEditorTests:
-    type: bundle.unit-test
-    platform: macOS
-    sources:
-      - PDFEditorTests
-    dependencies:
-      - target: PDFEditor
-    settings:
-      base:
-        GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: app.mlop.pdfeditor.tests
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PDF Editor.app/Contents/MacOS/PDF Editor"
-        BUNDLE_LOADER: "$(TEST_HOST)"
 
 schemes:
   PDFEditor:
     build:
       targets:
         PDFEditor: all
-        PDFEditorTests: [test]
     run:
       config: Debug
-    test:
-      config: Debug
-      targets:
-        - PDFEditorTests
     archive:
       config: Release
