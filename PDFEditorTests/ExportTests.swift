@@ -6,8 +6,12 @@ import XCTest
 
 @MainActor
 final class ExportTests: XCTestCase {
-    func testSetPasswordEncryptsDocument() throws {
-        let locked = try Exporter.encrypted(makePDF(pages: ["alpha", "beta"]), password: "secret")
+    func testProtectionEncryptsDocument() throws {
+        let allowed: CGPDFAccessPermissions = [.allowsLowQualityPrinting, .allowsHighQualityPrinting, .allowsContentAccessibility]
+        let locked = try Exporter.protected(
+            makePDF(pages: ["alpha", "beta"]),
+            .password(user: "secret", owner: "owner", permissions: allowed)
+        )
 
         let document = try XCTUnwrap(PDFDocument(data: locked))
         XCTAssertTrue(document.isEncrypted)
@@ -15,6 +19,10 @@ final class ExportTests: XCTestCase {
         XCTAssertFalse(document.unlock(withPassword: "wrong"))
         XCTAssertTrue(document.unlock(withPassword: "secret"))
         XCTAssertEqual(document.pageCount, 2)
+        XCTAssertTrue(document.allowsPrinting)
+        XCTAssertFalse(document.allowsCopying)
+        XCTAssertFalse(document.allowsCommenting)
+        XCTAssertEqual(try Doc(data: locked, password: "secret").permissions, allowed)
     }
 
     private func makePDF(pages: [String], size: CGSize = CGSize(width: 240, height: 240)) -> Data {

@@ -1,6 +1,35 @@
 import CommonCrypto
+import CoreGraphics
 import CryptoKit
 import Foundation
+
+extension CGPDFAccessPermissions {
+    static let all: Self = [
+        .allowsLowQualityPrinting, .allowsHighQualityPrinting, .allowsDocumentChanges, .allowsDocumentAssembly,
+        .allowsContentCopying, .allowsContentAccessibility, .allowsCommenting, .allowsFormFieldEntry
+    ]
+
+    private static let bits: [(flag: Self, bit: Int)] = [
+        (.allowsLowQualityPrinting, 3), (.allowsDocumentChanges, 4), (.allowsContentCopying, 5), (.allowsCommenting, 6),
+        (.allowsFormFieldEntry, 9), (.allowsContentAccessibility, 10), (.allowsDocumentAssembly, 11), (.allowsHighQualityPrinting, 12)
+    ]
+
+    private static let legacy: [(flag: Self, bit: Int)] = [
+        (.allowsLowQualityPrinting, 3), (.allowsHighQualityPrinting, 3), (.allowsDocumentChanges, 4), (.allowsDocumentAssembly, 4),
+        (.allowsContentCopying, 5), (.allowsContentAccessibility, 5), (.allowsCommenting, 6)
+    ]
+
+    init(p: Int, revision: Int) {
+        let on = { (bit: Int) in p >> (bit - 1) & 1 == 1 }
+        self = (revision >= 3 ? Self.bits : Self.legacy).reduce(into: []) { if on($1.bit) { $0.insert($1.flag) } }
+        if on(6) { insert(.allowsFormFieldEntry) }
+        if !on(3) { remove(.allowsHighQualityPrinting) }
+    }
+
+    var p: Int {
+        Self.bits.reduce(-4) { contains($1.flag) ? $0 : $0 & ~(1 << ($1.bit - 1)) }
+    }
+}
 
 struct SecurityHandler {
     enum Cipher { case none, rc4, aes }
@@ -68,7 +97,7 @@ struct SecurityHandler {
         metadata = true
     }
 
-    static func make(user: String, owner: String) -> (SecurityHandler, [String: PDFValue]) {
+    static func make(user: String, owner: String, permissions: CGPDFAccessPermissions) -> (SecurityHandler, [String: PDFValue]) {
         let key = _random(32)
         let ownerSecret = _secret(owner.isEmpty ? user : owner)
         let userSecret = _secret(user)
@@ -92,7 +121,7 @@ struct SecurityHandler {
             encrypt: true,
             padded: false
         ) ?? Data()
-        let permissions: Int32 = -4
+        let permissions = Int32(truncatingIfNeeded: permissions.p)
         var block = Data((0 ..< 4).map { UInt8(truncatingIfNeeded: permissions >> ($0 * 8)) })
         block.append(contentsOf: [0xFF, 0xFF, 0xFF, 0xFF, UInt8(ascii: "T"), UInt8(ascii: "a"), UInt8(ascii: "d"), UInt8(ascii: "b")])
         block.append(_random(4))

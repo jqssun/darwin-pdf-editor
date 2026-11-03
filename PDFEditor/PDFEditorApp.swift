@@ -11,6 +11,7 @@ struct PDFEditorApp: App {
             .frame(minWidth: 720, minHeight: 480)
         }
         .commands {
+            InspectorCommands()
             EditorCommands()
             ToolsCommands()
             EditCommands()

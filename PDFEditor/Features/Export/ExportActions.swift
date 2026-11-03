@@ -60,39 +60,26 @@ struct ExportActions {
         sheet = Sheet.show(view, on: window)
     }
 
-    func setPassword() {
+    func editPermissions() {
         guard let editor, let copy = _copy(editor), DigitalSigning.confirmBreaking(editor.doc) else { return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Set Password")
-        alert.informativeText = String(localized: "Please type the password below.")
-        let password = NSSecureTextField()
-        let verify = NSSecureTextField()
-        let grid = NSGridView(views: [
-            [NSTextField(labelWithString: String(localized: "Password:")), password],
-            [NSTextField(labelWithString: String(localized: "Verify:")), verify]
-        ])
-        grid.column(at: 1).width = 200
-        alert.accessoryView = grid
-        alert.addButton(withTitle: String(localized: "Set Password"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        alert.window.initialFirstResponder = password
-        Task {
-            guard await _run(alert) == .alertFirstButtonReturn else { return }
-            let secret = password.stringValue
-            guard !secret.isEmpty else { return _fail(ExportError(errorDescription: String(localized: "Password is empty"))) }
-            guard secret == verify.stringValue
-            else { return _fail(ExportError(errorDescription: String(localized: "Passwords do not match"))) }
+        var sheet: NSWindow?
+        let view = PermissionsSheet(permissions: editor.doc.permissions) { protection in
+            sheet.map(Sheet.close)
+            guard let protection else { return }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
-            guard let url = await _destination(panel, name: name) else { return }
-            let data = copy.store.data()
-            let current = editor.doc.password
-            await _perform("Exporting…") {
-                try await Task.detached {
-                    try Exporter.encrypted(data, password: secret, current: current).write(to: url, options: .atomic)
-                }.value
+            Task {
+                guard let url = await _destination(panel, name: name) else { return }
+                let data = copy.store.data()
+                let current = editor.doc.password
+                await _perform("Exporting…") {
+                    try await Task.detached {
+                        try Exporter.protected(data, protection, current: current).write(to: url, options: .atomic)
+                    }.value
+                }
             }
         }
+        sheet = Sheet.show(view, on: window)
     }
 
     func exportSummary(_ format: AnnotationSummary.Format) {
@@ -184,11 +171,6 @@ struct ExportActions {
     private func _run(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
         guard let window else { return panel.runModal() }
         return await panel.beginSheetModal(for: window)
-    }
-
-    private func _run(_ alert: NSAlert) async -> NSApplication.ModalResponse {
-        guard let window else { return alert.runModal() }
-        return await alert.beginSheetModal(for: window)
     }
 
     @discardableResult

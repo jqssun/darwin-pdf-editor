@@ -54,8 +54,8 @@ enum Exporter {
         }
     }
 
-    static func encrypted(_ data: Data, password: String, current: String = "") throws -> Data {
-        try PDFStore(data: data, password: current).rewritten(.password(user: password, owner: password))
+    static func protected(_ data: Data, _ protection: PDFStore.Protection, current: String = "") throws -> Data {
+        try PDFStore(data: data, password: current).rewritten(protection)
     }
 
     static func merged(_ sources: [(data: Data, password: String)]) throws -> Data {

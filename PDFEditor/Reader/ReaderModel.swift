@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import CoreGraphics
-import os
 import SwiftUI
 
 enum PageDisplay: String, CaseIterable {
@@ -35,10 +34,15 @@ final class ReaderModel: ObservableObject {
 
     @Published private(set) var contactSheet = false
     @Published var query = ""
-    @Published var showsResults = false
-    @Published private(set) var hits: [SearchHit] = []
-    @Published private(set) var indexReady = false
-    @Published private(set) var isIndexing = false
+    @Published var showsInspector = false
+    @Published var inspectorTab = InspectorTab.info
+    @Published var searchMode: SearchMode {
+        didSet {
+            UserDefaults.standard.set(searchMode.rawValue, forKey: SearchMode.key)
+            if !query.isEmpty { runSearch() }
+        }
+    }
+
     @Published var lastError: String?
     @Published private(set) var editor: DocumentEditor?
     var viewportSize: CGSize = .zero
@@ -46,7 +50,6 @@ final class ReaderModel: ObservableObject {
 
     private(set) var file: PDFFile?
     private var editorChanges: Set<AnyCancellable> = []
-    private var source: Data?
     private(set) var documentGeneration = 0
     private(set) var cache = RenderStore()
     private(set) var pageSizes: [CGSize] = []
@@ -54,38 +57,24 @@ final class ReaderModel: ObservableObject {
     private(set) var scheduler: ViewportScheduler?
     private var zoomPersistenceScheduled = false
     private var openTask: Task<Void, Never>?
-    private var indexTask: Task<Void, Never>?
-    private var extractionCancellation: ExtractionCancellation?
-    private let search = SearchIndex()
     private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     private let documentLoader: @Sendable (Data, String) async -> PDFFile?
-    private let textLoader: @Sendable (Data, String, @escaping @Sendable () -> Bool) async -> [String]
     private var password = ""
 
     convenience init() {
-        self.init(
-            documentLoader: { data, password in
-                await Task.detached(priority: .userInitiated) {
-                    PDFFile(data: data, password: password)
-                }.value
-            },
-            textLoader: { data, password, isCancelled in
-                await Task.detached(priority: .utility) {
-                    PDFText.pages(of: data, password: password, isCancelled: isCancelled)
-                }.value
-            }
-        )
+        self.init { data, password in
+            await Task.detached(priority: .userInitiated) {
+                PDFFile(data: data, password: password)
+            }.value
+        }
     }
 
-    init(
-        documentLoader: @escaping @Sendable (Data, String) async -> PDFFile?,
-        textLoader: @escaping @Sendable (Data, String, @escaping @Sendable () -> Bool) async -> [String]
-    ) {
+    init(documentLoader: @escaping @Sendable (Data, String) async -> PDFFile?) {
         self.documentLoader = documentLoader
-        self.textLoader = textLoader
         let stored = UserDefaults.standard.double(forKey: Self.zoomKey)
         zoom = stored == 0 ? 1 : PageLayout.clamp(CGFloat(stored))
         display = UserDefaults.standard.string(forKey: Self.displayKey).flatMap(PageDisplay.init(rawValue:)) ?? .continuous
+        searchMode = UserDefaults.standard.string(forKey: SearchMode.key).flatMap(SearchMode.init(rawValue:)) ?? .any
         memoryPressure.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 self?.relieveMemory()
@@ -104,9 +93,8 @@ final class ReaderModel: ObservableObject {
 
     var statusLine: String {
         guard file != nil else { return String(localized: "Open a PDF to start reading.") }
-        var parts = [fileName, String(localized: "Page \(min(currentPage + 1, max(pageCount, 1))) of \(pageCount)"), zoomText]
-        if isIndexing { parts.append(String(localized: "Indexing")) }
-        return parts.joined(separator: " · ")
+        let page = String(localized: "Page \(min(currentPage + 1, max(pageCount, 1))) of \(pageCount)")
+        return [fileName, page, zoomText].joined(separator: " · ")
     }
 
     @discardableResult
@@ -131,7 +119,7 @@ final class ReaderModel: ObservableObject {
             }
             document?.doc = doc
             self.password = password
-            await self.adopt(opened, source: data, name: name, editor: DocumentEditor(doc: doc, undoManager: undoManager ?? UndoManager()))
+            self.adopt(opened, name: name, editor: DocumentEditor(doc: doc, undoManager: undoManager ?? UndoManager()))
         }
         openTask = task
         return task
@@ -221,62 +209,18 @@ final class ReaderModel: ObservableObject {
     }
 
     func runSearch() {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        showsResults = !needle.isEmpty
-        guard !needle.isEmpty else {
-            hits = []
-            return
+        let terms = searchMode.terms(query)
+        if terms.isEmpty {
+            if inspectorTab == .search { showsInspector = false }
+        } else {
+            inspectorTab = .search
+            showsInspector = true
         }
-        guard file != nil else { return }
-        let generation = documentGeneration
-        if indexReady {
-            publishHits(matching: needle, generation: generation)
-            return
-        }
-        guard indexTask == nil else { return }
-        beginIndexing(generation: generation)
+        editor?.search.run(terms)
     }
 
-    private func beginIndexing(generation: Int) {
-        guard let source else { return }
-        isIndexing = true
-        extractionCancellation?.cancel()
-        let cancellation = ExtractionCancellation()
-        extractionCancellation = cancellation
-        let loader = textLoader
-        indexTask = Task {
-            let signpost = OSSignposter.reader.beginInterval("TextIndexing", id: OSSignposter.reader.makeSignpostID())
-            defer { OSSignposter.reader.endInterval("TextIndexing", signpost) }
-            let pages = await loader(source, password) { cancellation.isCancelled }
-            guard !cancellation.isCancelled, !Task.isCancelled, self.documentGeneration == generation else { return }
-            let installed = await self.search.replace(with: pages, documentGeneration: generation)
-            guard installed,
-                  !cancellation.isCancelled,
-                  !Task.isCancelled,
-                  self.documentGeneration == generation else { return }
-            self.indexReady = true
-            self.isIndexing = false
-            self.indexTask = nil
-            let needle = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !needle.isEmpty else { return }
-            let found = await self.search.hits(matching: needle)
-            guard self.documentGeneration == generation,
-                  self.query.trimmingCharacters(in: .whitespacesAndNewlines) == needle else { return }
-            self.hits = found
-        }
-    }
-
-    private func publishHits(matching needle: String, generation: Int) {
-        Task {
-            let found = await search.hits(matching: needle)
-            guard documentGeneration == generation,
-                  query.trimmingCharacters(in: .whitespacesAndNewlines) == needle else { return }
-            hits = found
-        }
-    }
-
-    private func adopt(_ opened: PDFFile, source: Data, name: String, editor: DocumentEditor) async {
-        let generation = _install(opened, source: source)
+    private func adopt(_ opened: PDFFile, name: String, editor: DocumentEditor) {
+        _install(opened)
         self.editor = editor
         editorChanges = []
         editor.navigation
@@ -289,28 +233,18 @@ final class ReaderModel: ObservableObject {
         currentPage = 0
         pendingReveal = (0, nil)
         lastError = nil
-        await search.prepare(forDocumentGeneration: generation)
     }
 
-    private func _install(_ opened: PDFFile, source: Data) -> Int {
-        indexTask?.cancel()
-        extractionCancellation?.cancel()
-        indexTask = nil
-        extractionCancellation = nil
+    private func _install(_ opened: PDFFile) {
         documentGeneration += 1
         file = opened
-        self.source = source
         pageCount = opened.pageCount
-        hits = []
-        indexReady = false
-        isIndexing = false
         let fresh = RenderStore()
         cache = fresh
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: opened, cache: fresh)
         pageSizes = opened.pageSizes
         relayout()
-        return documentGeneration
     }
 
     private func scheduleZoomPersistence() {
@@ -327,10 +261,7 @@ final class ReaderModel: ObservableObject {
 
     private func reloadContent() {
         guard let data = editor?.store.data(), let reloaded = PDFFile(data: data, password: password) else { return }
-        let generation = _install(reloaded, source: data)
-        Task {
-            await search.prepare(forDocumentGeneration: generation)
-        }
+        _install(reloaded)
     }
 
     private var _row: Int? {
@@ -353,22 +284,5 @@ final class ReaderModel: ObservableObject {
         let layout = PageLayout.layout(pageSizes: pageSizes, rows: shown, zoom: zoom)
         frames = layout.frames
         contentSize = layout.content
-    }
-}
-
-private final class ExtractionCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
-    }
-
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
     }
 }

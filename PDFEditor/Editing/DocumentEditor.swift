@@ -42,6 +42,7 @@ final class DocumentEditor: ObservableObject {
     let selectTool = TextSelectTool()
     let pointer: PointerTool
     let formFiller: FormFiller
+    let search = DocumentSearch()
     weak var host: PageHosting?
     @Published private(set) var tool: PageTool
     @Published private(set) var mode: EditorMode?
@@ -56,6 +57,7 @@ final class DocumentEditor: ObservableObject {
         pointer = PointerTool(text: selectTool)
         tool = pointer
         formFiller = FormFiller(doc: doc)
+        search.editor = self
     }
 
     var store: PDFStore {
@@ -277,6 +279,7 @@ final class DocumentEditor: ObservableObject {
         if content {
             renderer.reset()
             text = Self._text(doc)
+            search.refresh()
             contentChanged.send()
         }
         pages.forEach(pageChanged.send)

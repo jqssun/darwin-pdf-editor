@@ -6,7 +6,7 @@ extension PDFStore {
     enum Protection {
         case kept
         case none
-        case password(user: String, owner: String)
+        case password(user: String, owner: String, permissions: CGPDFAccessPermissions)
     }
 
     func data() -> Data {
@@ -36,8 +36,8 @@ extension PDFStore {
             encrypt = dict(trailer["Encrypt"]).isEmpty ? nil : dict(trailer["Encrypt"])
         case .none:
             security = nil
-        case let .password(user, owner):
-            let made = SecurityHandler.make(user: user, owner: owner)
+        case let .password(user, owner, permissions):
+            let made = SecurityHandler.make(user: user, owner: owner, permissions: permissions)
             security = made.0
             encrypt = made.1
         }

@@ -27,12 +27,10 @@ struct ReaderView: View {
                 status
             }
         }
-        .inspector(isPresented: $model.showsResults) {
-            SearchPanel(model: model)
-                .inspectorColumnWidth(min: 220, ideal: 260)
+        .inspector(isPresented: $model.showsInspector) {
+            InspectorView(model: model)
+                .inspectorColumnWidth(min: 260, ideal: 300)
         }
-        .searchable(text: $model.query, placement: .toolbar, prompt: Text("Find"))
-        .onSubmit(of: .search) { model.runSearch() }
         .toolbar { toolbar }
         .task {
             model.open(document.data, name: name, document: document, undoManager: undoManager)
@@ -50,11 +48,6 @@ struct ReaderView: View {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
-        }
-        .onChange(of: model.query) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                model.runSearch()
-            }
         }
     }
 
@@ -90,6 +83,18 @@ struct ReaderView: View {
             if let editor = model.editor {
                 ModePicker(editor: editor)
             }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            SearchField(model: model)
+                .frame(width: 200)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                model.showsInspector.toggle()
+            } label: {
+                Image(systemName: "sidebar.right")
+            }
+            .help("Inspector")
         }
     }
 }

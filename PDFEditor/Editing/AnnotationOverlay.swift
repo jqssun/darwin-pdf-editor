@@ -55,6 +55,12 @@ final class AnnotationOverlay: NSView {
         let dirty = editor.dirty
         context.saveGState()
         context.clip(to: page.cropBox)
+        if multiplied, let index = page.index {
+            context.setFillColor(NSColor.findHighlightColor.withAlphaComponent(0.45).cgColor)
+            context.fill(editor.search.marks(on: index))
+            context.setFillColor(NSColor.findHighlightColor.cgColor)
+            context.fill(editor.search.focus(on: index))
+        }
         for annot in page.annots + previews
             where annot.isVisible && AnnotationArt.multiplies(annot) == multiplied && !editor.tool.hides(annot)
         {

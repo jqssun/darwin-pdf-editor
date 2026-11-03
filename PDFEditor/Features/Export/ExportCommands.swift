@@ -23,7 +23,7 @@ struct ExportCommands: Commands {
             }
             .disabled(model?.editor == nil)
             Button("Merge Files…") { actions.mergeFiles() }
-            Button("Set Password…") { actions.setPassword() }
+            Button("Edit Permissions…") { actions.editPermissions() }
                 .disabled(model?.editor == nil)
         }
         CommandGroup(replacing: .printItem) {
