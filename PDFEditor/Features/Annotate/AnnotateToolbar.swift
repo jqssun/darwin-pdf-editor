@@ -22,11 +22,7 @@ struct AnnotateToolbar: View {
         case .shapes:
             _toggle(tool, symbol: settings.shape.symbol)
             Menu {
-                ForEach(ShapeKind.allCases, id: \.self) { shape in
-                    Button { Annotate.select(shape, editor: editor, settings: settings) } label: {
-                        Label(shape.title, systemImage: shape.symbol)
-                    }
-                }
+                MenuNodes(nodes: AnnotateMenu.shapes)
             } label: {
                 EmptyView()
             }

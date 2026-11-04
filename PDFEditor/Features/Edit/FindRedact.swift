@@ -34,7 +34,7 @@ private struct FindRedactView: View {
                 .font(.headline)
             TextField("Find", text: $query)
                 .onSubmit { matches = FindRedact.matches(query, in: editor.text) }
-                .onChange(of: query) { _, _ in matches = [:] }
+                .onChange(of: query) { _ in matches = [:] }
             Text(working ? String(localized: "Redacting…") : String(localized: "\(matches.values.map(\.count).reduce(0, +)) matches"))
                 .foregroundStyle(.secondary)
             HStack {

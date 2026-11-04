@@ -1,30 +1,40 @@
 import AppKit
-import SwiftUI
 
-struct EditCommands: Commands {
-    @FocusedObject private var editor: DocumentEditor?
-
-    var body: some Commands {
-        CommandGroup(after: .pasteboard) {
-            Button("Paste and Match Style") { NSApp.sendAction(#selector(DocumentView.pasteAsPlainText(_:)), to: nil, from: nil) }
-                .keyboardShortcut("v", modifiers: [.command, .option, .shift])
-                .disabled(editor?.mode != .edit)
-            Button("Duplicate") { NSApp.sendAction(#selector(DocumentView.duplicate(_:)), to: nil, from: nil) }
-                .keyboardShortcut("d")
-                .disabled(editor?.mode != .edit)
-        }
+@MainActor
+enum EditCommands {
+    static var nodes: [MenuNode] {
+        [
+            .command(
+                String(localized: "Paste and Match Style"),
+                #selector(DocumentView.pasteAsPlainText(_:)),
+                key: MenuKey("v", [.command, .option, .shift])
+            ),
+            .command(String(localized: "Duplicate"), #selector(DocumentView.duplicate(_:)), key: "d")
+        ]
     }
 }
 
-struct EditMenu: View {
-    let editor: DocumentEditor
+@MainActor
+enum EditMenu {
+    static var nodes: [MenuNode] {
+        EditTool.allCases.map { .command($0.title, #selector(ReaderWindowController.editTool(_:)), tag: $0.tag) }
+            + [
+                .divider,
+                .command(
+                    String(localized: "Find and Redact…"),
+                    #selector(ReaderWindowController.findRedact(_:)),
+                    key: MenuKey("f", [.command, .shift])
+                )
+            ]
+    }
+}
 
-    var body: some View {
-        ForEach(EditTool.allCases) { tool in
-            Button(tool.title) { editor.session(EditSession.self).select(tool) }
-        }
-        Divider()
-        Button("Find and Redact…") { FindRedact.present(editor) }
-            .keyboardShortcut("f", modifiers: [.command, .shift])
+extension ReaderWindowController {
+    @objc func editTool(_ sender: NSMenuItem) {
+        model.editor?.session(EditSession.self).select(EditTool(tag: sender.tag))
+    }
+
+    @objc func findRedact(_ sender: Any?) {
+        if let editor = model.editor { FindRedact.present(editor) }
     }
 }

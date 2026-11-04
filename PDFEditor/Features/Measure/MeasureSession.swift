@@ -8,12 +8,12 @@ enum MeasureTool: CaseIterable, Identifiable {
         self
     }
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .calibrate: "Calibrate"
-        case .distance: "Distance"
-        case .area: "Area"
-        case .perimeter: "Perimeter"
+        case .calibrate: String(localized: "Calibrate")
+        case .distance: String(localized: "Distance")
+        case .area: String(localized: "Area")
+        case .perimeter: String(localized: "Perimeter")
         }
     }
 

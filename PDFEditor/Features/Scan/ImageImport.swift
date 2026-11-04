@@ -70,11 +70,12 @@ final class ContinuityCamera: NSObject {
         guard !installed else { return }
         installed = true
         NSApp.registerServicesMenuSendTypes([], returnTypes: [.pdf] + NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) })
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(_placeMenuItem), name: NSApplication.didFinishLaunchingNotification, object: nil)
-        center.addObserver(self, selector: #selector(_placeMenuItem), name: NSMenu.didBeginTrackingNotification, object: nil)
-        center.addObserver(self, selector: #selector(_windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: nil)
-        _placeMenuItem()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(_windowBecameKey),
+            name: NSWindow.didBecomeKeyNotification,
+            object: nil
+        )
     }
 
     func attach(to window: NSWindow) {
@@ -97,15 +98,6 @@ final class ContinuityCamera: NSObject {
 
     @objc private func _windowBecameKey(_ note: Notification) {
         (note.object as? NSWindow).map(attach)
-    }
-
-    @objc private func _placeMenuItem() {
-        guard let file = NSApp.mainMenu?.items.dropFirst().first?.submenu,
-              !file.items.contains(where: { $0.identifier == NSMenuItem.importFromDeviceIdentifier }) else { return }
-        let anchor = file.items.firstIndex { $0.title == String(localized: "New from Images…") }
-        let item = NSMenuItem()
-        item.identifier = NSMenuItem.importFromDeviceIdentifier
-        file.insertItem(item, at: anchor.map { $0 + 1 } ?? file.items.count)
     }
 
     private final class _Requestor: NSResponder, @preconcurrency NSServicesMenuRequestor {

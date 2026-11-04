@@ -1,6 +1,4 @@
 import AppKit
-import Combine
-import PDFKit
 import SwiftUI
 
 struct SearchPanel: View {
@@ -35,97 +33,53 @@ struct SearchPanel: View {
                 }
             }
             .listStyle(.sidebar)
-            .onChange(of: search.current) { if let index = $1 { proxy.scrollTo(index) } }
+            .onChange(of: search.current) { if let index = $0 { proxy.scrollTo(index) } }
         }
     }
 }
 
-struct FindCommands: Commands {
-    @FocusedObject private var model: ReaderModel?
+enum FindCommands {
+    static var nodes: [MenuNode] {
+        [
+            .command(String(localized: "Find…"), #selector(ReaderWindowController.showFind(_:)), key: "f"),
+            .command(String(localized: "Find Next"), #selector(ReaderWindowController.findNext(_:)), key: "g"),
+            .command(
+                String(localized: "Find Previous"),
+                #selector(ReaderWindowController.findPrevious(_:)),
+                key: MenuKey("g", [.command, .shift])
+            ),
+            .command(String(localized: "Use Selection for Find"), #selector(ReaderWindowController.useSelectionForFind(_:)), key: "e"),
+            .command(String(localized: "Jump to Selection"), #selector(ReaderWindowController.jumpToSelection(_:)), key: "j")
+        ]
+    }
 
-    var body: some Commands {
-        CommandGroup(after: .textEditing) {
-            Menu("Find") {
-                Button("Find…") { model?.find() }
-                    .keyboardShortcut("f")
-                Button("Find Next") { model?.findNext() }
-                    .keyboardShortcut("g")
-                Button("Find Previous") { model?.findPrevious() }
-                    .keyboardShortcut("g", modifiers: [.command, .shift])
-                Button("Use Selection for Find") { model?.useSelectionForFind() }
-                    .keyboardShortcut("e")
-                Button("Jump to Selection") { model?.jumpToSelection() }
-                    .keyboardShortcut("j")
-            }
-            .disabled(model == nil)
-        }
+    static var modes: [MenuNode] {
+        SearchMode.allCases.map { .command($0.title, #selector(ReaderWindowController.searchMode(_:)), tag: $0.tag) }
     }
 }
 
-struct SearchMenu: NSViewRepresentable {
-    @ObservedObject var model: ReaderModel
-
-    func makeNSView(context: Context) -> SearchMenuView {
-        SearchMenuView(model: model)
+extension ReaderWindowController {
+    @objc func showFind(_ sender: Any?) {
+        model.find()
     }
 
-    func updateNSView(_ view: SearchMenuView, context: Context) {
-        view.refresh()
-    }
-}
-
-final class SearchMenuView: NSView {
-    private let model: ReaderModel
-    private weak var item: NSSearchToolbarItem?
-    private var mode: SearchMode?
-    private var changes: Set<AnyCancellable> = []
-
-    init(model: ReaderModel) {
-        self.model = model
-        super.init(frame: .zero)
-        NotificationCenter.default.publisher(for: NSToolbar.willAddItemNotification)
-            .filter { [weak self] in $0.object as? NSToolbar === self?.window?.toolbar }
-            .compactMap { $0.userInfo?["item"] as? NSSearchToolbarItem }
-            .sink { [weak self] in self?._adopt($0) }
-            .store(in: &changes)
-        model.findRequested
-            .sink { [weak self] in self?.item?.beginSearchInteraction() }
-            .store(in: &changes)
+    @objc func findNext(_ sender: Any?) {
+        model.findNext()
     }
 
-    required init?(coder: NSCoder) {
-        nil
+    @objc func findPrevious(_ sender: Any?) {
+        model.findPrevious()
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
+    @objc func useSelectionForFind(_ sender: Any?) {
+        model.useSelectionForFind()
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        refresh()
+    @objc func jumpToSelection(_ sender: Any?) {
+        model.jumpToSelection()
     }
 
-    func refresh() {
-        if let found = window?.toolbar?.items.lazy.compactMap({ $0 as? NSSearchToolbarItem }).first { _adopt(found) }
-    }
-
-    private func _adopt(_ found: NSSearchToolbarItem) {
-        guard found !== item || mode != model.searchMode else { return }
-        item = found
-        mode = model.searchMode
-        let menu = NSMenu()
-        for (tag, mode) in SearchMode.allCases.enumerated() {
-            let entry = NSMenuItem(title: mode.title, action: #selector(_pick(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.tag = tag
-            entry.state = mode == self.mode ? .on : .off
-            menu.addItem(entry)
-        }
-        found.searchField.searchMenuTemplate = menu
-    }
-
-    @objc private func _pick(_ sender: NSMenuItem) {
-        model.searchMode = SearchMode.allCases[sender.tag]
+    @objc func searchMode(_ sender: NSMenuItem) {
+        model.searchMode = SearchMode(tag: sender.tag)
     }
 }

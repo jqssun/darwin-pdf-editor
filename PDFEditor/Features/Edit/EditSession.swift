@@ -9,12 +9,12 @@ enum EditTool: String, CaseIterable, Identifiable {
         self
     }
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .text: "Text"
-        case .image: "Image"
-        case .link: "Link"
-        case .redact: "Redact"
+        case .text: String(localized: "Text")
+        case .image: String(localized: "Image")
+        case .link: String(localized: "Link")
+        case .redact: String(localized: "Redact")
         }
     }
 

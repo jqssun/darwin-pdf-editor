@@ -59,13 +59,12 @@ struct InspectorView: View {
 private struct FileInfoView: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
-    @Environment(\.documentConfiguration) private var config
 
     var body: some View {
         let doc = editor.doc
         Form {
             Section {
-                LabeledContent("File Name", value: config?.fileURL?.lastPathComponent ?? model.fileName)
+                LabeledContent("File Name", value: model.fileURL?.lastPathComponent ?? model.fileName)
                 LabeledContent("Document Type", value: UTType.pdf.localizedDescription ?? "")
             }
             Section {
@@ -120,8 +119,8 @@ private struct InfoField: View {
             .multilineTextAlignment(.trailing)
             .focused($focused)
             .onSubmit(_commit)
-            .onChange(of: focused) { if !$1 { _commit() } }
-            .onChange(of: stored, initial: true) { draft = $1 }
+            .onChange(of: focused) { if !$0 { _commit() } }
+            .task(id: stored) { draft = stored }
             .onDisappear(perform: _commit)
     }
 

@@ -87,7 +87,7 @@ final class AnnotationOverlay: PageCanvas {
     let marks = MarkOverlay(.search)
     let decor = MarkOverlay(.tool)
     private var pending: _Geometry?
-    private var link: CADisplayLink?
+    private var link: FrameLink?
 
     override var isPending: Bool {
         pending != nil
@@ -124,9 +124,7 @@ final class AnnotationOverlay: PageCanvas {
         pending = _Geometry(frame: frame, origin: origin, zoom: zoom)
         guard !waiting else { return }
         if zoom != self.zoom, !frame.isEmpty, layer?.contents != nil {
-            let link = displayLink(target: self, selector: #selector(_refresh(_:)))
-            link.add(to: .main, forMode: .common)
-            self.link = link
+            link = FrameLink(self, tick: _refresh)
         } else {
             _apply(redraw: false)
         }
@@ -134,12 +132,12 @@ final class AnnotationOverlay: PageCanvas {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil, let link { _refresh(link) }
+        if window == nil, link != nil { _refresh() }
     }
 
-    @objc private func _refresh(_ link: CADisplayLink) {
-        link.invalidate()
-        self.link = nil
+    private func _refresh() {
+        link?.invalidate()
+        link = nil
         _apply(redraw: true)
     }
 

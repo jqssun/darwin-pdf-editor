@@ -49,20 +49,6 @@ struct SidebarView: View {
     }
 }
 
-struct ViewModeMenu: View {
-    @ObservedObject var model: ReaderModel
-
-    var body: some View {
-        Toggle("Contact Sheet", isOn: Binding { model.contactSheet } set: { _ in model.toggleContactSheet() })
-            .keyboardShortcut("6", modifiers: [.command, .option])
-        Divider()
-        ForEach(Array(PageDisplay.allCases.enumerated()), id: \.element) { offset, display in
-            Toggle(display.title, isOn: Binding { model.display == display } set: { _ in model.display = display })
-                .keyboardShortcut(KeyEquivalent(Character(String(offset + 1))), modifiers: .command)
-        }
-    }
-}
-
 private struct ThumbnailList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
@@ -77,10 +63,10 @@ private struct ThumbnailList: View {
                     .padding(4)
             }
             .listStyle(.sidebar)
-            .onChange(of: model.currentPage, initial: true) { proxy.scrollTo($1) }
+            .task(id: model.currentPage) { proxy.scrollTo(model.currentPage) }
         }
-        .onChange(of: model.documentGeneration, initial: true) { feed.attach(model, scale: scale) }
-        .onChange(of: scale) { feed.attach(model, scale: $1) }
+        .task(id: model.documentGeneration) { feed.attach(model, scale: scale) }
+        .onChange(of: scale) { feed.attach(model, scale: $0) }
     }
 
     private var _selection: Binding<Int?> {
@@ -206,7 +192,7 @@ private struct OutlineList: View {
         } else {
             List(roots, children: \.branches, selection: $selection) { Text($0.title) }
                 .listStyle(.sidebar)
-                .onChange(of: selection) { _, id in
+                .onChange(of: selection) { id in
                     let item = roots.flatMap(\.flattened).first { $0.id == id }
                     if let page = item?.page(in: editor.doc) { model.reveal(page: page) }
                 }
@@ -230,7 +216,7 @@ private struct AnnotationList: View {
                         MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
                     }
                     .onDeleteCommand { editor.pointer.delete(editor: editor) }
-                    .onChange(of: editor.pointer.selection, initial: true) { if let first = $1.first { proxy.scrollTo(first) } }
+                    .task(id: editor.pointer.selection) { if let first = editor.pointer.selection.first { proxy.scrollTo(first) } }
             }
         }
     }

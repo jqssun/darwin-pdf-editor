@@ -35,14 +35,14 @@ enum FormsTool: CaseIterable, Identifiable {
         self
     }
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .text: "Text"
-        case .signature: "Signature"
-        case .date: "Date"
-        case .checkmark: "Checkmark"
-        case .cross: "Cross"
-        case .image: "Image"
+        case .text: String(localized: "Text")
+        case .signature: String(localized: "Signature")
+        case .date: String(localized: "Date")
+        case .checkmark: String(localized: "Checkmark")
+        case .cross: String(localized: "Cross")
+        case .image: String(localized: "Image")
         }
     }
 

@@ -35,16 +35,6 @@ struct MeasureOptions: View {
     }
 }
 
-struct MeasureMenu: View {
-    let editor: DocumentEditor
-
-    var body: some View {
-        ForEach(MeasureTool.allCases) { tool in
-            Button(tool.title) { editor.session(MeasureSession.self).select(tool) }
-        }
-    }
-}
-
 private struct CalibrateBanner: View {
     let editor: DocumentEditor
     @ObservedObject var session: MeasureSession

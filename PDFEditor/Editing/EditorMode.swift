@@ -11,38 +11,24 @@ enum EditorMode: CaseIterable, Identifiable {
         self
     }
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .annotate: "Annotate"
-        case .edit: "Edit"
-        case .forms: "Forms"
-        case .scan: "Scan"
-        case .measure: "Measure"
+        case .annotate: String(localized: "Annotate")
+        case .edit: String(localized: "Edit")
+        case .forms: String(localized: "Forms")
+        case .scan: String(localized: "Scan")
+        case .measure: String(localized: "Measure")
         }
     }
 
-    var help: LocalizedStringKey {
+    var help: String {
         switch self {
-        case .annotate: "Annotation tools"
-        case .edit: "Edit tools"
-        case .forms: "Form tools"
-        case .scan: "Scan tools"
-        case .measure: "Measure tools"
+        case .annotate: String(localized: "Annotation tools")
+        case .edit: String(localized: "Edit tools")
+        case .forms: String(localized: "Form tools")
+        case .scan: String(localized: "Scan tools")
+        case .measure: String(localized: "Measure tools")
         }
-    }
-}
-
-struct ModePicker: View {
-    @ObservedObject var editor: DocumentEditor
-
-    var body: some View {
-        Picker("Mode", selection: Binding(get: { editor.mode }, set: { editor.choose($0) })) {
-            ForEach(EditorMode.allCases) { mode in
-                Text(mode.title).help(mode.help).tag(Optional(mode))
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
     }
 }
 

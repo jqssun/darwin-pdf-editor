@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import QuartzCore
-import SwiftUI
 
 final class CenteringClipView: NSClipView {
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
@@ -134,9 +133,8 @@ final class DocumentView: NSView {
     private var pendingDetails: [Int: RenderRequest] = [:]
     private var throttle = ScrollThrottle()
     private var settleTimer: Timer?
-    private var resized: AnyCancellable?
     private var zoomAnimation: ZoomAnimation?
-    private var zoomLink: CADisplayLink?
+    private var zoomLink: FrameLink?
     private var zoomDeadline: Timer?
     private var anchor: CGPoint?
     private var isRelayouting = false
@@ -177,12 +175,6 @@ final class DocumentView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
-        resized = window.map {
-            NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: $0)
-                .compactMap { $0.object as? NSWindow }
-                .filter { !$0.styleMask.contains(.fullScreen) }
-                .sink { ReaderModel.windowSize = $0.contentRect(forFrameRect: $0.frame).size }
-        }
         viewportChanged()
     }
 
@@ -489,9 +481,7 @@ final class DocumentView: NSView {
             _advanceZoom(progress: 1)
             return
         }
-        let link = displayLink(target: self, selector: #selector(_stepZoom(_:)))
-        link.add(to: .main, forMode: .common)
-        zoomLink = link
+        zoomLink = FrameLink(self, tick: _stepZoom)
         let deadline = Timer(timeInterval: Self.zoomDuration + 0.1, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?._advanceZoom(progress: 1)
@@ -501,11 +491,8 @@ final class DocumentView: NSView {
         zoomDeadline = deadline
     }
 
-    @objc private func _stepZoom(_ link: CADisplayLink) {
-        guard let animation = zoomAnimation else {
-            link.invalidate()
-            return
-        }
+    private func _stepZoom() {
+        guard let animation = zoomAnimation else { return }
         _advanceZoom(progress: min(1, (CACurrentMediaTime() - animation.start) / Self.zoomDuration))
     }
 
@@ -930,10 +917,8 @@ extension DocumentView: PageHosting {
     }
 }
 
-struct DocumentScrollRepresentable: NSViewRepresentable {
-    @ObservedObject var model: ReaderModel
-
-    func makeNSView(context: Context) -> DocumentScrollView {
+extension DocumentScrollView {
+    static func reader() -> DocumentScrollView {
         let scroll = DocumentScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -960,9 +945,5 @@ struct DocumentScrollRepresentable: NSViewRepresentable {
             document?.turnPage(with: $0) == true
         }
         return scroll
-    }
-
-    func updateNSView(_ scroll: DocumentScrollView, context: Context) {
-        (scroll.documentView as? DocumentView)?.sync(to: model)
     }
 }

@@ -1,36 +1,50 @@
 import AppKit
-import SwiftUI
 
-struct ScanCommands: Commands {
-    @Environment(\.newDocument) private var newDocument
-
-    var body: some Commands {
-        let open = _open
-        let _ = ContinuityCamera.shared.install(open: open)
-        CommandGroup(after: .newItem) {
-            Button("New from Clipboard") {
-                guard let data = ImagePDF.make(from: .general) else { return NSSound.beep() }
-                open(data)
-            }
-            Button("New from Images…") {
-                let urls = ImagePicker.urls(message: String(localized: "Select images to turn into PDF."), multiple: true)
-                guard !urls.isEmpty, let data = ImagePDF.make(urls: urls) else { return }
-                open(data)
-            }
-        }
+@MainActor
+enum ScanCommands {
+    static var nodes: [MenuNode] {
+        let device = NSMenuItem()
+        device.identifier = NSMenuItem.importFromDeviceIdentifier
+        return [
+            .command(String(localized: "New from Clipboard"), #selector(PDFEditorApp.newFromClipboard(_:))),
+            .command(String(localized: "New from Images…"), #selector(PDFEditorApp.newFromImages(_:))),
+            .system(device)
+        ]
     }
 
-    private func _open(_ data: Data) {
-        newDocument { PDFFileDocument(data: data) }
+    static func open(_ data: Data) {
+        let controller = NSDocumentController.shared
+        guard let type = controller.defaultType,
+              let document = try? controller.makeUntitledDocument(ofType: type) as? PDFFileDocument else { return }
+        document.data = data
+        controller.addDocument(document)
+        document.makeWindowControllers()
+        document.showWindows()
     }
 }
 
-struct ScanMenu: View {
-    let editor: DocumentEditor
+@MainActor
+enum ScanMenu {
+    static var nodes: [MenuNode] {
+        ScanTool.allCases.map { .command($0.name, #selector(ReaderWindowController.scanTool(_:)), tag: $0.tag) }
+    }
+}
 
-    var body: some View {
-        ForEach(ScanTool.allCases) { tool in
-            Button(tool.name) { editor.session(ScanSession.self).select(tool) }
-        }
+extension PDFEditorApp {
+    @objc func newFromClipboard(_ sender: Any?) {
+        guard let data = ImagePDF.make(from: .general) else { return NSSound.beep() }
+        ScanCommands.open(data)
+    }
+
+    @objc func newFromImages(_ sender: Any?) {
+        let urls = ImagePicker.urls(message: String(localized: "Select images to turn into PDF."), multiple: true)
+        guard !urls.isEmpty, let data = ImagePDF.make(urls: urls) else { return }
+        ScanCommands.open(data)
+    }
+}
+
+extension ReaderWindowController {
+    @objc func scanTool(_ sender: NSMenuItem) {
+        model.editor?.session(ScanSession.self).select(ScanTool(tag: sender.tag))
     }
 }

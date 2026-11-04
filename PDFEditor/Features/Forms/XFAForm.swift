@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 struct XFAForm {
     enum Kind {
@@ -310,26 +309,15 @@ private extension XMLElement {
     }
 }
 
-struct XFABinding: ViewModifier {
-    let editor: DocumentEditor?
-    @State private var notice: XFAForm.Notice?
+extension XFAForm.Notice {
+    var title: String {
+        self == .dynamic ? String(localized: "Dynamic XFA Form") : String(localized: "Warning")
+    }
 
-    func body(content: Content) -> some View {
-        content
-            .task(id: editor.map(ObjectIdentifier.init)) {
-                notice = editor?.formFiller.notice
-            }
-            .alert(
-                notice == .dynamic ? "Dynamic XFA Form" : "Warning",
-                isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } }),
-                presenting: notice
-            ) { _ in
-                Button("OK") {}
-            } message: { notice in
-                switch notice {
-                case .dynamic: Text("This dynamic XFA form can only be shown and filled in Adobe Acrobat or Adobe Reader.")
-                case .unsaved: Text("Form data can't be saved in this file's XFA structure. Re-save it in Adobe LiveCycle Designer.")
-                }
-            }
+    var message: String {
+        switch self {
+        case .dynamic: String(localized: "This dynamic XFA form can only be shown and filled in Adobe Acrobat or Adobe Reader.")
+        case .unsaved: String(localized: "Form data can't be saved in this file's XFA structure. Re-save it in Adobe LiveCycle Designer.")
+        }
     }
 }

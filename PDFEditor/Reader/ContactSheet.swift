@@ -1,23 +1,5 @@
 import AppKit
 import Combine
-import SwiftUI
-
-struct ContactSheet: NSViewRepresentable {
-    @ObservedObject var model: ReaderModel
-    @ObservedObject var editor: DocumentEditor
-
-    func makeCoordinator() -> ContactGrid {
-        ContactGrid()
-    }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        context.coordinator.scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.sync(model)
-    }
-}
 
 @MainActor
 final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {

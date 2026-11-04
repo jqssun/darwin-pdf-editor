@@ -1,28 +1,47 @@
+import AppKit
 import SwiftUI
 
 @main
-struct PDFEditorApp: App {
-    var body: some Scene {
-        DocumentGroup(newDocument: { PDFFileDocument() }) { file in
-            ReaderView(
-                document: file.document,
-                name: file.fileURL?.deletingPathExtension().lastPathComponent ?? String(localized: "Untitled")
-            )
-            .frame(minWidth: 720, minHeight: 480)
+@MainActor
+final class PDFEditorApp: NSObject, NSApplicationDelegate {
+    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ProcessInfo.processInfo.processName
+
+    private lazy var settings = Self._settings()
+
+    static func main() {
+        let delegate = PDFEditorApp()
+        NSApplication.shared.delegate = delegate
+        withExtendedLifetime(delegate) {
+            _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
         }
-        .defaultWindowPlacement { _, _ in WindowPlacement(size: ReaderModel.windowSize) }
-        .commands {
-            InspectorCommands()
-            EditorCommands()
-            ToolsCommands()
-            EditCommands()
-            FindCommands()
-            ExportCommands()
-            ScanCommands()
-        }
-        Settings {
-            SettingsView()
-        }
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = MainMenu.make()
+        ContinuityCamera.shared.install(open: ScanCommands.open)
+    }
+
+    func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        NSDocumentController.shared.openDocument(nil)
+        return true
+    }
+
+    @objc func showSettings(_ sender: Any?) {
+        settings.makeKeyAndOrderFront(nil)
+    }
+
+    private static func _settings() -> NSWindow {
+        let host = NSHostingController(rootView: SettingsView())
+        host.sizingOptions = .preferredContentSize
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.title = String(localized: "\(name) Settings")
+        window.tabbingMode = .disallowed
+        window.collectionBehavior = [.fullScreenNone, .fullScreenDisallowsTiling]
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.setFrameAutosaveName("PDFEditor.settings")
+        return window
     }
 }
 
@@ -38,79 +57,10 @@ struct SettingsView: View {
             )
             .font(.footnote)
             .foregroundStyle(PrivateKey.isValid(draft) ? Color.secondary : Color.red)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 380)
-        .onChange(of: draft) { if PrivateKey.isValid($1) { prefix = $1 } }
-    }
-}
-
-struct EditorCommands: Commands {
-    @FocusedObject private var model: ReaderModel?
-
-    var body: some Commands {
-        CommandGroup(before: .toolbar) {
-            if let model {
-                ViewModeMenu(model: model)
-                Divider()
-            }
-        }
-        CommandGroup(after: .toolbar) {
-            Button("Zoom In") { model?.zoomIn() }
-                .keyboardShortcut("=")
-            Button("Zoom Out") { model?.zoomOut() }
-                .keyboardShortcut("-")
-            Button("Actual Size") { model?.setZoom(1) }
-                .keyboardShortcut("0")
-            Button("Fit Width") { model?.fitWidth() }
-                .keyboardShortcut("9")
-            Button("Fit Page") { model?.fitPage() }
-                .keyboardShortcut("8")
-            Divider()
-            ForEach(EditorMode.allCases) { mode in
-                Button(mode.title) { model?.editor?.choose(mode) }
-            }
-            Button("Hide Tools") { model?.editor?.choose(nil) }
-        }
-    }
-}
-
-struct ToolsCommands: Commands {
-    @FocusedObject private var editor: DocumentEditor?
-    @FocusedObject private var model: ReaderModel?
-
-    var body: some Commands {
-        CommandMenu("Tools") {
-            ForEach(EditorMode.allCases) { mode in
-                Menu(mode.title) {
-                    if let editor { _items(mode, editor) }
-                }
-                .disabled(editor == nil)
-            }
-            Divider()
-            Menu("Arrange") {
-                if let editor { ArrangeMenu(editor: editor) }
-            }
-            .disabled(editor == nil)
-            Divider()
-            _bookmark
-        }
-    }
-
-    private var _bookmark: some View {
-        let page = model?.currentPage ?? 0
-        return Button("Add Bookmark") { editor?.bookmark([page], true) }
-            .keyboardShortcut(editor?.mode == .edit ? nil : KeyboardShortcut("d"))
-            .disabled(editor == nil || model?.contactSheet != false)
-    }
-
-    @ViewBuilder private func _items(_ mode: EditorMode, _ editor: DocumentEditor) -> some View {
-        switch mode {
-        case .annotate: AnnotateMenu(editor: editor)
-        case .edit: EditMenu(editor: editor)
-        case .forms: FormsMenu(editor: editor)
-        case .scan: ScanMenu(editor: editor)
-        case .measure: MeasureMenu(editor: editor)
-        }
+        .onChange(of: draft) { if PrivateKey.isValid($0) { prefix = $0 } }
     }
 }

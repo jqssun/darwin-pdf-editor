@@ -115,10 +115,10 @@ struct SignatureEditor: View {
         }
         .padding(20)
         .onAppear(perform: _load)
-        .onChange(of: input) { _, next in
+        .onChange(of: input) { next in
             draft.tracking = next == .trackpad
         }
-        .onChange(of: draft.tracking) { _, on in
+        .onChange(of: draft.tracking) { on in
             draft.canvas.setTrackpad(on)
             if !on, input == .trackpad {
                 input = .mouse

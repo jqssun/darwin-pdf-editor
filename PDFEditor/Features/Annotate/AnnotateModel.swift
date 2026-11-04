@@ -6,17 +6,17 @@ enum AnnotateTool: String, CaseIterable {
     case pen, eraser, text, shapes
     case note, stamp
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .highlight: "Highlight"
-        case .underline: "Underline"
-        case .strikethrough: "Strikethrough"
-        case .pen: "Pen"
-        case .eraser: "Eraser"
-        case .text: "Text"
-        case .shapes: "Shapes"
-        case .note: "Note"
-        case .stamp: "Stamp"
+        case .highlight: String(localized: "Highlight")
+        case .underline: String(localized: "Underline")
+        case .strikethrough: String(localized: "Strikethrough")
+        case .pen: String(localized: "Pen")
+        case .eraser: String(localized: "Eraser")
+        case .text: String(localized: "Text")
+        case .shapes: String(localized: "Shapes")
+        case .note: String(localized: "Note")
+        case .stamp: String(localized: "Stamp")
         }
     }
 
@@ -34,7 +34,7 @@ enum AnnotateTool: String, CaseIterable {
         }
     }
 
-    var key: KeyEquivalent? {
+    var key: String? {
         switch self {
         case .highlight: "h"
         case .underline: "u"
@@ -63,15 +63,15 @@ enum AnnotateGroup: CaseIterable {
 enum ShapeKind: String, CaseIterable {
     case rect, ellipse, polyline, polygon, line, arrow, doubleArrow
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .rect: "Rectangle"
-        case .ellipse: "Oval"
-        case .polyline: "Polyline"
-        case .polygon: "Polygon"
-        case .line: "Line"
-        case .arrow: "Arrow"
-        case .doubleArrow: "Double Arrow"
+        case .rect: String(localized: "Rectangle")
+        case .ellipse: String(localized: "Oval")
+        case .polyline: String(localized: "Polyline")
+        case .polygon: String(localized: "Polygon")
+        case .line: String(localized: "Line")
+        case .arrow: String(localized: "Arrow")
+        case .doubleArrow: String(localized: "Double Arrow")
         }
     }
 
@@ -87,7 +87,7 @@ enum ShapeKind: String, CaseIterable {
         }
     }
 
-    var key: KeyEquivalent? {
+    var key: String? {
         switch self {
         case .rect: "r"
         case .ellipse: "o"

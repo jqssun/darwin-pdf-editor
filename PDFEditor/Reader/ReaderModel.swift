@@ -8,11 +8,11 @@ enum PageDisplay: String, CaseIterable {
     case single
     case twoPages
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .continuous: "Continuous Scroll"
-        case .single: "Single Page"
-        case .twoPages: "Two Pages"
+        case .continuous: String(localized: "Continuous Scroll")
+        case .single: String(localized: "Single Page")
+        case .twoPages: String(localized: "Two Pages")
         }
     }
 }
@@ -27,14 +27,10 @@ struct Reveal {
 final class ReaderModel: ObservableObject {
     static let zoomKey = "PDFEditor.reader.fitFactor"
     static let displayKey = "PDFEditor.reader.display"
-    nonisolated static let windowKey = "PDFEditor.reader.window"
-
-    nonisolated static var windowSize: CGSize? {
-        get { UserDefaults.standard.string(forKey: windowKey).map(NSSizeFromString) }
-        set { UserDefaults.standard.set(newValue.map(NSStringFromSize), forKey: windowKey) }
-    }
+    static let zoomStyle = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0))
 
     @Published private(set) var fileName = ""
+    @Published var fileURL: URL?
     @Published private(set) var pageCount = 0
     @Published private(set) var frames: [PageFrame] = []
     @Published private(set) var contentSize = CGSize.zero
@@ -66,6 +62,7 @@ final class ReaderModel: ObservableObject {
     var viewportSize: CGSize = .zero {
         didSet { if unfitted { _fitStored() } }
     }
+
     private var unfitted = false
     private var pendingReveal: Reveal?
 
@@ -108,7 +105,7 @@ final class ReaderModel: ObservableObject {
     }
 
     var zoomText: String {
-        Double(zoom).formatted(.percent.precision(.fractionLength(0)))
+        Double(zoom).formatted(Self.zoomStyle)
     }
 
     var statusLine: String {

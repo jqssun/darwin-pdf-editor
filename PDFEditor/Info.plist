@@ -19,6 +19,8 @@
 			<array>
 				<string>com.adobe.pdf</string>
 			</array>
+			<key>NSDocumentClass</key>
+			<string>$(PRODUCT_MODULE_NAME).PDFFileDocument</string>
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
@@ -38,6 +40,8 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>14.0</string>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
 </dict>
 </plist>
