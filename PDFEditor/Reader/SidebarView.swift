@@ -112,10 +112,10 @@ final class ThumbnailFeed: ObservableObject {
 
     let delivered = PassthroughSubject<Int, Never>()
     private let token = DeliveryToken()
-    private let store = RenderStore(thumbnailBytes: 16 << 20, detailBytes: 0)
+    private var store: RenderStore?
     private var shown: Set<Int> = []
     private var scheduler: ViewportScheduler?
-    private var scale: CGFloat = 1
+    private var scale: CGFloat?
     private weak var model: ReaderModel?
     private var changes: AnyCancellable?
 
@@ -127,16 +127,18 @@ final class ThumbnailFeed: ObservableObject {
 
     func attach(_ model: ReaderModel, scale: CGFloat) {
         guard let file = model.file else { return }
+        if self.scale.map({ $0 != scale }) == true { model.sheet.thumbnails.removeAll { _ in true } }
         self.model = model
         self.scale = scale
+        store = model.sheet
         scheduler?.cancelAll()
-        store.thumbnails.removeAll { _ in true }
-        scheduler = ViewportScheduler(renderer: file, cache: store)
+        scheduler = ViewportScheduler(renderer: file, cache: model.sheet)
         changes = model.editor?.pageChanged.sink { [weak self] index in
             guard let self, shown.contains(index) else { return }
             delivered.send(index)
         }
         _request()
+        shown.forEach(delivered.send)
     }
 
     func show(_ index: Int) -> CGImage? {
@@ -159,7 +161,7 @@ final class ThumbnailFeed: ObservableObject {
     }
 
     func image(_ index: Int) -> CGImage? {
-        guard let content = store.image(for: .thumbnail(page: index)) else { return nil }
+        guard let content = store?.image(for: .thumbnail(page: index)) else { return nil }
         guard let editor = model?.editor, let page = editor.doc.page(at: index), page.annots.contains(where: \.isVisible),
               let context = CGContext.paper(width: content.width, height: content.height) else { return content }
         let size = page.displaySize
@@ -170,7 +172,7 @@ final class ThumbnailFeed: ObservableObject {
     }
 
     private func _request() {
-        guard let model, let scheduler else { return }
+        guard let model, let scheduler, let store, let scale else { return }
         let sizes = model.pageSizes
         let jobs = shown.sorted().filter { sizes.indices.contains($0) && store.image(for: .thumbnail(page: $0)) == nil }.map {
             RenderJob(request: .thumbnail(page: $0, size: sizes[$0], box: Self.box, scale: scale), priority: .thumbnail)

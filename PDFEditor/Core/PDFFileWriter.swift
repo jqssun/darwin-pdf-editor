@@ -10,9 +10,14 @@ extension PDFStore {
     }
 
     func data() -> Data {
-        guard let reader, let start = reader.startxref else { return rewritten() }
-        if _changed(since: reader).isEmpty, trailer == reader.trailer { return reader.bytes }
-        return _appended(to: reader, previous: start)
+        let parts = parts()
+        return parts.dropFirst().reduce(parts[0], +)
+    }
+
+    func parts() -> [Data] {
+        guard let reader, let start = reader.startxref else { return [rewritten()] }
+        if _changed(since: reader).isEmpty, trailer == reader.trailer { return [reader.bytes] }
+        return [reader.bytes, _update(to: reader, previous: start)]
     }
 
     func saved() -> Data {
@@ -76,23 +81,24 @@ extension PDFStore {
         return out
     }
 
-    private func _appended(to reader: PDFFileReader, previous: Int) -> Data {
-        var out = reader.bytes
-        if out.last != 0x0A, out.last != 0x0D { out.append(0x0A) }
+    private func _update(to reader: PDFFileReader, previous: Int) -> Data {
+        let base = reader.bytes.count
+        var out = Data()
+        if reader.bytes.last != 0x0A, reader.bytes.last != 0x0D { out.append(0x0A) }
         let encryptNum = trailer["Encrypt"]?.ref
         var offsets: [(num: Int, offset: Int, gen: Int)] = []
         for num in _changed(since: reader) {
             guard let value = object(num) else { continue }
             let gen = generation(num)
-            offsets.append((num, out.count, gen))
+            offsets.append((num, base + out.count, gen))
             let stored = num == encryptNum ? value : reader.security?.encrypted(value, num: num, gen: gen) ?? value
             _write(stored, num: num, gen: gen, to: &out)
         }
         var tail = trailer
         tail["Size"] = .int(max(reader.size, (offsets.map(\.num).max() ?? 0) + 1))
         tail["Prev"] = .int(previous)
-        tail["ID"] = _id(after: out.count, keeping: true)
-        let start = out.count
+        tail["ID"] = _id(after: base + out.count, keeping: true)
+        let start = base + out.count
         if reader.usesStreams {
             let num = tail["Size"]?.int ?? reader.size
             offsets.append((num, start, 0))

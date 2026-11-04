@@ -277,12 +277,11 @@ final class DocumentEditor: ObservableObject {
         if tree { doc.reload() }
         var content = tree
         var pages: Set<Int> = []
-        let keys = ["Contents", "Resources", "MediaBox", "CropBox", "Rotate", "UserUnit"]
         for num in touched {
             let old = previous.previous(num, in: store)?.dict
             let new = store.object(num)?.dict
             if let page = doc.page(num: num) {
-                if keys.contains(where: { old?[$0] != new?[$0] }) { content = true }
+                if Page.drawn.contains(where: { old?[$0] != new?[$0] }) { content = true }
                 if let index = page.index { pages.insert(index) }
             } else if let index = doc.owner(of: num)?.index {
                 pages.insert(index)

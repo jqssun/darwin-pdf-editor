@@ -53,6 +53,18 @@ final class RenderCache: @unchecked Sendable {
         _trim()
     }
 
+    func keeping(_ moves: [Int: Int]) -> RenderCache {
+        lock.lock()
+        defer { lock.unlock() }
+        let kept = RenderCache(budget: budget)
+        var entry = leastRecent
+        while let current = entry {
+            if let page = moves[current.key.page] { kept.insert(current.image, for: current.key.moved(to: page)) }
+            entry = current.next
+        }
+        return kept
+    }
+
     func removeAll(where shouldRemove: (RenderKey) -> Bool) {
         lock.lock()
         defer { lock.unlock() }
@@ -112,9 +124,17 @@ final class RenderStore: Sendable {
     let thumbnails: RenderCache
     let details: RenderCache
 
-    init(thumbnailBytes: Int = 32 << 20, detailBytes: Int = 64 << 20) {
-        thumbnails = RenderCache(budget: thumbnailBytes)
-        details = RenderCache(budget: detailBytes)
+    convenience init(thumbnailBytes: Int = 32 << 20, detailBytes: Int = 64 << 20) {
+        self.init(thumbnails: RenderCache(budget: thumbnailBytes), details: RenderCache(budget: detailBytes))
+    }
+
+    private init(thumbnails: RenderCache, details: RenderCache) {
+        self.thumbnails = thumbnails
+        self.details = details
+    }
+
+    func keeping(_ moves: [Int: Int]) -> RenderStore {
+        RenderStore(thumbnails: thumbnails.keeping(moves), details: details.keeping(moves))
     }
 
     func image(for key: RenderKey) -> CGImage? {

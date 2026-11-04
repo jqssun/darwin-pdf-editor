@@ -136,6 +136,33 @@ struct ExportActions {
         }
     }
 
+    func extract(_ data: Data, name: String) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        Task {
+            guard let url = await _destination(panel, name: name) else { return }
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                _fail(error)
+            }
+        }
+    }
+
+    func pickDocument() async -> Doc? {
+        let open = NSOpenPanel()
+        open.allowedContentTypes = [.pdf]
+        open.prompt = String(localized: "Add")
+        guard await _run(open) == .OK, let url = open.url else { return nil }
+        do {
+            guard let data = try? Data(contentsOf: url) else { throw ExportError.mergeFailed }
+            return try await _unlock(data, name: url.lastPathComponent).0
+        } catch {
+            _fail(error)
+            return nil
+        }
+    }
+
     private func _unlock(_ data: Data, name: String) async throws -> (Doc, String) {
         do {
             return try (Doc(data: data), "")

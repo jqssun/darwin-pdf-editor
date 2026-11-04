@@ -191,21 +191,28 @@ final class PDFStore: PDFObjects {
         logs[last].values[num] = .some(edits[num])
     }
 
-    func copy(_ value: PDFValue, from source: PDFObjects, map: inout [Int: Int], skip: Set<String> = []) -> PDFValue {
+    func copy(
+        _ value: PDFValue,
+        from source: PDFObjects,
+        map: inout [Int: Int],
+        skip: Set<String> = [],
+        stop: Set<Int> = []
+    ) -> PDFValue {
         switch value {
         case let .ref(num, _):
             if let mapped = map[num] { return .ref(mapped, 0) }
+            guard !stop.contains(num) else { return .null }
             let ref = add(.null)
             let mapped = ref.ref ?? 0
             map[num] = mapped
-            set(mapped, copy(source.object(num) ?? .null, from: source, map: &map, skip: skip))
+            set(mapped, copy(source.object(num) ?? .null, from: source, map: &map, skip: skip, stop: stop))
             return ref
         case let .array(items):
-            return .array(items.map { copy($0, from: source, map: &map, skip: skip) })
+            return .array(items.map { copy($0, from: source, map: &map, skip: skip, stop: stop) })
         case let .dict(entries):
-            return .dict(_copy(entries, from: source, map: &map, skip: skip))
+            return .dict(_copy(entries, from: source, map: &map, skip: skip, stop: stop))
         case let .stream(entries, data):
-            return .stream(_copy(entries, from: source, map: &map, skip: skip), data)
+            return .stream(_copy(entries, from: source, map: &map, skip: skip, stop: stop), data)
         default:
             return value
         }
@@ -216,12 +223,16 @@ final class PDFStore: PDFObjects {
         return copy(value, from: source, map: &map, skip: skip)
     }
 
-    private func _copy(_ entries: [String: PDFValue], from source: PDFObjects, map: inout [Int: Int], skip: Set<String>)
-        -> [String: PDFValue]
-    {
+    private func _copy(
+        _ entries: [String: PDFValue],
+        from source: PDFObjects,
+        map: inout [Int: Int],
+        skip: Set<String>,
+        stop: Set<Int>
+    ) -> [String: PDFValue] {
         var out: [String: PDFValue] = [:]
         for (key, item) in entries where !skip.contains(key) {
-            out[key] = copy(item, from: source, map: &map, skip: skip)
+            out[key] = copy(item, from: source, map: &map, skip: skip, stop: stop)
         }
         return out
     }

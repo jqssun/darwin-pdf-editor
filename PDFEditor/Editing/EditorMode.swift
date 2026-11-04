@@ -42,10 +42,16 @@ struct ModeToolbar: View {
                 Divider()
                 FlowLayout { ModeOptions(editor: editor) }
             }
-            .menuStyle(.borderlessButton)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
+            .toolStrip()
         }
+    }
+}
+
+extension View {
+    func toolStrip() -> some View {
+        menuStyle(.borderlessButton)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
     }
 }
 

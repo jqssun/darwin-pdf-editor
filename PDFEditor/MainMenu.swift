@@ -74,7 +74,14 @@ enum MainMenu {
             .command(String(localized: "Select All"), #selector(NSText.selectAll(_:)), key: "a")
         ]
             + EditCommands.nodes
-            + [.divider, .submenu(String(localized: "Find"), validate: #selector(ReaderWindowController.showFind(_:)), FindCommands.nodes)]
+            + [
+                .divider,
+                .command(String(localized: "Insert Blank Page"), #selector(ReaderWindowController.insertBlankPage(_:))),
+                .command(String(localized: "Rotate Current Page Left"), #selector(ReaderWindowController.rotatePageLeft(_:)), key: "l"),
+                .command(String(localized: "Rotate Current Page Right"), #selector(ReaderWindowController.rotatePageRight(_:)), key: "r"),
+                .divider,
+                .submenu(String(localized: "Find"), validate: #selector(ReaderWindowController.showFind(_:)), FindCommands.nodes)
+            ]
     }
 
     private static var _view: [MenuNode] {

@@ -341,7 +341,7 @@ final class DocumentView: NSView {
     }
 
     func apply(_ key: RenderKey, duration: TimeInterval) {
-        guard let model, let image = model.cache.image(for: key) else { return }
+        guard let model, generation == model.documentGeneration, let image = model.cache.image(for: key) else { return }
         switch key {
         case let .thumbnail(index):
             pages[index]?.thumbnail = image

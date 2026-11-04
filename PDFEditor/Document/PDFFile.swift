@@ -5,16 +5,21 @@ import os
 final class PDFFile: PageRendering, @unchecked Sendable {
     let isLocked: Bool
 
-    private let data: Data
+    private let provider: CGDataProvider
     private let password: String
     private var document: CGPDFDocument
     private let queue = DispatchQueue(label: "pdfeditor.pdf")
 
-    init?(data: Data, password: String = "") {
+    convenience init?(data: Data, password: String = "") {
+        self.init(parts: [data], password: password)
+    }
+
+    init?(parts: [Data], password: String = "") {
         let signpost = OSSignposter.reader.beginInterval("DocumentOpen", id: OSSignposter.reader.makeSignpostID())
         defer { OSSignposter.reader.endInterval("DocumentOpen", signpost) }
-        guard let document = CGPDFDocument.open(data, password: password) else { return nil }
-        self.data = data
+        guard let provider = CGDataProvider.joined(parts),
+              let document = CGPDFDocument.open(provider, password: password) else { return nil }
+        self.provider = provider
         self.password = password
         self.document = document
         isLocked = document.isEncrypted && !document.isUnlocked
@@ -28,7 +33,7 @@ final class PDFFile: PageRendering, @unchecked Sendable {
 
     func reopen() {
         queue.async { [self] in
-            if let fresh = CGPDFDocument.open(data, password: password) {
+            if let fresh = CGPDFDocument.open(provider, password: password) {
                 document = fresh
             }
         }
@@ -58,6 +63,46 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         context.clip(to: page.getBoxRect(.cropBox))
         context.drawPDFPage(page)
         return context.makeImage()
+    }
+}
+
+private final class Segments {
+    let parts: [Data]
+    let count: Int
+
+    init(_ parts: [Data]) {
+        self.parts = parts
+        count = parts.reduce(0) { $0 + $1.count }
+    }
+
+    func read(into buffer: UnsafeMutableRawPointer, at position: Int, count wanted: Int) -> Int {
+        var start = 0, done = 0
+        for part in parts {
+            let offset = position + done - start
+            if offset >= 0, offset < part.count, done < wanted {
+                let take = min(wanted - done, part.count - offset)
+                part.withUnsafeBytes { (buffer + done).copyMemory(from: $0.baseAddress! + offset, byteCount: take) }
+                done += take
+            }
+            start += part.count
+        }
+        return done
+    }
+}
+
+private extension CGDataProvider {
+    static func joined(_ parts: [Data]) -> CGDataProvider? {
+        let segments = Segments(parts)
+        var callbacks = CGDataProviderDirectCallbacks(
+            version: 0,
+            getBytePointer: nil,
+            releaseBytePointer: nil,
+            getBytesAtPosition: { info, buffer, position, count in
+                Unmanaged<Segments>.fromOpaque(info!).takeUnretainedValue().read(into: buffer, at: Int(position), count: count)
+            },
+            releaseInfo: { info in Unmanaged<Segments>.fromOpaque(info!).release() }
+        )
+        return CGDataProvider(directInfo: Unmanaged.passRetained(segments).toOpaque(), size: off_t(segments.count), callbacks: &callbacks)
     }
 }
 

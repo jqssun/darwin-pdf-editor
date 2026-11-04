@@ -31,7 +31,13 @@ final class ReaderModel: ObservableObject {
 
     @Published private(set) var fileName = ""
     @Published var fileURL: URL?
-    @Published private(set) var pageCount = 0
+    @Published private(set) var pageCount = 0 {
+        didSet {
+            if let last = selection.last, last >= pageCount { selection = selection.filteredIndexSet { $0 < pageCount } }
+        }
+    }
+
+    @Published var selection = IndexSet()
     @Published private(set) var frames: [PageFrame] = []
     @Published private(set) var contentSize = CGSize.zero
     @Published private(set) var zoom: CGFloat
@@ -70,6 +76,8 @@ final class ReaderModel: ObservableObject {
     private var editorChanges: Set<AnyCancellable> = []
     private(set) var documentGeneration = 0
     private(set) var cache = RenderStore()
+    private(set) var sheet = RenderStore(thumbnailBytes: 16 << 20, detailBytes: 0)
+    private var drawings: [Int: (index: Int, drawing: [PDFValue?])] = [:]
     private(set) var pageSizes: [CGSize] = []
     private var rows: [Range<Int>] = []
     private(set) var scheduler: ViewportScheduler?
@@ -212,7 +220,21 @@ final class ReaderModel: ObservableObject {
 
     func toggleContactSheet() {
         contactSheet.toggle()
-        if !contactSheet { reveal(page: currentPage) }
+        if contactSheet {
+            selection = [currentPage]
+        } else {
+            reveal(page: currentPage)
+        }
+    }
+
+    var pageTools: PageTools? {
+        editor.map { PageTools(model: self, editor: $0) }
+    }
+
+    func select(_ pages: IndexSet) {
+        guard contactSheet else { return }
+        selection = pages
+        if let first = pages.first { noteVisiblePage(first) }
     }
 
     func openPage(_ page: Int) {
@@ -228,7 +250,9 @@ final class ReaderModel: ObservableObject {
         editor?.close()
         editor = nil
         file = nil
-        cache = RenderStore()
+        drawings = [:]
+        cache = cache.keeping([:])
+        sheet = sheet.keeping([:])
     }
 
     func relieveMemory() {
@@ -273,7 +297,8 @@ final class ReaderModel: ObservableObject {
     }
 
     private func adopt(_ opened: PDFFile, name: String, editor: DocumentEditor) {
-        _install(opened, sizes: editor.doc.pages.map(\.displaySize))
+        drawings = [:]
+        _install(opened, pages: editor.doc.pages)
         unfitted = true
         _fitStored()
         self.editor = editor
@@ -294,15 +319,20 @@ final class ReaderModel: ObservableObject {
         lastError = nil
     }
 
-    private func _install(_ opened: PDFFile, sizes: [CGSize]) {
+    private func _install(_ opened: PDFFile, pages: [Page]) {
+        let drawn = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1.num, (index: $0, drawing: $1.drawing)) })
+        let moves = drawn.reduce(into: [Int: Int]()) { moves, page in
+            if let old = drawings[page.key], old.drawing == page.value.drawing { moves[old.index] = page.value.index }
+        }
+        drawings = drawn
         documentGeneration += 1
         file = opened
-        pageCount = sizes.count
-        let fresh = RenderStore()
-        cache = fresh
+        pageCount = pages.count
         scheduler?.cancelAll()
-        scheduler = ViewportScheduler(renderer: opened, cache: fresh)
-        pageSizes = sizes
+        cache = cache.keeping(moves)
+        sheet = sheet.keeping(moves)
+        scheduler = ViewportScheduler(renderer: opened, cache: cache)
+        pageSizes = pages.map(\.displaySize)
         relayout()
     }
 
@@ -329,8 +359,8 @@ final class ReaderModel: ObservableObject {
     }
 
     private func reloadContent() {
-        guard let editor, let reloaded = PDFFile(data: editor.store.data(), password: password) else { return }
-        _install(reloaded, sizes: editor.doc.pages.map(\.displaySize))
+        guard let editor, let reloaded = PDFFile(parts: editor.store.parts(), password: password) else { return }
+        _install(reloaded, pages: editor.doc.pages)
     }
 
     private var _row: Int? {

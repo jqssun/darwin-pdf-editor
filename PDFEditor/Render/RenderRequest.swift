@@ -17,6 +17,13 @@ enum RenderKey: Hashable {
             page
         }
     }
+
+    func moved(to page: Int) -> RenderKey {
+        switch self {
+        case .thumbnail: .thumbnail(page: page)
+        case let .detail(_, zoomMillis, scaleTag, pixels): .detail(page: page, zoomMillis: zoomMillis, scaleTag: scaleTag, pixels: pixels)
+        }
+    }
 }
 
 struct RenderRequest {

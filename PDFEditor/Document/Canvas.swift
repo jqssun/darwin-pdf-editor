@@ -43,7 +43,11 @@ extension CGPDFDocument {
     }
 
     static func open(_ data: Data, password: String) -> CGPDFDocument? {
-        let document = open(data)
+        CGDataProvider(data: data as CFData).flatMap { open($0, password: password) }
+    }
+
+    static func open(_ provider: CGDataProvider, password: String) -> CGPDFDocument? {
+        let document = CGPDFDocument(provider)
         if let document, document.isEncrypted, !document.isUnlocked { _ = document.unlockWithPassword(password) }
         return document
     }

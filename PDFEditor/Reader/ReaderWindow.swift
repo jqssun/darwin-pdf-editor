@@ -19,6 +19,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private var editorChanges: AnyCancellable?
     private weak var editor: DocumentEditor?
     private weak var modes: NSToolbarItemGroup?
+    private weak var sheet: NSToolbarItemGroup?
     private weak var zoomField: NSTextField?
     private weak var search: NSSearchToolbarItem?
     private var scheduled = false
@@ -149,12 +150,13 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private func _sync() {
         scheduled = false
         content.sync()
+        sheet?.setSelected(model.contactSheet, at: 0)
+        modes?.isEnabled = _canPickMode
         if let zoomField, zoomField.currentEditor() == nil {
             zoomField.stringValue = model.zoomText
         }
         if model.editor !== editor {
             editor = model.editor
-            modes?.isEnabled = editor != nil
             editorChanges = editor?.$mode.sink { [weak self] mode in
                 self?.modes?.selectedIndex = mode?.tag ?? -1
             }
@@ -165,6 +167,10 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         if let error = model.lastError {
             _alert(String(localized: "Can't Open PDF"), error) { [weak self] in self?.model.lastError = nil }
         }
+    }
+
+    private var _canPickMode: Bool {
+        model.editor != nil && !model.contactSheet
     }
 
     private func _alert(_ title: String, _ message: String, done: @escaping () -> Void) {
@@ -199,13 +205,17 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
             item.title = model.showsInspector ? String(localized: "Hide Inspector") : String(localized: "Show Inspector")
         case #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomToActualSize(_:)), #selector(fitWidth(_:)),
              #selector(fitPage(_:)),
-             #selector(chooseMode(_:)), #selector(hideTools(_:)), #selector(showFind(_:)), #selector(findNext(_:)),
+             #selector(showFind(_:)), #selector(findNext(_:)),
              #selector(findPrevious(_:)), #selector(useSelectionForFind(_:)), #selector(jumpToSelection(_:)):
             break
+        case #selector(chooseMode(_:)), #selector(hideTools(_:)):
+            return !model.contactSheet
         case #selector(addBookmark(_:)):
             return model.editor != nil && !model.contactSheet
         case #selector(clearForm(_:)):
             return model.editor?.doc.fields.isEmpty == false
+        case #selector(rotatePageLeft(_:)), #selector(rotatePageRight(_:)):
+            return model.pageTools?.canEdit == true
         default:
             return model.editor != nil
         }
@@ -256,6 +266,22 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         model.editor?.bookmark([model.currentPage], true)
     }
 
+    @objc func insertBlankPage(_ sender: Any?) {
+        model.pageTools?.insert()
+    }
+
+    @objc func rotatePageLeft(_ sender: Any?) {
+        model.pageTools?.rotate(by: -90)
+    }
+
+    @objc func rotatePageRight(_ sender: Any?) {
+        model.pageTools?.rotate(by: 90)
+    }
+
+    @objc private func _toggleSheet(_ sender: NSToolbarItemGroup) {
+        if sender.isSelected(at: 0) != model.contactSheet { model.toggleContactSheet() }
+    }
+
     @objc private func _pickMode(_ sender: NSToolbarItemGroup) {
         guard sender.selectedIndex >= 0 else { return }
         model.editor?.choose(EditorMode(tag: sender.selectedIndex))
@@ -278,6 +304,7 @@ private extension NSToolbarItem.Identifier {
     static let zoom = Self("PDFEditor.zoom")
     static let zoomOut = Self("PDFEditor.zoomOut")
     static let zoomIn = Self("PDFEditor.zoomIn")
+    static let contactSheet = Self("PDFEditor.contactSheet")
     static let inspector = Self("PDFEditor.inspector")
     static let search = Self("PDFEditor.search")
 }
@@ -294,6 +321,7 @@ extension ReaderWindowController: NSToolbarDelegate {
             .zoom,
             .zoomIn,
             .space,
+            .contactSheet,
             .inspector,
             .flexibleSpace,
             .search
@@ -325,8 +353,24 @@ extension ReaderWindowController: NSToolbarDelegate {
                 item.toolTip = mode.help
             }
             group.selectedIndex = model.editor?.mode?.tag ?? -1
-            group.isEnabled = model.editor != nil
+            group.isEnabled = _canPickMode
             modes = group
+            return group
+        case .contactSheet:
+            let title = String(localized: "Contact Sheet")
+            let group = NSToolbarItemGroup(
+                itemIdentifier: id,
+                images: [NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: title)].compactMap(\.self),
+                selectionMode: .selectAny,
+                labels: [title],
+                target: self,
+                action: #selector(_toggleSheet(_:))
+            )
+            group.label = title
+            group.toolTip = title
+            group.subitems.first?.toolTip = title
+            group.setSelected(model.contactSheet, at: 0)
+            sheet = group
             return group
         case .inspector:
             return _button(id, String(localized: "Inspector"), "sidebar.right", #selector(toggleInspectorShown(_:)))

@@ -19,12 +19,15 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
         layout.sectionInset = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         grid.collectionViewLayout = layout
         grid.isSelectable = true
+        grid.allowsMultipleSelection = true
+        grid.allowsEmptySelection = true
         grid.focusRingType = .none
         grid.backgroundColors = [.windowBackgroundColor]
         grid.register(SheetItem.self, forItemWithIdentifier: SheetItem.id)
         grid.dataSource = self
         grid.delegate = self
         grid.onOpen = { [weak self] in self?.model?.openPage($0) }
+        grid.tools = { [weak self] in self?.model?.pageTools }
         grid.onWindow = { [weak self] in self?._appear() }
         scroll.documentView = grid
         scroll.hasVerticalScroller = true
@@ -39,9 +42,10 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
             _attach()
             grid.reloadData()
         }
-        let current: Set = [IndexPath(item: model.currentPage, section: 0)]
-        if grid.selectionIndexPaths != current, model.currentPage < model.pageCount {
-            grid.selectionIndexPaths = current
+        let selected = Set(model.selection.map { IndexPath(item: $0, section: 0) })
+        if grid.selectionIndexPaths != selected {
+            grid.selectionIndexPaths = selected
+            grid.scrollToItems(at: selected, scrollPosition: .nearestHorizontalEdge)
         }
     }
 
@@ -74,7 +78,16 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
     }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
-        if let index = indexPaths.first?.item { model?.noteVisiblePage(index) }
+        _note()
+        if let index = indexPaths.map(\.item).min() { model?.noteVisiblePage(index) }
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        _note()
+    }
+
+    private func _note() {
+        model?.selection = IndexSet(grid.selectionIndexPaths.map(\.item))
     }
 
     private func _attach() {
@@ -109,6 +122,7 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
 final class SheetView: NSCollectionView {
     var onOpen: ((Int) -> Void)?
     var onWindow: (() -> Void)?
+    var tools: (() -> PageTools?)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -122,10 +136,43 @@ final class SheetView: NSCollectionView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard [.carriageReturn, .enter].contains(event.specialKey), let path = selectionIndexPaths.first else {
-            return super.keyDown(with: event)
+        switch event.specialKey {
+        case .carriageReturn?, .enter?:
+            if let path = selectionIndexPaths.first { onOpen?(path.item) }
+        case .delete?, .deleteForward?:
+            tools?()?.delete()
+        default:
+            super.keyDown(with: event)
         }
-        onOpen?(path.item)
+    }
+}
+
+extension SheetView: NSMenuItemValidation {
+    @objc func copy(_ sender: Any?) {
+        tools?()?.copy()
+    }
+
+    @objc func cut(_ sender: Any?) {
+        tools?()?.cut()
+    }
+
+    @objc func paste(_ sender: Any?) {
+        tools?()?.paste()
+    }
+
+    @objc func delete(_ sender: Any?) {
+        tools?()?.delete()
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let tools = tools?() else { return false }
+        switch item.action {
+        case #selector(copy(_:)): return tools.canEdit
+        case #selector(cut(_:)), #selector(delete(_:)): return tools.canDelete
+        case #selector(paste(_:)): return PageTools.canPaste
+        case #selector(selectAll(_:)): return numberOfItems(inSection: 0) > 0
+        default: return true
+        }
     }
 }
 

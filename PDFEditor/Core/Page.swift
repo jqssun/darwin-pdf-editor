@@ -3,6 +3,7 @@ import Foundation
 
 struct Page: Hashable, Identifiable, PrivateData {
     static let inheritable = ["Resources", "MediaBox", "CropBox", "Rotate"]
+    static let drawn = ["Contents", "Resources", "MediaBox", "CropBox", "Rotate", "UserUnit"]
     static let letter = CGRect(x: 0, y: 0, width: 612, height: 792)
 
     let num: Int
@@ -38,6 +39,11 @@ struct Page: Hashable, Identifiable, PrivateData {
 
     func attribute(_ key: String) -> PDFValue? {
         dict[key] ?? doc.inherited(key, of: num)
+    }
+
+    var drawing: [PDFValue?] {
+        let own = dict
+        return Self.drawn.map { own[$0] ?? doc.inherited($0, of: num) }
     }
 
     var portable: [String: PDFValue] {

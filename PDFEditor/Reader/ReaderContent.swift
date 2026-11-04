@@ -11,6 +11,7 @@ final class ReaderContentController: NSViewController {
     private var grid: ContactGrid?
     private lazy var loading = Self._spinner()
     private weak var editor: DocumentEditor?
+    private var sheet = false
 
     init(model: ReaderModel) {
         self.model = model
@@ -57,9 +58,10 @@ final class ReaderContentController: NSViewController {
 
     func sync() {
         guard isViewLoaded else { return }
-        if model.editor !== editor {
+        if model.editor !== editor || model.contactSheet != sheet {
             editor = model.editor
-            bar.rootView = ModeBar(model: model, editor: editor)
+            sheet = model.contactSheet
+            bar.rootView = ModeBar(model: model, editor: editor, sheet: sheet)
         }
         if model.file == nil {
             grid = nil
@@ -102,11 +104,16 @@ final class ReaderContentController: NSViewController {
 struct ModeBar: View {
     let model: ReaderModel
     let editor: DocumentEditor?
+    var sheet = false
 
     var body: some View {
         Group {
             if let editor {
-                ModeToolbar(editor: editor)
+                if sheet {
+                    PageToolbar(model: model, editor: editor)
+                } else {
+                    ModeToolbar(editor: editor)
+                }
             }
         }
         .frame(maxWidth: .infinity)

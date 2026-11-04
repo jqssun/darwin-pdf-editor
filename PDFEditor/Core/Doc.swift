@@ -136,19 +136,23 @@ final class Doc {
         reload()
     }
 
-    func remove(_ page: Page) {
-        guard let parent = parents[page.num] else { return }
-        materialize(page)
-        store.update(store.ref(parent)) { node in
-            node["Kids"] = .array(store.array(node["Kids"]).filter { $0.ref != page.num })
+    func remove(_ gone: [Page]) {
+        let groups = Dictionary(grouping: gone.filter { parents[$0.num] != nil }) { parents[$0.num] ?? 0 }
+        guard !groups.isEmpty else { return }
+        for (parent, pages) in groups {
+            let nums = Set(pages.map(\.num))
+            store.update(store.ref(parent)) { node in
+                node["Kids"] = .array(store.array(node["Kids"]).filter { $0.ref.map { !nums.contains($0) } ?? true })
+            }
+            _count(from: parent, by: -nums.count)
         }
-        _count(from: parent, by: -1)
         reload()
     }
 
     func move(_ page: Page, to index: Int) {
         guard let from = self.index(of: page) else { return }
-        remove(page)
+        materialize(page)
+        remove([page])
         insert([page.ref], at: from < index ? index - 1 : index)
     }
 
