@@ -5,9 +5,8 @@ import SwiftUI
 @MainActor
 enum FindRedact {
     static func present(_ editor: DocumentEditor) {
-        let window = NSApp.keyWindow ?? NSApp.mainWindow
-        var sheet: NSWindow?
-        sheet = Sheet.show(FindRedactView(editor: editor, name: window?.title ?? "") { sheet.map(Sheet.close) }, on: window)
+        let name = (NSApp.keyWindow ?? NSApp.mainWindow)?.title ?? ""
+        Sheet.present { FindRedactView(editor: editor, name: name, close: $0) }
     }
 
     static func matches(_ query: String, in text: PDFDocument) -> [Int: [CGRect]] {

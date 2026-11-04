@@ -9,7 +9,7 @@ enum EditCommands {
                 #selector(DocumentView.pasteAsPlainText(_:)),
                 key: MenuKey("v", [.command, .option, .shift])
             ),
-            .command(String(localized: "Duplicate"), #selector(DocumentView.duplicate(_:)), key: "d")
+            .command(String(localized: "Duplicate"), #selector(DocumentView.duplicate(_:)))
         ]
     }
 }

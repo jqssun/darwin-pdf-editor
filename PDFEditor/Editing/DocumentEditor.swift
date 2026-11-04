@@ -41,12 +41,15 @@ final class DocumentEditor: ObservableObject {
     let navigation = PassthroughSubject<Int, Never>()
     let selectTool = TextSelectTool()
     let pointer: PointerTool
+    private(set) lazy var marquee = MarqueeTool(editor: self)
     let formFiller: FormFiller
     let search = DocumentSearch()
+    let links = TextLinks()
     weak var host: PageHosting?
     @Published private(set) var tool: PageTool
     @Published private(set) var mode: EditorMode?
     private var mirror: PDFDocument?
+    private var summaries: [Int: String] = [:]
     private var sessions: [ObjectIdentifier: any EditorSession] = [:]
     private var live = false
 
@@ -114,8 +117,25 @@ final class DocumentEditor: ObservableObject {
     }
 
     func summary(page index: Int) -> String {
-        let words = textPage(at: index)?.string?.split(whereSeparator: \.isWhitespace) ?? []
-        return words.isEmpty ? String(localized: "No Content") : String(words.joined(separator: " ").prefix(128))
+        if let found = summaries[index] { return found }
+        let text = (textPage(at: index)?.string ?? "") as NSString
+        let out = NSMutableString()
+        var count = 0
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .bySentences) { sentence, _, _, stop in
+            count += 1
+            stop.pointee = ObjCBool(count > 4096)
+            guard out.length < 128, let sentence else { return stop.pointee = true }
+            if out.length > 0 { out.append("\u{2026}") }
+            let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines) as NSString
+            if out.length + trimmed.length > 128 {
+                out.append(trimmed.substring(to: 128 - out.length) + "\u{2026}")
+            } else {
+                out.append(trimmed as String)
+            }
+        }
+        let made = text.length > 0 ? out as String : String(localized: "No Content")
+        summaries[index] = made
+        return made
     }
 
     func follow(_ link: Annot) {
@@ -222,14 +242,13 @@ final class DocumentEditor: ObservableObject {
         }
     }
 
-    func bookmark(_ pages: [Int], _ on: Bool) {
-        perform(on ? String(localized: "Add Bookmark") : String(localized: "Remove Bookmark")) {
-            pages.compactMap(doc.page(at:)).filter { $0.isBookmarked != on }.forEach { $0.isBookmarked = on }
-        }
+    func setBookmarks(_ pages: IndexSet, name: String = "") {
+        guard doc.canBookmark else { return }
+        perform(name) { doc.bookmarks = pages }
     }
 
     func close() {
-        mirror = nil
+        _dropText()
         renderer.reset()
     }
 
@@ -243,6 +262,12 @@ final class DocumentEditor: ObservableObject {
         guard !diff.isEmpty else { return }
         _register(diff, name: name)
         _changed(previous: diff)
+    }
+
+    private func _dropText() {
+        mirror = nil
+        summaries = [:]
+        links.reset()
     }
 
     private func _register(_ diff: PDFStore.Diff, name: String) {
@@ -264,7 +289,8 @@ final class DocumentEditor: ObservableObject {
                   store.resolve(new["Subtype"]).name != "Widget" else { continue }
             let old = store.original(num)?.dict ?? [:]
             guard new["AP"] == nil || new.contains(where: { !ignored.contains($0.key) && old[$0.key] != $0.value })
-                || old.contains(where: { !ignored.contains($0.key) && new[$0.key] == nil }) else { continue }
+                || old.contains(where: { !ignored.contains($0.key) && new[$0.key] == nil })
+                || AKExtras.stale(old, new, touched: touched) else { continue }
             let annot = Annot(num: num, doc: doc)
             annot.touch()
             AnnotationArt.refresh(annot)
@@ -289,7 +315,7 @@ final class DocumentEditor: ObservableObject {
         }
         if content {
             renderer.reset()
-            mirror = nil
+            _dropText()
             search.refresh()
             contentChanged.send()
         }

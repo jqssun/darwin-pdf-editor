@@ -87,8 +87,7 @@ final class ShapeTool: AnnotatingTool {
             annot.blend = params.blend
             return annot
         }
-        let pad = params.width * 4 + 2
-        let annot = Annot.make("Line", rect: CGRect(bounding: [a, b]).insetBy(dx: -pad, dy: -pad), in: doc, author: author)
+        let annot = Annot.make("Line", rect: Self.lineRect(a, b, width: params.width), in: doc, author: author)
         annot.line = (a, b)
         annot.endings = (kind == .doubleArrow ? "OpenArrow" : "None", kind == .line ? "None" : "OpenArrow")
         annot.intent = kind == .line ? nil : "LineArrow"
@@ -96,6 +95,11 @@ final class ShapeTool: AnnotatingTool {
         annot.setBorder(width: params.width, dash: params.border.dash)
         annot.blend = params.blend
         return annot
+    }
+
+    static func lineRect(_ a: CGPoint, _ b: CGPoint, width: CGFloat) -> CGRect {
+        let pad = width * 4 + 2
+        return CGRect(bounding: [a, b]).insetBy(dx: -pad, dy: -pad)
     }
 
     private func _point(_ hit: PageHit) -> CGPoint {

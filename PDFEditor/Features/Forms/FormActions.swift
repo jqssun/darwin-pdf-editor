@@ -15,7 +15,7 @@ struct FormActions {
 
     init(doc: Doc) {
         let store = doc.store
-        for (_, action) in NameTree(store: store, root: store.lookup(store.root, "Names", "JavaScript")).all {
+        for (_, action) in PDFTree(names: store, root: store.lookup(store.root, "Names", "JavaScript")).all {
             Self._script(action, store).map { document.append($0) }
         }
         Self._script(store.catalog["OpenAction"], store).map { document.append($0) }

@@ -42,6 +42,7 @@ enum Annotate {
     }
 
     static func select(_ shape: ShapeKind, editor: DocumentEditor, settings: AnnotateSettings = .shared) {
+        guard !shape.isAK else { return AKShapes.insert(shape, editor: editor, settings: settings) }
         settings.shape = shape
         select(.shapes, editor: editor, settings: settings)
     }
@@ -84,11 +85,12 @@ extension ToolKind {
         case .text: String(localized: "Text")
         case .rect: String(localized: "Rectangle")
         case .ellipse: String(localized: "Oval")
-        case .polygon: String(localized: "Polygon")
+        case .polygon: String(localized: "Customizable Polygon")
         case .polyline: String(localized: "Polyline")
         case .line: String(localized: "Line")
         case .arrow: String(localized: "Arrow")
         case .note: String(localized: "Note")
+        case .akShape: String(localized: "Shape")
         case .formText: String(localized: "Add Text")
         case .date: String(localized: "Insert Date")
         }

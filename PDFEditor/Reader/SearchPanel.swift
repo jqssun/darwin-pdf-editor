@@ -12,7 +12,6 @@ struct SearchPanel: View {
                     if search.isSearching {
                         ProgressView()
                             .controlSize(.small)
-                            .frame(maxWidth: .infinity)
                     } else if !model.searchMode.terms(model.query).isEmpty {
                         Text("No matches").foregroundStyle(.secondary)
                     }
@@ -49,7 +48,7 @@ enum FindCommands {
                 key: MenuKey("g", [.command, .shift])
             ),
             .command(String(localized: "Use Selection for Find"), #selector(ReaderWindowController.useSelectionForFind(_:)), key: "e"),
-            .command(String(localized: "Jump to Selection"), #selector(ReaderWindowController.jumpToSelection(_:)), key: "j")
+            .command(String(localized: "Jump to Selection"), #selector(ReaderWindowController.centerSelectionInVisibleArea(_:)), key: "j")
         ]
     }
 
@@ -75,7 +74,7 @@ extension ReaderWindowController {
         model.useSelectionForFind()
     }
 
-    @objc func jumpToSelection(_ sender: Any?) {
+    override func centerSelectionInVisibleArea(_ sender: Any?) {
         model.jumpToSelection()
     }
 

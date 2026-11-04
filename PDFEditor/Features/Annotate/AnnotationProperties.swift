@@ -16,12 +16,14 @@ extension ToolKind {
         case "PolyLine" where !MeasureArt.isMeasurement(annot): self = .polyline
         case "Line": self = annot.endings == ("None", "None") ? .line : .arrow
         case "Text": self = .note
+        case "Stamp" where annot.akKind?.isShape == true: self = .akShape
         default: return nil
         }
     }
 }
 
 extension ToolParams {
+    @MainActor
     init(_ annot: Annot, kind: ToolKind, base: ToolParams) {
         self = base
         let level = kind.hasOpacity ? annot.stroke?.a ?? annot.fill?.a ?? 1 : 1
@@ -36,9 +38,13 @@ extension ToolParams {
         }
         fill = annot.fill.map(scaled) ?? .clear
         width = annot.hasBorder ? Double(annot.borderWidth) : base.width
-        border = kind.hasCloud && annot.cloud != nil ? .cloud : BorderStyle(dash: annot.dash)
+        border = kind.hasCloud && annot.cloud != nil ? .cloud
+            : kind == .akShape ? annot.akModel?.flag("dashed") == true ? .akDashed : .solid : BorderStyle(dash: annot.dash)
         hatch = annot.hatch
         blend = annot.blend
+        if kind.hasIcon {
+            icon = annot.icon ?? NoteIcon.note.rawValue
+        }
     }
 
     @MainActor
@@ -67,7 +73,11 @@ extension ToolParams {
             annot.fill = faded(fill, kind: kind)
         }
         if kind.hasWidth || kind.hasBorder {
-            annot.setBorder(width: width, dash: kind.hasBorder ? border.dash : annot.dash)
+            annot.setBorder(width: width, dash: kind == .akShape ? [] : kind.hasBorder ? border.dash : annot.dash)
+        }
+        if kind == .akShape, var model = annot.akModel {
+            model["dashed"] = .bool(border == .akDashed)
+            AKExtras.place(model, on: annot)
         }
         if kind.hasCloud {
             annot.cloud = cloud.map { annot.cloud ?? $0 }
@@ -75,6 +85,9 @@ extension ToolParams {
         }
         if kind.hasHatch {
             annot.hatch = hatch
+        }
+        if kind.hasIcon {
+            annot.icon = icon
         }
         if kind.isVertex {
             annot.rect = Cloud.frame(annot.points, width: width, intensity: kind.hasCloud ? annot.cloud : nil)

@@ -56,13 +56,20 @@ extension Annot {
         nonmutating set { self["CL"] = newValue.isEmpty ? nil : .numbers(newValue.flatMap { [$0.x, $0.y] }) }
     }
 
+    @MainActor
     var inner: CGRect {
         get {
-            let d = _inset
-            return CGRect(x: rect.minX + d[0], y: rect.minY + d[3], width: rect.width - d[0] - d[2], height: rect.height - d[1] - d[3])
+            let box = akFrame
+            let d = _inset(box)
+            return CGRect(x: box.minX + d[0], y: box.minY + d[3], width: box.width - d[0] - d[2], height: box.height - d[1] - d[3])
         }
         nonmutating set {
-            let d = _inset
+            if var model = akRotatable, let kind = model.kind {
+                let pre = kind.border(width: model.strokeWidth)
+                model.rectangle = newValue.insetBy(dx: pre, dy: pre)
+                return AKExtras.place(model, on: self)
+            }
+            let d = _inset(rect)
             rect = CGRect(
                 x: newValue.minX - d[0],
                 y: newValue.minY - d[3],
@@ -72,9 +79,8 @@ extension Annot {
         }
     }
 
-    private var _inset: [Double] {
-        let rect = rect
-        guard let d = value("RD").numbers, d.count == 4, d[0] + d[2] < rect.width, d[1] + d[3] < rect.height else { return [0, 0, 0, 0] }
+    private func _inset(_ box: CGRect) -> [Double] {
+        guard let d = value("RD").numbers, d.count == 4, d[0] + d[2] < box.width, d[1] + d[3] < box.height else { return [0, 0, 0, 0] }
         return d
     }
 

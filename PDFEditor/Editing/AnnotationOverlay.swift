@@ -52,15 +52,8 @@ class PageCanvas: PageLayer {
         let scale = window.backingScaleFactor
         let width = Int((bounds.width * scale).rounded())
         let height = Int((bounds.height * scale).rounded())
-        guard width > 0, height > 0, let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: renderSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
+        guard width > 0, height > 0, let context = CGContext.render(width: width, height: height, space: renderSpace, alpha: true)
+        else { return nil }
         context.scaleBy(x: scale, y: -scale)
         context.translateBy(x: 0, y: -bounds.height)
         effectiveAppearance.performAsCurrentDrawingAppearance { paint(in: context) }
@@ -159,6 +152,20 @@ final class AnnotationOverlay: PageCanvas {
 
     override func paint(in context: CGContext) {
         if let page { draw(page, multiplied: false, in: context) }
+    }
+
+    func drawAll(_ page: Page, over rect: CGRect, scale: CGFloat, height: CGFloat, in context: CGContext) {
+        context.saveGState()
+        context.translateBy(x: 0, y: height)
+        context.scaleBy(x: scale, y: -scale)
+        context.translateBy(x: origin.x - rect.minX, y: origin.y - rect.minY)
+        for multiplied in [false, true] {
+            context.saveGState()
+            context.setBlendMode(multiplied ? .multiply : .normal)
+            draw(page, multiplied: multiplied, in: context)
+            context.restoreGState()
+        }
+        context.restoreGState()
     }
 
     func isEmpty(_ page: Page, multiplied: Bool) -> Bool {

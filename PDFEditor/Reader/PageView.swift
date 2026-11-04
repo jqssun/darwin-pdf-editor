@@ -2,15 +2,32 @@ import AppKit
 
 class PageTile: NSView {
     var thumbnail: CGImage? {
+        get { base.image }
+        set { if newValue !== base.image { base.image = newValue } }
+    }
+
+    var theme = Theme.day {
         didSet {
-            if thumbnail !== oldValue { needsDisplay = true }
+            guard theme != oldValue else { return }
+            sheet.contentFilters = theme.filters
+            needsDisplay = true
         }
     }
+
+    let sheet = NSView()
+    private let base = BitmapView()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        sheet.wantsLayer = true
+        for view in [sheet, base] {
+            view.frame = bounds
+            view.autoresizingMask = [.width, .height]
+        }
+        addSubview(sheet)
+        sheet.addSubview(base)
     }
 
     required init?(coder: NSCoder) {
@@ -27,11 +44,9 @@ class PageTile: NSView {
 
     override func updateLayer() {
         guard let layer else { return }
-        layer.backgroundColor = NSColor.white.cgColor
-        layer.contents = thumbnail
-        layer.contentsGravity = .resize
+        layer.backgroundColor = theme.paper.cgColor
         layer.borderWidth = 1
-        layer.borderColor = NSColor.separatorColor.cgColor
+        layer.borderColor = theme.edge.cgColor
     }
 }
 
@@ -52,21 +67,32 @@ final class PageView: PageTile {
         }
     }
 
+    var marked = false {
+        didSet { ribbon.isHidden = !marked }
+    }
+
     private(set) var detailKey: RenderKey?
     let overlay = AnnotationOverlay()
+    private let ribbon = Ribbon()
     private let detail = BitmapView()
     private var detailRect: CGRect = .zero
     private var exposed: CGRect = .zero
     private var zoom: CGFloat = 1
 
+    override var theme: Theme {
+        didSet { overlay.contentFilters = theme.filters }
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        addSubview(detail)
-        addSubview(overlay.under)
-        addSubview(overlay.blend)
+        sheet.addSubview(detail)
+        sheet.addSubview(overlay.under)
+        sheet.addSubview(overlay.blend)
         addSubview(overlay.marks)
         addSubview(overlay)
         addSubview(overlay.decor)
+        ribbon.frame = CGRect(x: bounds.maxX - 10 - 14, y: bounds.maxY - 10 - 20, width: 14, height: 20)
+        addSubview(ribbon)
     }
 
     required init?(coder: NSCoder) {
@@ -119,6 +145,7 @@ final class PageView: PageTile {
         detail.image = nil
         overlay.page = nil
         accessory = nil
+        marked = false
         detailKey = nil
         detailRect = .zero
         expose(.zero)
@@ -135,13 +162,49 @@ final class PageView: PageTile {
     }
 }
 
-private final class BitmapView: NSView {
+private final class Ribbon: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        autoresizingMask = [.minXMargin, .minYMargin]
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isFlipped: Bool {
+        true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath()
+        path.move(to: CGPoint(x: 1, y: 1))
+        for point in [CGPoint(x: 13, y: 1), CGPoint(x: 13, y: 18), CGPoint(x: 7, y: 15), CGPoint(x: 1, y: 18)] {
+            path.line(to: point)
+        }
+        path.close()
+        path.lineWidth = 2
+        NSColor.white.setStroke()
+        path.stroke()
+        NSColor(srgbRed: 0xC5 / 255, green: 0x29 / 255, blue: 0x29 / 255, alpha: 1).setFill()
+        path.fill()
+    }
+}
+
+final class BitmapView: NSView {
     var image: CGImage? {
         didSet {
             needsDisplay = true
             isHidden = image == nil
         }
     }
+
+    var gravity = CALayerContentsGravity.resize
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -160,6 +223,6 @@ private final class BitmapView: NSView {
 
     override func updateLayer() {
         layer?.contents = image
-        layer?.contentsGravity = .resize
+        layer?.contentsGravity = gravity
     }
 }

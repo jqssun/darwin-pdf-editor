@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 enum InspectorTab: CaseIterable, Identifiable {
     case format
     case info
+    case crop
     case security
     case search
 
@@ -15,6 +16,7 @@ enum InspectorTab: CaseIterable, Identifiable {
         switch self {
         case .format: "Format"
         case .info: "File Info"
+        case .crop: "Crop"
         case .security: "Security"
         case .search: "Search"
         }
@@ -24,6 +26,7 @@ enum InspectorTab: CaseIterable, Identifiable {
         switch self {
         case .format: "paintbrush"
         case .info: "doc"
+        case .crop: "crop"
         case .security: "lock"
         case .search: "magnifyingglass"
         }
@@ -50,6 +53,7 @@ struct InspectorView: View {
                 switch model.inspectorTab {
                 case .format: FormatView(editor: editor).environmentObject(model)
                 case .info: FileInfoView(model: model, editor: editor)
+                case .crop: CropPanel(marquee: editor.marquee, doc: editor.doc)
                 case .security: SecurityView(model: model, editor: editor)
                 case .search: SearchPanel(model: model, search: editor.search)
                 }

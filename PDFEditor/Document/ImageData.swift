@@ -4,10 +4,13 @@ import ImageIO
 import UniformTypeIdentifiers
 
 extension CGImage {
-    func data(as type: UTType, quality: CGFloat? = nil) -> Data? {
+    func data(as type: UTType, quality: CGFloat? = nil, lzw: Bool = false) -> Data? {
         let out = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, self, quality.map { [kCGImageDestinationLossyCompressionQuality: $0] as CFDictionary })
+        var options: [CFString: Any] = [:]
+        if let quality { options[kCGImageDestinationLossyCompressionQuality] = quality }
+        if lzw { options[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFCompression: 5] }
+        CGImageDestinationAddImage(destination, self, options as CFDictionary)
         return CGImageDestinationFinalize(destination) ? out as Data : nil
     }
 

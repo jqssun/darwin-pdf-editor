@@ -2,6 +2,8 @@ import AppKit
 
 struct AnnotationShape {
     let bounds: CGRect
+    let tilt: CGFloat
+    let model: AKAnnotation?
     let inner: CGRect
     let ink: [[CGPoint]]
     let quads: [Quad]
@@ -11,8 +13,11 @@ struct AnnotationShape {
     let callout: [CGPoint]
     let popup: CGRect?
 
+    @MainActor
     init(_ annot: Annot) {
-        bounds = annot.rect
+        model = annot.akRotatable
+        bounds = annot.akFrame
+        tilt = annot.akTilt
         inner = annot.inner
         ink = annot.ink
         quads = annot.quads
@@ -24,14 +29,14 @@ struct AnnotationShape {
     }
 
     @MainActor
-    func apply(to annot: Annot, bounds next: CGRect) {
+    func apply(to annot: Annot, bounds next: CGRect, flip: (x: Bool, y: Bool) = (false, false)) {
         let map = CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY)
             .concatenating(CGAffineTransform(
                 scaleX: bounds.width > 0 ? next.width / bounds.width : 1,
                 y: bounds.height > 0 ? next.height / bounds.height : 1
             ))
             .concatenating(CGAffineTransform(translationX: next.minX, y: next.minY))
-        annot.rect = next
+        if model == nil { annot.rect = next }
         if !vertices.isEmpty {
             annot.vertices = _vertices(in: next)
         }
@@ -56,6 +61,28 @@ struct AnnotationShape {
         if MeasureArt.isMeasurement(annot) {
             MeasureArt.remeasure(annot)
         }
+        if var model, let kind = model.kind {
+            let pad = kind.border(width: model.strokeWidth) + annot.akEdge
+            let old = model.rectangle
+            let new = next.insetBy(dx: pad, dy: pad)
+            model.rectangle = new
+            if kind.isBubble, old.width > 0, old.height > 0 {
+                let sx = new.width / old.width * (flip.x ? -1 : 1), sy = new.height / old.height * (flip.y ? -1 : 1)
+                model.pointy = CGPoint(x: new.midX + (model.pointy.x - old.midX) * sx, y: new.midY + (model.pointy.y - old.midY) * sy)
+            }
+            AKExtras.place(model, on: annot)
+        }
+    }
+
+    func local(_ point: CGPoint) -> CGPoint {
+        tilt == 0 ? point : point.rotated(radians: -tilt, around: CGPoint(x: bounds.midX, y: bounds.midY))
+    }
+
+    func reframe(_ box: CGRect) -> CGRect {
+        guard tilt != 0 else { return box }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let moved = CGPoint(x: box.midX, y: box.midY).rotated(radians: tilt, around: center)
+        return box.offsetBy(dx: moved.x - box.midX, dy: moved.y - box.midY)
     }
 
     @MainActor
@@ -72,7 +99,7 @@ struct AnnotationShape {
         let height = FreeTextLayout.size(of: annot.attributedText, maxWidth: width - pad).height + pad
         let box = CGRect(x: left ? maxX - width : minX, y: upright.maxY - height, width: width, height: height)
         let moved = CGPoint(x: box.midX, y: box.midY).rotated(by: turn, around: center)
-        annot.inner = CGRect(x: moved.x - width / 2, y: moved.y - height / 2, width: width, height: height).turned(turn)
+        annot.inner = reframe(CGRect(x: moved.x - width / 2, y: moved.y - height / 2, width: width, height: height).turned(turn))
     }
 
     func moving(atStart: Bool, to point: CGPoint, flags: NSEvent.ModifierFlags) -> (start: CGPoint, end: CGPoint)? {

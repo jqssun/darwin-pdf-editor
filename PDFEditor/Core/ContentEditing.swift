@@ -27,19 +27,26 @@ enum ContentEditing {
     ) throws {
         var builder = PageBuilder(content)
         if let block { builder.remove(block.glyphs) }
-        if !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let layout = try _form(text, width: place.width, vertical: place.vertical, into: &builder)
-            let orient = CGAffineTransform(rotationAngle: place.vertical ? .pi / 2 : 0)
-            let anchor = layout.anchor.applying(orient)
-            let baseline = place.top - (place.ascent ?? layout.ascent)
-            let skew = block?.skew ?? 0
-            let matrix = orient
-                .concatenating(CGAffineTransform(translationX: place.left - anchor.x, y: baseline - anchor.y))
-                .concatenating(CGAffineTransform(a: 1, b: 0, c: skew, d: 1, tx: -skew * baseline, ty: 0))
-                .concatenating(CGAffineTransform(rotationAngle: place.angle))
-            builder.appended = _draw(layout.name, ctm: matrix)
-        }
+        builder.appended = try drawn(text, at: place, skew: block?.skew ?? 0, into: &builder)
         try builder.build()
+    }
+
+    static func drawn(
+        _ text: NSAttributedString,
+        at place: TextPlacement,
+        skew: CGFloat = 0,
+        into builder: inout PageBuilder
+    ) throws -> Data {
+        guard !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Data() }
+        let layout = try _form(text, width: place.width, vertical: place.vertical, into: &builder)
+        let orient = CGAffineTransform(rotationAngle: place.vertical ? .pi / 2 : 0)
+        let anchor = layout.anchor.applying(orient)
+        let baseline = place.top - (place.ascent ?? layout.ascent)
+        let matrix = orient
+            .concatenating(CGAffineTransform(translationX: place.left - anchor.x, y: baseline - anchor.y))
+            .concatenating(CGAffineTransform(a: 1, b: 0, c: skew, d: 1, tx: -skew * baseline, ty: 0))
+            .concatenating(CGAffineTransform(rotationAngle: place.angle))
+        return _draw(layout.name, ctm: matrix)
     }
 
     static func without(_ glyphs: [ContentGlyph], in content: PageContent) throws {

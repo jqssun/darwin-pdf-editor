@@ -21,12 +21,13 @@ extension Doc {
         }
     }
 
-    static func extracted(_ pages: [Page]) -> Data {
+    static func extracted(_ pages: [Page], crop: CGRect? = nil) -> Data {
         let out = Doc(store: .blank())
         guard let source = pages.first?.doc else { return out.store.rewritten(.none) }
         out.store.version = source.store.version ?? source.store.reader.flatMap { $0.version.isEmpty ? nil : $0.version }
         var map = out._seed(source.store)
         out.insert(out._copy(pages, from: source.store, map: &map, stop: _foreign(pages, in: source)), at: 0)
+        if let crop { out.pages.forEach { $0.setBox("CropBox", to: crop) } }
         return out.store.rewritten(.none)
     }
 

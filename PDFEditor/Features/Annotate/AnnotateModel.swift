@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import SwiftUI
 
 enum AnnotateTool: String, CaseIterable {
@@ -62,16 +63,21 @@ enum AnnotateGroup: CaseIterable {
 
 enum ShapeKind: String, CaseIterable {
     case rect, ellipse, polyline, polygon, line, arrow, doubleArrow
+    case akRoundedRect, akSpeechBubble, akStar, akPolygon
 
     var title: String {
         switch self {
         case .rect: String(localized: "Rectangle")
         case .ellipse: String(localized: "Oval")
         case .polyline: String(localized: "Polyline")
-        case .polygon: String(localized: "Polygon")
+        case .polygon: String(localized: "Customizable Polygon")
         case .line: String(localized: "Line")
         case .arrow: String(localized: "Arrow")
         case .doubleArrow: String(localized: "Double Arrow")
+        case .akRoundedRect: String(localized: "Rounded Rectangle")
+        case .akSpeechBubble: String(localized: "Speech Bubble")
+        case .akStar: String(localized: "Star")
+        case .akPolygon: String(localized: "Polygon")
         }
     }
 
@@ -84,6 +90,10 @@ enum ShapeKind: String, CaseIterable {
         case .line: "line.diagonal"
         case .arrow: "arrow.up.right"
         case .doubleArrow: "arrow.up.left.and.arrow.down.right"
+        case .akRoundedRect: "app"
+        case .akSpeechBubble: "bubble.left"
+        case .akStar: "star"
+        case .akPolygon: "hexagon"
         }
     }
 
@@ -94,13 +104,13 @@ enum ShapeKind: String, CaseIterable {
         case .line: "l"
         case .arrow: "a"
         case .doubleArrow: "d"
-        case .polyline, .polygon: nil
+        case .polyline, .polygon, .akRoundedRect, .akSpeechBubble, .akStar, .akPolygon: nil
         }
     }
 
     var params: ToolKind {
         switch self {
-        case .rect: .rect
+        case .rect, .akRoundedRect, .akSpeechBubble, .akStar, .akPolygon: .rect
         case .ellipse: .ellipse
         case .polyline: .polyline
         case .polygon: .polygon
@@ -108,14 +118,23 @@ enum ShapeKind: String, CaseIterable {
         case .arrow, .doubleArrow: .arrow
         }
     }
+
+    var isAK: Bool {
+        [.akRoundedRect, .akSpeechBubble, .akStar, .akPolygon].contains(self)
+    }
+
+    var isOffered: Bool {
+        !isAK || AKCompat.isOn
+    }
 }
 
 enum BorderStyle: String, Codable, CaseIterable {
-    case solid, dotted, shortDashed, mediumDashed, dashDotted, cloud
+    case solid, dotted, shortDashed, mediumDashed, dashDotted, cloud, akDashed
 
     var dash: [CGFloat] {
         switch self {
         case .solid, .cloud: []
+        case .akDashed: [3]
         case .dotted: [2, 2]
         case .shortDashed: [4, 4]
         case .mediumDashed: [8, 8]
@@ -124,7 +143,7 @@ enum BorderStyle: String, Codable, CaseIterable {
     }
 
     init(dash: [CGFloat]) {
-        self = Self.allCases.first { $0.dash == dash } ?? .solid
+        self = Self.allCases.first { $0 != .akDashed && $0.dash == dash } ?? .solid
     }
 
     var title: LocalizedStringKey {
@@ -135,6 +154,56 @@ enum BorderStyle: String, Codable, CaseIterable {
         case .mediumDashed: "Medium Dashed"
         case .dashDotted: "Dash Dotted"
         case .cloud: "Cloud"
+        case .akDashed: "Dashed"
+        }
+    }
+}
+
+enum NoteIcon: String, CaseIterable {
+    case comment = "Comment"
+    case key = "Key"
+    case note = "Note"
+    case help = "Help"
+    case newParagraph = "NewParagraph"
+    case paragraph = "Paragraph"
+    case insert = "Insert"
+
+    var title: String {
+        switch self {
+        case .comment: String(localized: "Comment")
+        case .key: String(localized: "Key")
+        case .note: String(localized: "Note")
+        case .help: String(localized: "Help")
+        case .newParagraph: String(localized: "New Paragraph")
+        case .paragraph: String(localized: "Paragraph")
+        case .insert: String(localized: "Insert")
+        }
+    }
+
+    private var _kit: PDFTextAnnotationIconType {
+        switch self {
+        case .comment: .comment
+        case .key: .key
+        case .note: .note
+        case .help: .help
+        case .newParagraph: .newParagraph
+        case .paragraph: .paragraph
+        case .insert: .insert
+        }
+    }
+
+    static func drawer(_ name: String?, in rect: CGRect, color: NSColor) -> (CGContext) -> Void {
+        let note = PDFAnnotation(bounds: rect, forType: .text, withProperties: nil)
+        note.iconType = (name.flatMap(Self.init) ?? .note)._kit
+        note.color = color
+        return { note.draw(with: .mediaBox, in: $0) }
+    }
+
+    func swatch(_ color: RGBA) -> NSImage {
+        NSImage(size: CGSize(width: 16, height: 16), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            Self.drawer(rawValue, in: rect, color: color.ns)(context)
+            return true
         }
     }
 }
@@ -153,7 +222,7 @@ extension RGBA {
 enum ToolKind: String, CaseIterable {
     case highlight, underline, squiggly, strikethrough
     case pen, eraser, text
-    case rect, ellipse, polygon, polyline, line, arrow, note
+    case rect, ellipse, polygon, polyline, line, arrow, note, akShape
     case formText, date
 
     var hasColor: Bool {
@@ -161,23 +230,23 @@ enum ToolKind: String, CaseIterable {
     }
 
     var hasFill: Bool {
-        [.rect, .ellipse, .polygon, .text].contains(self)
+        [.rect, .ellipse, .polygon, .akShape, .text].contains(self)
     }
 
     var isShape: Bool {
-        ShapeKind.allCases.contains { $0.params == self }
+        self == .akShape || ShapeKind.allCases.contains { $0.params == self }
     }
 
     var hasWidth: Bool {
-        [.pen, .rect, .ellipse, .polygon, .polyline, .line, .arrow].contains(self)
+        [.pen, .rect, .ellipse, .polygon, .polyline, .line, .arrow, .akShape].contains(self)
     }
 
     var hasOpacity: Bool {
-        [.rect, .ellipse, .polygon, .polyline, .line].contains(self)
+        [.rect, .ellipse, .polygon, .polyline, .line, .akShape].contains(self)
     }
 
     var hasBorder: Bool {
-        [.rect, .ellipse, .polygon, .polyline, .line, .arrow].contains(self)
+        [.rect, .ellipse, .polygon, .polyline, .line, .arrow, .akShape].contains(self)
     }
 
     var hasCloud: Bool {
@@ -196,8 +265,13 @@ enum ToolKind: String, CaseIterable {
         self != .eraser
     }
 
+    var hasIcon: Bool {
+        self == .note
+    }
+
     var borders: [BorderStyle] {
-        hasCloud ? BorderStyle.allCases : BorderStyle.allCases.filter { $0 != .cloud }
+        guard self != .akShape else { return [.solid, .akDashed] }
+        return BorderStyle.allCases.filter { $0 != .akDashed && (hasCloud || $0 != .cloud) }
     }
 
     var defaults: ToolParams {
@@ -228,6 +302,7 @@ struct ToolParams: Codable, Equatable {
     var variable = true
     var hatch: Hatch?
     var blend = BlendMode.normal
+    var icon = NoteIcon.note.rawValue
 
     static let widths: [Double] = [1, 3, 6, 9, 12, 15, 18]
     static let opacities: [Double] = [0.25, 0.5, 0.75, 1]

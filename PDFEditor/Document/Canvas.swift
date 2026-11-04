@@ -63,7 +63,7 @@ extension CGContext {
         restoreGState()
     }
 
-    static func render(width: Int, height: Int, space: CGColorSpace?) -> CGContext? {
+    static func render(width: Int, height: Int, space: CGColorSpace?, alpha: Bool = false) -> CGContext? {
         CGContext(
             data: nil,
             width: width,
@@ -71,7 +71,7 @@ extension CGContext {
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: space ?? CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            bitmapInfo: (alpha ? CGImageAlphaInfo.premultipliedFirst : .noneSkipFirst).rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         )
     }
 

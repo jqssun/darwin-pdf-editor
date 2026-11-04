@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 struct PageTools {
@@ -16,6 +17,10 @@ struct PageTools {
 
     var canDelete: Bool {
         canEdit && targets.count < doc.pageCount
+    }
+
+    var target: Int? {
+        targets.first
     }
 
     private var targets: IndexSet {
@@ -53,9 +58,12 @@ struct PageTools {
     }
 
     func rotate(by degrees: Int) {
-        let pages = pages
+        Self.rotate(pages, by: degrees, name: String(localized: "Rotate"), editor: editor)
+    }
+
+    static func rotate(_ pages: [Page], by degrees: Int, name: String, editor: DocumentEditor) {
         guard !pages.isEmpty else { return }
-        editor.perform(String(localized: "Rotate")) {
+        editor.perform(name) {
             for page in pages {
                 page.setRotation(page.rotation + degrees)
             }
@@ -65,14 +73,7 @@ struct PageTools {
     func copy() {
         let pages = pages
         guard !pages.isEmpty else { return }
-        let data = Doc.extracted(pages)
-        let item = NSPasteboardItem()
-        item.setData(data, forType: .pdf)
-        if let page = PageRaster.open(data), let png = PageRaster.render(page, dpi: 72, gray: false)?.data(as: .png) {
-            item.setData(png, forType: .png)
-        }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([item])
+        NSPasteboard.general.write(pages: Doc.extracted(pages), image: .png)
         model.objectWillChange.send()
     }
 
@@ -121,6 +122,7 @@ struct PageTools {
 struct PageButtons: View {
     @EnvironmentObject private var model: ReaderModel
     let editor: DocumentEditor
+    @ObservedObject var session: PagesSession
 
     var body: some View {
         let tools = PageTools(model: model, editor: editor)
@@ -137,9 +139,26 @@ struct PageButtons: View {
                 .disabled(!tools.canEdit)
             TitledButton(String(localized: "Delete"), symbol: "trash", tint: .systemRed) { tools.delete() }
                 .disabled(!tools.canDelete)
+            TitledButton(String(localized: "Page Resize"), symbol: "arrow.up.left.and.arrow.down.right") {
+                PageResize.present(editor, current: model.currentPage)
+            }
+            if !model.contactSheet {
+                ForEach(PagesTool.allCases, id: \.self) { tool in
+                    ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.objectWillChange.send()
+        }
+        .alert(
+            session.notice ?? "",
+            isPresented: Binding(get: { session.notice != nil }, set: { if !$0 { session.notice = nil } })
+        ) {
+            Button("OK") { session.notice = nil }
+        }
+        if let job = session.job {
+            JobProgress(job: job)
         }
     }
 }
@@ -186,5 +205,17 @@ private struct TitledButton: NSViewRepresentable {
         @objc func fire() {
             action()
         }
+    }
+}
+
+extension NSPasteboard {
+    func write(pages data: Data, image type: UTType) {
+        let item = NSPasteboardItem()
+        item.setData(data, forType: .pdf)
+        if let page = PageRaster.open(data), let image = PageRaster.render(page, dpi: 72, gray: false)?.data(as: type, lzw: type == .tiff) {
+            item.setData(image, forType: NSPasteboard.PasteboardType(type.identifier))
+        }
+        clearContents()
+        writeObjects([item])
     }
 }

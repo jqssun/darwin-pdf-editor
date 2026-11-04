@@ -3,7 +3,6 @@ import SwiftUI
 
 enum ScanTool: String, CaseIterable, Identifiable {
     case enhance
-    case split
     case crop
     case margins
     case recognize
@@ -15,7 +14,6 @@ enum ScanTool: String, CaseIterable, Identifiable {
     var name: String {
         switch self {
         case .enhance: String(localized: "Enhance Scan")
-        case .split: String(localized: "Split Pages")
         case .crop: String(localized: "Crop")
         case .margins: String(localized: "Clear Margins")
         case .recognize: String(localized: "Recognize Text")
@@ -25,7 +23,6 @@ enum ScanTool: String, CaseIterable, Identifiable {
     var action: LocalizedStringKey {
         switch self {
         case .enhance: "Enhance…"
-        case .split: "Split…"
         case .crop: "Crop…"
         case .margins: "Clear Margins…"
         case .recognize: "Recognize…"
@@ -35,7 +32,6 @@ enum ScanTool: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .enhance: "wand.and.stars"
-        case .split: "rectangle.split.2x1"
         case .crop: "crop"
         case .margins: "rectangle.dashed"
         case .recognize: "text.viewfinder"
@@ -47,82 +43,11 @@ enum ScanTool: String, CaseIterable, Identifiable {
     }
 }
 
-enum PageRange: String {
-    case all
-    case current
-    case custom
-
-    func pages(count: Int, current: Int, from: Int, to: Int) -> [Int] {
-        switch self {
-        case .all: Array(0 ..< count)
-        case .current: count > 0 ? [min(max(current, 0), count - 1)] : []
-        case .custom: from <= to ? Array(max(from, 1) - 1 ..< min(to, count)) : []
-        }
-    }
-}
-
-@MainActor
-final class ScanJob: ObservableObject {
-    typealias Work = @Sendable (Int, Data, CGPDFPage) throws -> Outcome
-
-    enum Outcome {
-        case layer(TextLayer)
-        case area(CGRect)
-        case cut(CGFloat)
-        case scan(EnhancedScan)
-        case skip
-    }
-
-    let total: Int
-    @Published private(set) var done = 0
-    @Published private(set) var finishing = false
-    @Published private(set) var cancelled = false
-    private let queue = OperationQueue()
-    private var results: [Result<Outcome, Error>]
-    private var waiter: CheckedContinuation<[Result<Outcome, Error>]?, Never>?
-
-    init(total: Int, lanes: Int) {
-        self.total = total
-        results = Array(repeating: .success(.skip), count: total)
-        queue.maxConcurrentOperationCount = lanes
-    }
-
-    func cancel() {
-        cancelled = true
-        queue.cancelAllOperations()
-        _resume(nil)
-    }
-
-    fileprivate func run(_ sources: [Data], work: @escaping Work) async -> [Result<Outcome, Error>]? {
-        await withCheckedContinuation { waiter in
-            self.waiter = waiter
-            for (position, source) in sources.enumerated() {
-                queue.addOperation { [weak self] in
-                    let result = Result {
-                        guard let page = PageRaster.open(source) else { throw ScanError.content }
-                        return try work(position, source, page)
-                    }
-                    Task { @MainActor in self?._record(result, at: position) }
-                }
-            }
-        }
-    }
-
-    fileprivate func finish() {
-        finishing = true
-    }
-
-    private func _record(_ result: Result<Outcome, Error>, at position: Int) {
-        guard waiter != nil else { return }
-        results[position] = result
-        done += 1
-        if done == total { _resume(results) }
-    }
-
-    private func _resume(_ value: [Result<Outcome, Error>]?) {
-        waiter?.resume(returning: value)
-        waiter = nil
-    }
+enum ScanOutcome {
+    case layer(TextLayer)
+    case area(CGRect)
+    case scan(EnhancedScan)
+    case skip
 }
 
 enum ScanError: LocalizedError {
@@ -146,16 +71,14 @@ final class ScanSession: ObservableObject, EditorSession {
     static let mode = EditorMode.scan
     static let languagesKey = "PDFEditor.scan.languages"
     static let levelKey = "PDFEditor.scan.ocrLevel"
-    static let rangeKey = "PDFEditor.scan.pages"
 
     unowned let editor: DocumentEditor
     let recognizer: RecognizeTool
     let content: PageAnalysis<CGRect>
     let cropper: ContentTool
     let clearer: ContentTool
-    let splitter: SplitTool
     let enhancer: EnhanceTool
-    @Published private(set) var job: ScanJob? {
+    @Published private(set) var job: PageJob<ScanOutcome>? {
         didSet { _redrawAll() }
     }
 
@@ -204,7 +127,6 @@ final class ScanSession: ObservableObject, EditorSession {
         content = PageAnalysis(ContentDetector.contentRect, changed: redraw)
         cropper = ContentTool(.crop, rects: content)
         clearer = ContentTool(.margins, rects: content)
-        splitter = SplitTool(cuts: PageAnalysis(ContentDetector.splitCut, changed: redraw))
         recognizer = RecognizeTool(pointer: editor.pointer)
         enhancer = EnhanceTool(pointer: editor.pointer, redraw: redraw)
         level = OCRLevel(rawValue: UserDefaults.standard.string(forKey: Self.levelKey) ?? "") ?? .accurate
@@ -228,7 +150,6 @@ final class ScanSession: ObservableObject, EditorSession {
         case .recognize: recognizer
         case .crop: cropper
         case .margins: clearer
-        case .split: splitter
         case .enhance: enhancer
         }
     }
@@ -262,11 +183,6 @@ final class ScanSession: ObservableObject, EditorSession {
                 let frame = frames[position]
                 return lines.isEmpty ? .skip : try .layer(TextLayer(lines, box: frame.box, transform: frame.transform))
             }
-        case .split:
-            let known = pages.map { splitter.cuts.known($0) }
-            _start(tool, pages) { position, _, page in
-                (known[position] ?? ContentDetector.splitCut(of: page)).map { .cut($0) } ?? .skip
-            }
         case .crop:
             let known = pages.map { content.known($0) }
             _start(tool, pages) { position, _, page in
@@ -286,22 +202,13 @@ final class ScanSession: ObservableObject, EditorSession {
         }
     }
 
-    private func _start(_ tool: ScanTool, _ pages: [Page], work: @escaping ScanJob.Work) {
+    private func _start(_ tool: ScanTool, _ pages: [Page], work: @escaping PageJob<ScanOutcome>.Work) {
         guard job == nil, !pages.isEmpty else { return }
-        let sources = pages.map { $0.standalone() }
-        let job = ScanJob(total: pages.count, lanes: tool.lanes)
-        self.job = job
-        Task { [weak self] in
-            if let results = await job.run(sources, work: work) {
-                job.finish()
-                await Task.yield()
-                self?._apply(tool, Array(zip(pages, results)))
-            }
-            self?.job = nil
-        }
+        PageJob
+            .start(pages, lanes: tool.lanes, work: work) { [weak self] in self?.job = $0 } apply: { [weak self] in self?._apply(tool, $0) }
     }
 
-    private func _apply(_ tool: ScanTool, _ results: [(page: Page, result: Result<ScanJob.Outcome, Error>)]) {
+    private func _apply(_ tool: ScanTool, _ results: PageJob<ScanOutcome>.Results) {
         var failure: Error?
         var enhanced: [Page] = []
         let fill = clearer.fill
@@ -315,8 +222,6 @@ final class ScanSession: ObservableObject, EditorSession {
                         page.setBox("CropBox", to: rect)
                     case let .area(rect):
                         try PageEdits.clearMargins(page, keeping: rect, color: fill)
-                    case let .cut(cut):
-                        PageEdits.split(page, at: cut)
                     case let .scan(scan):
                         try ScanEnhance.apply(scan, to: page)
                         enhanced.append(page)

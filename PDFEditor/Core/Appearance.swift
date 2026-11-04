@@ -30,11 +30,12 @@ enum Appearance {
             }
         }
         if marked != nil { body.append(contentsOf: Array("EMC\n".utf8)) }
-        return store.add(.flate(body, [
+        var entries: [String: PDFValue] = [
             "Type": .name("XObject"), "Subtype": .name("Form"), "BBox": .rect(CGRect(origin: .zero, size: box.size)),
-            "Matrix": .matrix(CGAffineTransform(translationX: box.minX, y: box.minY)),
             "Resources": store.copy(resources ?? .dict([:]), from: source)
-        ]))
+        ]
+        if box.origin != .zero { entries["Matrix"] = .matrix(CGAffineTransform(translationX: box.minX, y: box.minY)) }
+        return store.add(.flate(body, entries))
     }
 
     static func wrapping(_ parts: [(form: PDFValue, transform: CGAffineTransform)], rect: CGRect, in store: PDFStore) -> PDFValue {

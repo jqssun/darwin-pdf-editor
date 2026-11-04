@@ -47,10 +47,12 @@ final class PDFEditorApp: NSObject, NSApplicationDelegate {
 
 struct SettingsView: View {
     @AppStorage(PrivateKey.defaultsKey) private var prefix = PrivateKey.fallback
+    @AppStorage(AKCompat.defaultsKey) private var compat = true
     @State private var draft = PrivateKey.prefix
 
     var body: some View {
         Form {
+            Toggle("Preview compatibility", isOn: $compat)
             TextField("Private Key Prefix", text: $draft)
             Text(
                 "Private keys are written as \(prefix)_Name, a second-class name per ISO 32000 Annex E. Use four ASCII characters except whitespace, # and delimiters."

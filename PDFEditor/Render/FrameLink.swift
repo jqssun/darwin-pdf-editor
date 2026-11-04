@@ -28,9 +28,8 @@ final class FrameLink: NSObject {
     }
 
     private func _start(on screen: NSScreen?) -> () -> Void {
-        let display = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         var link: CVDisplayLink?
-        CVDisplayLinkCreateWithCGDisplay(display ?? CGMainDisplayID(), &link)
+        CVDisplayLinkCreateWithCGDisplay(screen?.displayID ?? CGMainDisplayID(), &link)
         guard let link else { return {} }
         let frames = DispatchSource.makeUserDataAddSource(queue: .main)
         frames.setEventHandler { [self] in MainActor.assumeIsolated { _fire(nil) } }

@@ -2,9 +2,20 @@ import AppKit
 
 @MainActor
 enum AnnotationArt {
-    static func drawer(for annot: Annot) -> ((CGContext) -> Void)? {
+    static func drawer(for annot: Annot, text: Bool = true) -> ((CGContext) -> Void)? {
         let mode = annot.blend
-        return _drawer(for: annot).map { draw in { context in context.blending(mode) { draw(context) } } }
+        let tilt = annot.akTilt
+        let center = CGPoint(x: annot.akFrame.midX, y: annot.akFrame.midY)
+        let words = text ? AKShapeText.layout(of: annot) : nil
+        return _drawer(for: annot).map { draw in { context in context.blending(mode) {
+            if tilt != 0 {
+                context.translateBy(x: center.x, y: center.y)
+                context.rotate(by: tilt)
+                context.translateBy(x: -center.x, y: -center.y)
+            }
+            draw(context)
+            words?.draw(in: context)
+        } } }
     }
 
     private static func _drawer(for annot: Annot) -> ((CGContext) -> Void)? {
@@ -17,7 +28,7 @@ enum AnnotationArt {
         case "Line": return _line(annot)
         case "Ink": return _ink(annot)
         case "Text": return _note(annot)
-        case "Stamp": return _stamp(annot)
+        case "Stamp": return _ak(annot) ?? _stamp(annot) ?? _picture(annot)
         default: return nil
         }
     }
@@ -27,9 +38,18 @@ enum AnnotationArt {
     }
 
     static func refresh(_ annot: Annot) {
-        if let draw = drawer(for: annot), let form = Appearance.form(annot.rect, in: annot.store, draw: draw) {
-            annot.setAppearance(form)
+        if AKCompat.isOn { AKExtras.sync(annot) }
+        guard let draw = drawer(for: annot) else { return }
+        let rect = annot.rect
+        let form = annot.akRotatable == nil ? Appearance.form(rect, in: annot.store, draw: draw) : Appearance.form(
+            CGRect(origin: .zero, size: rect.size),
+            in: annot.store
+        ) { context in
+            context.translateBy(x: -rect.minX, y: -rect.minY)
+            context.clip(to: rect)
+            draw(context)
         }
+        if let form { annot.setAppearance(form) }
     }
 
     static func stamp(_ art: Art, rect: CGRect, icon: String?, in doc: Doc, author: String?) -> Annot? {
@@ -128,7 +148,14 @@ enum AnnotationArt {
         let closed = annot.subtype != "PolyLine"
         let cloud = closed ? annot.cloud : nil
         if annot.subtype == "Square" || annot.subtype == "Circle" {
-            let rect = annot.rect.insetBy(dx: annot.margin, dy: annot.margin)
+            let rect = annot.akFrame.insetBy(dx: annot.margin, dy: annot.margin)
+            let box = rect.insetBy(dx: width / 2, dy: width / 2)
+            if annot.subtype == "Square", cloud == nil, let corner = annot.akModel?.cornerRadius, corner > 0, box.width > 0,
+               box.height > 0
+            {
+                let radius = min(corner, box.width / 2, box.height / 2)
+                return CGPath(roundedRect: box, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            }
             return Cloud.outline(rect, ellipse: annot.subtype == "Circle", width: width, intensity: cloud)
         }
         return annot.outline(closed: closed) ?? Cloud.polygon(annot.vertices, closed: closed, width: width, intensity: cloud)
@@ -162,6 +189,22 @@ enum AnnotationArt {
         guard let (start, end) = annot.line else { return nil }
         let width = annot.borderWidth
         let stroke = annot.stroke
+        if let curve = annot.akCurve {
+            let dash = annot.dash.isEmpty ? [] : [width + 7, width * 3 + 4]
+            return { context in
+                guard let stroke, width > 0 else { return }
+                let heads = curve.heads
+                context.setFillColor(stroke.cg)
+                for path in [heads.start, heads.end].compactMap(\.self) {
+                    context.addPath(path)
+                    context.fillPath()
+                }
+                _standard(width, dash: dash, in: context)
+                context.setStrokeColor(stroke.cg)
+                context.addPath(curve.shaft(from: heads.from, to: heads.to, headed: true))
+                context.strokePath()
+            }
+        }
         let fill = annot.fill?.cg
         let dash = annot.dash
         let endings = annot.endings
@@ -271,68 +314,48 @@ enum AnnotationArt {
     }
 
     private static func _note(_ annot: Annot) -> (CGContext) -> Void {
-        let rect = annot.rect
-        let comment = annot.icon == "Comment"
-        let color = (annot.stroke ?? ToolKind.note.defaults.color).cg
+        NoteIcon.drawer(annot.icon, in: annot.rect, color: (annot.stroke ?? ToolKind.note.defaults.color).ns)
+    }
+
+    private static func _picture(_ annot: Annot) -> ((CGContext) -> Void)? {
+        guard annot.akTilt != 0, case let .data(png)? = annot.akRotatable?["imageAsData"],
+              let source = CGImageSourceCreateWithData(png as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return nil }
+        let rect = annot.akFrame
+        return { context in context.draw(image, in: rect) }
+    }
+
+    private static func _ak(_ annot: Annot) -> ((CGContext) -> Void)? {
+        guard annot.akKind?.isShape == true, let model = annot.akModel, let path = model.outline else { return nil }
+        let width = annot.borderWidth
+        let stroke = width > 0 ? annot.stroke?.cg : nil
+        let fill = annot.fill?.cg
+        let dash = model.flag("dashed") ? [width + 7, width * 3 + 4] : []
         return { context in
-            let side = min(rect.width, rect.height)
-            let box = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
-                .insetBy(dx: side * 0.08, dy: side * 0.08)
-            let (outline, lines) = comment ? _bubble(box) : _sheet(box)
-            context.setLineWidth(max(side / 24, 0.5))
-            context.setLineJoin(.round)
-            context.setFillColor(color)
-            context.setStrokeColor(CGColor(gray: 0, alpha: 0.6))
-            context.addPath(outline)
-            context.drawPath(using: .fillStroke)
-            context.addPath(lines)
+            if let fill {
+                context.setFillColor(fill)
+                context.addPath(path)
+                context.fillPath()
+            }
+            guard let stroke else { return }
+            _standard(width, dash: dash, in: context)
+            context.setStrokeColor(stroke)
+            context.addPath(path)
             context.strokePath()
         }
     }
 
-    private static func _bubble(_ box: CGRect) -> (CGPath, CGPath) {
-        let body = CGRect(x: box.minX, y: box.minY + box.height * 0.25, width: box.width, height: box.height * 0.75)
-        let radius = box.width * 0.15
-        let outline = CGMutablePath()
-        outline.move(to: CGPoint(x: body.midX, y: body.minY))
-        outline.addArc(tangent1End: CGPoint(x: body.maxX, y: body.minY), tangent2End: CGPoint(x: body.maxX, y: body.maxY), radius: radius)
-        outline.addArc(tangent1End: CGPoint(x: body.maxX, y: body.maxY), tangent2End: CGPoint(x: body.minX, y: body.maxY), radius: radius)
-        outline.addArc(tangent1End: CGPoint(x: body.minX, y: body.maxY), tangent2End: CGPoint(x: body.minX, y: body.minY), radius: radius)
-        outline.addArc(tangent1End: CGPoint(x: body.minX, y: body.minY), tangent2End: CGPoint(x: body.maxX, y: body.minY), radius: radius)
-        outline.addLine(to: CGPoint(x: body.minX + body.width * 0.25, y: body.minY))
-        outline.addLine(to: CGPoint(x: box.minX + box.width * 0.15, y: box.minY))
-        outline.closeSubpath()
-        return (outline, _rules(body.insetBy(dx: body.width * 0.2, dy: body.height * 0.25), count: 3))
-    }
-
-    private static func _sheet(_ box: CGRect) -> (CGPath, CGPath) {
-        let fold = box.width * 0.3
-        let corner = CGPoint(x: box.maxX - fold, y: box.maxY - fold)
-        let outline = CGMutablePath()
-        outline.addLines(between: [
-            CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.maxX, y: corner.y),
-            CGPoint(x: corner.x, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)
-        ])
-        outline.closeSubpath()
-        let lines = CGMutablePath()
-        lines.addLines(between: [CGPoint(x: corner.x, y: box.maxY), corner, CGPoint(x: box.maxX, y: corner.y)])
-        let body = CGRect(x: box.minX, y: box.minY, width: box.width, height: box.height - fold)
-        lines.addPath(_rules(body.insetBy(dx: box.width * 0.2, dy: box.height * 0.15), count: 3))
-        return (outline, lines)
-    }
-
-    private static func _rules(_ rect: CGRect, count: Int) -> CGPath {
-        let path = CGMutablePath()
-        for index in 0 ..< count {
-            let y = rect.minY + rect.height * CGFloat(index) / CGFloat(max(count - 1, 1))
-            path.addLines(between: [CGPoint(x: rect.minX, y: y), CGPoint(x: rect.maxX, y: y)])
-        }
-        return path
+    private static func _standard(_ width: CGFloat, dash: [CGFloat], in context: CGContext) {
+        context.setLineWidth(width)
+        context.setLineCap(.square)
+        context.setLineJoin(.miter)
+        context.setMiterLimit(10)
+        context.setLineDash(phase: 1, lengths: dash)
     }
 
     private static func _stamp(_ annot: Annot) -> ((CGContext) -> Void)? {
         guard let style = StampStyle(annot) else { return nil }
-        let rect = annot.rect
+        let rect = annot.akFrame
         let turn = annot.rotation
         let date = annot.created ?? annot.modified ?? Date()
         return { context in style.draw(in: _upright(context, rect, turn), context: context, date: date) }

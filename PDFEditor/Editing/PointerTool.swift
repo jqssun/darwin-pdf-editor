@@ -1,56 +1,14 @@
 import AppKit
 
 @MainActor
-protocol PointerBacked: PageTool {
-    var pointer: PointerTool { get }
-}
-
-extension PointerBacked {
-    var cursor: NSCursor {
-        pointer.cursor
-    }
-
-    func hover(_ hit: PageHit?, editor: DocumentEditor) -> NSCursor? {
-        pointer.hover(hit, editor: editor)
-    }
-
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        pointer.begin(hit, editor: editor)
-    }
-
-    func drag(_ hit: PageHit, editor: DocumentEditor) {
-        pointer.drag(hit, editor: editor)
-    }
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {
-        pointer.end(hit, editor: editor)
-    }
-
-    func deactivate(editor: DocumentEditor) {
-        pointer.deactivate(editor: editor)
-    }
-
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        pointer.command(selector, editor: editor)
-    }
-
-    func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
-        pointer.drawMarks(on: page, zoom: zoom, active: active, in: context)
-    }
-
-    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
-        pointer.draw(on: page, zoom: zoom, in: context)
-    }
-}
-
-@MainActor
 final class PointerTool: PageTool {
     private enum Gesture {
         case frame(FrameDrag, sources: [Annot]?)
         case resize(Annot, FrameDrag)
         case end(Annot, atStart: Bool)
+        case handle(Annot, AKShapeHandle)
         case text
-        case link(Annot, inside: Bool)
+        case link(LinkTarget, inside: Bool)
         case button(Annot, inside: Bool)
         case note(Annot, start: CGPoint, origin: CGRect)
     }
@@ -58,17 +16,22 @@ final class PointerTool: PageTool {
     private enum Grip {
         case frame(FrameHandle)
         case end(atStart: Bool)
+        case handle(AKShapeHandle)
     }
 
     let text: TextSelectTool
     private lazy var notes = NoteTool(settings: .shared)
     private lazy var texts = TextBoxTool(settings: .shared)
+    private lazy var shapeTexts = AKShapeTextTool(settings: .shared)
     private(set) var selection: [Annot] = []
     private(set) var selectedIndex = 0
     private var gesture: Gesture?
     private var original: [AnnotationShape] = []
     private var live = false
     private var editsOnRelease = false
+    private var guides: AlignmentGuides? {
+        didSet { oldValue?.stop() }
+    }
 
     init(text: TextSelectTool) {
         self.text = text
@@ -89,7 +52,7 @@ final class PointerTool: PageTool {
         case let .resize(annotation, drag):
             guard let page = annotation.page, let handle = drag.handle else { return nil }
             return (hit.map { drag.corner(at: $0.point) } ?? handle).cursor(on: page)
-        case .end:
+        case .end, .handle:
             return .arrow
         case .text:
             return NSCursor.current
@@ -111,19 +74,17 @@ final class PointerTool: PageTool {
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
-        notes.field?.commit()
-        texts.field?.commit()
+        endEditing()
         editor.formFiller.end(editor: editor)
         editsOnRelease = false
         gesture = nil
+        guides = nil
         switch hit.event.clickCount {
         case 2:
-            if let found = AnnotationHit.shape(at: hit), found.annot.subtype == "FreeText" {
-                deselect(editor: editor)
-                _edit(hit, editor: editor)
-                return
-            }
             deselect(editor: editor)
+            let found = AnnotationHit.editable(at: hit)
+            if found?.subtype == "FreeText" { return _edit(hit, editor: editor) }
+            if let found, found.holdsAKText { return shapeTexts.open(found, at: hit, editor: editor) }
         case 3...:
             deselect(editor: editor)
         default:
@@ -140,17 +101,23 @@ final class PointerTool: PageTool {
             text.drag(hit, editor: editor)
         case let .frame(drag, _):
             let point = editor.host?.point(of: hit.event, on: selectedIndex) ?? hit.point
+            guides?.rerun = { [weak self] in self?.drag(hit, editor: editor) }
             _live(editor)
-            _move(original, by: _step(from: drag.start, to: point, flags: hit.event.modifierFlags, zoom: hit.zoom, editor: editor))
+            _move(original, by: _step(from: drag.start, to: point, event: hit.event, zoom: hit.zoom, editor: editor))
             editor.redraw(page: selectedIndex)
         case let .resize(annotation, drag):
             guard let shape = original.first else { return }
-            let point = editor.host?.point(of: hit.event, on: selectedIndex) ?? hit.point
+            let point = shape.local(editor.host?.point(of: hit.event, on: selectedIndex) ?? hit.point)
             _live(editor)
             if annotation.subtype == "FreeText", let handle = drag.handle {
                 shape.widen(annotation, handle: handle, to: point)
             } else {
-                shape.apply(to: annotation, bounds: drag.resize(annotation.subtype, to: point, flags: hit.event.modifierFlags))
+                let flags = hit.event.modifierFlags
+                shape.apply(
+                    to: annotation,
+                    bounds: shape.reframe(drag.resize(annotation.aspect, to: point, flags: flags)),
+                    flip: drag.flips(to: point, centered: flags.contains(.option))
+                )
             }
             editor.redraw(page: selectedIndex)
         case let .end(annotation, atStart):
@@ -160,10 +127,14 @@ final class PointerTool: PageTool {
             _live(editor)
             shape.apply(to: annotation, line: line)
             editor.redraw(page: selectedIndex)
-        case let .link(annotation, inside):
-            let now = annotation.page == hit.page && annotation.rect.contains(hit.point)
+        case let .handle(annotation, handle):
+            _live(editor)
+            annotation.drag(handle, to: annotation.akLocal(editor.host?.point(of: hit.event, on: selectedIndex) ?? hit.point))
+            editor.redraw(page: selectedIndex)
+        case let .link(target, inside):
+            let now = target.contains(hit)
             guard now != inside else { return }
-            self.gesture = .link(annotation, inside: now)
+            self.gesture = .link(target, inside: now)
             hit.page.index.map(editor.redraw(page:))
         case let .button(annotation, _):
             self.gesture = .button(annotation, inside: annotation.page == hit.page && annotation.rect.contains(hit.point))
@@ -192,6 +163,7 @@ final class PointerTool: PageTool {
             original = []
             live = false
             editsOnRelease = false
+            _dropGuides(editor)
         }
         switch finished {
         case .text:
@@ -203,11 +175,11 @@ final class PointerTool: PageTool {
             if edits { _edit(hit, editor: editor) }
         case let .resize(annotation, drag):
             if _settle(annotation.rect != original.first?.bounds, drag.name, editor: editor) { ImageStamps.shared.remember(annotation) }
-        case let .end(annotation, _):
-            _settle(annotation.rect != original.first?.bounds, String(localized: "Resize"), editor: editor)
-        case let .link(annotation, inside):
-            annotation.page?.index.map(editor.redraw(page:))
-            if inside { editor.follow(annotation) }
+        case let .end(annotation, _), let .handle(annotation, _):
+            _settle(annotation.isEdited, String(localized: "Resize"), editor: editor)
+        case let .link(target, inside):
+            target.page.index.map(editor.redraw(page:))
+            if inside { target.follow(editor: editor) }
         case let .button(annotation, inside):
             if inside { editor.formFiller.activate(annotation, editor: editor) }
         case let .note(annotation, _, origin):
@@ -218,6 +190,12 @@ final class PointerTool: PageTool {
         case nil:
             break
         }
+    }
+
+    func endEditing() {
+        notes.field?.commit()
+        texts.field?.commit()
+        shapeTexts.field?.commit()
     }
 
     func note(_ annot: Annot, editor: DocumentEditor) {
@@ -234,10 +212,12 @@ final class PointerTool: PageTool {
     }
 
     func deactivate(editor: DocumentEditor) {
+        guides = nil
         deselect(editor: editor)
         text.deactivate(editor: editor)
         notes.deactivate(editor: editor)
         texts.deactivate(editor: editor)
+        shapeTexts.deactivate(editor: editor)
     }
 
     func select(_ annotation: Annot, on index: Int, editor: DocumentEditor) {
@@ -265,6 +245,10 @@ final class PointerTool: PageTool {
         editor.remove(removed, name: name)
     }
 
+    func duplicate(editor: DocumentEditor) {
+        _duplicate(nudge: 10 / (editor.host?.fitWidthZoom ?? 1), editor: editor)
+    }
+
     func prune(editor: DocumentEditor) {
         let kept = selection.filter { $0.page != nil }
         if kept.count < selection.count { select(kept, on: selectedIndex, editor: editor) }
@@ -278,8 +262,10 @@ final class PointerTool: PageTool {
         if let (annotation, grip) = _grip(at: hit) {
             original = [AnnotationShape(annotation)]
             switch grip {
-            case let .frame(handle): gesture = .resize(annotation, FrameDrag(annotation.selectionFrame, start: hit.point, handle: handle))
+            case let .frame(handle):
+                gesture = .resize(annotation, FrameDrag(annotation.selectionFrame, start: annotation.akLocal(hit.point), handle: handle))
             case let .end(atStart): gesture = .end(annotation, atStart: atStart)
+            case let .handle(handle): gesture = .handle(annotation, handle)
             }
             return true
         }
@@ -301,21 +287,25 @@ final class PointerTool: PageTool {
             if !selection.contains(found.annot) { select(found.annot, on: hit.index, editor: editor) }
             if flags.contains(.option) {
                 sources = selection
+                _live(editor)
                 _duplicate(editor: editor)
             }
         }
         original = selection.map(AnnotationShape.init)
         gesture = .frame(FrameDrag(found.annot.rect, start: hit.point), sources: sources)
+        guides = editor.host.flatMap { AlignmentGuides(selection, on: hit.page, index: hit.index, host: $0) }
         return true
     }
 
     private func _pressPage(_ hit: PageHit, editor: DocumentEditor) {
-        if let annotation = AnnotationHit.top(at: hit) {
+        let top = AnnotationHit.top(at: hit)
+        if let link = _link(at: hit, top: top, editor: editor) {
+            gesture = .link(link, inside: true)
+            editor.redraw(page: hit.index)
+            return
+        }
+        if let annotation = top {
             switch annotation.subtype {
-            case "Link":
-                gesture = .link(annotation, inside: true)
-                editor.redraw(page: hit.index)
-                return
             case "Text" where annotation.popup != nil:
                 gesture = .note(annotation, start: hit.point, origin: annotation.rect)
                 return
@@ -343,6 +333,12 @@ final class PointerTool: PageTool {
         return changed
     }
 
+    private func _dropGuides(_ editor: DocumentEditor) {
+        guard guides != nil else { return }
+        guides = nil
+        editor.redraw(page: selectedIndex)
+    }
+
     private func _live(_ editor: DocumentEditor) {
         guard !live else { return }
         editor.begin()
@@ -355,9 +351,8 @@ final class PointerTool: PageTool {
         texts.field?.press(hit.event)
     }
 
-    private func _duplicate(editor: DocumentEditor) {
-        _live(editor)
-        let copies = AnnotationClipboard.duplicate(selection, editor: editor)
+    private func _duplicate(nudge: CGFloat = 0, editor: DocumentEditor) {
+        let copies = AnnotationClipboard.duplicate(selection, nudge: nudge, editor: editor)
         if !copies.isEmpty { select(copies, on: selectedIndex, editor: editor) }
     }
 
@@ -365,11 +360,13 @@ final class PointerTool: PageTool {
         guard index == selectedIndex else { return select(annotation, on: index, editor: editor) }
         select(selection.contains(annotation) ? selection.filter { $0 != annotation } : selection + [annotation], on: index, editor: editor)
     }
+}
 
+extension PointerTool {
     private func _step(
         from start: CGPoint,
         to point: CGPoint,
-        flags: NSEvent.ModifierFlags,
+        event: NSEvent,
         zoom: CGFloat,
         editor: DocumentEditor
     ) -> CGVector {
@@ -384,7 +381,8 @@ final class PointerTool: PageTool {
                 point.y = min(max(point.y, view.minY - (minTop - start.y)), view.maxY + (start.y - maxBottom))
             }
         }
-        if flags.intersection([.shift, .control, .option, .command]) == .shift {
+        point = guides?.snap(point, event: event) ?? point
+        if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .shift {
             if abs(start.x - point.x) > abs(start.y - point.y) { point.y = start.y } else { point.x = start.x }
         }
         return CGVector(dx: point.x - start.x, dy: point.y - start.y)
@@ -412,9 +410,13 @@ final class PointerTool: PageTool {
                 }
             }
             let frame = annotation.selectionFrame
+            let point = annotation.akLocal(hit.point)
+            if let handle = annotation.akHandle(at: point, zoom: hit.zoom, alone: selection.count == 1) {
+                return (annotation, .handle(handle))
+            }
             if let handle = annotation.handles.first(where: { handle in
                 let spot = handle.rect(around: frame, zoom: hit.zoom)
-                return CGPoint(x: spot.midX, y: spot.midY).distance(to: hit.point) <= reach
+                return CGPoint(x: spot.midX, y: spot.midY).distance(to: point) <= reach
             }) {
                 return (annotation, .frame(handle))
             }
@@ -422,11 +424,15 @@ final class PointerTool: PageTool {
         return nil
     }
 
+    private func _link(at hit: PageHit, top: Annot?, editor: DocumentEditor) -> LinkTarget? {
+        top.flatMap(LinkTarget.init) ?? editor.links.target(at: hit, editor: editor)
+    }
+
     private func _area(_ hit: PageHit, editor: DocumentEditor) -> NSCursor {
         let top = AnnotationHit.top(at: hit)
         let widget = top.flatMap { $0.isActive ? $0.field : nil }
+        if _link(at: hit, top: top, editor: editor) != nil || widget.map({ $0.kind != .text }) == true { return .pointingHand }
         if top?.subtype == "Text" { return NSEvent.pressedMouseButtons & 1 == 0 ? .openHand : .closedHand }
-        if top?.subtype == "Link" || widget.map({ $0.kind != .text }) == true { return .pointingHand }
         if hit.event.modifierFlags.contains(.option) { return .crosshair }
         return widget != nil || _onText(hit, editor: editor) ? .iBeam : .arrow
     }
@@ -455,22 +461,32 @@ extension PointerTool {
 
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
         text.drawMarks(on: page, zoom: zoom, active: active, in: context)
-        guard case let .link(link, inside: true) = gesture, link.page == page, ["I", nil].contains(link.value("H").name) else { return }
+        guard case let .link(link, inside: true) = gesture, link.page == page, ["I", nil].contains(link.mode) else { return }
         context.setFillColor(NSColor.selectedTextBackgroundColor.light)
-        context.addPath(link.dict["Border"] == nil ? AnnotationHit.pill(link.rect) : CGPath(rect: link.rect, transform: nil))
+        context.addPath(link.highlight)
         context.fillPath()
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
-        if case let .link(link, inside: true) = gesture, link.page == page, link.value("H").name == "O" {
+        if case let .link(link, inside: true) = gesture, link.page == page, link.mode == "O" {
             context.setStrokeColor(NSColor.white.cgColor)
             context.setBlendMode(.copy)
-            context.addPath(AnnotationHit.pill(link.rect.insetBy(dx: 0.5, dy: 0.5)))
+            context.addPath(link.outline)
             context.strokePath()
             context.setBlendMode(.normal)
         }
+        guides?.draw(on: page, zoom: zoom, in: context)
+        shapeTexts.draw(on: page, in: context)
         for annotation in selection where annotation.page == page {
-            FrameHandle.draw(around: annotation.selectionFrame, zoom: zoom, in: context, handles: annotation.handles)
+            let frame = annotation.selectionFrame
+            context.saveGState()
+            context.translateBy(x: frame.midX, y: frame.midY)
+            context.rotate(by: annotation.akTilt)
+            context.translateBy(x: -frame.midX, y: -frame.midY)
+            FrameHandle.draw(around: frame, zoom: zoom, in: context, handles: annotation.handles)
+            let counting = if case .handle(annotation, .count) = gesture { true } else { false }
+            AKShapeHandles.adorn(annotation, alone: selection.count == 1, counting: counting, zoom: zoom, in: context)
+            context.restoreGState()
             if let line = annotation.line, annotation.subtype == "Line" {
                 for end in [line.start, line.end] {
                     FrameHandle.draw(
@@ -485,9 +501,12 @@ extension PointerTool {
         }
     }
 
+    func hides(_ annotation: Annot) -> Bool {
+        shapeTexts.editing == annotation
+    }
+
     func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu? {
-        notes.field?.commit()
-        texts.field?.commit()
+        endEditing()
         let target = hit.annotation { !["Popup", "Widget"].contains($0.subtype) }.flatMap { Self.selectable($0) ? $0 : nil }
         if let target, !selection.contains(target) { select(target, on: hit.index, editor: editor) }
         let grouped = selection.count > 1 && hit.index == selectedIndex
@@ -508,9 +527,9 @@ extension PointerTool {
         switch command {
         case .copy, .cut: AnnotationClipboard.canCopy(selection)
         case .paste: AnnotationClipboard.canPaste()
-        case .delete: !selection.isEmpty
+        case .delete, .duplicate: !selection.isEmpty
         case .selectAll: true
-        case .pasteAndMatchStyle, .duplicate: false
+        case .pasteAndMatchStyle: false
         }
     }
 
@@ -526,6 +545,8 @@ extension PointerTool {
             AnnotationClipboard.paste(at: spot.point, on: page, editor: editor)
         case .delete:
             delete(editor: editor)
+        case .duplicate:
+            duplicate(editor: editor)
         case .selectAll:
             let all = editor.doc.page(at: selectedIndex)?.annots.filter(\.isManaged) ?? []
             if !selection.isEmpty, !all.isEmpty {
@@ -533,7 +554,7 @@ extension PointerTool {
             } else {
                 text.selectAll(editor: editor)
             }
-        case .pasteAndMatchStyle, .duplicate:
+        case .pasteAndMatchStyle:
             break
         }
     }

@@ -9,6 +9,7 @@ final class Doc {
     private var inherited: [Int: [String: PDFValue]] = [:]
     private var parents: [Int: Int] = [:]
     private var owners: (revision: Int, map: [Int: Int])?
+    private var marked: (revision: Int, pages: [Int])?
 
     init(store: PDFStore, password: String = "") {
         self.store = store
@@ -36,8 +37,30 @@ final class Doc {
         order.map { Page(num: $0, doc: self) }
     }
 
-    var bookmarks: [Int] {
-        pages.enumerated().filter(\.element.isBookmarked).map(\.offset)
+    var bookmarks: IndexSet {
+        get { _bookmarks(below: pageCount) }
+        set {
+            guard newValue != bookmarks, let root = store.root, let data = AKBookmarks.write(newValue, into: _metadata) else { return }
+            if let num = store.catalog["Metadata"]?.ref, case let .stream(info, _) = store.object(num) {
+                store.set(num, .stream(info.filter { !["Filter", "DecodeParms", "DL"].contains($0.key) }, data))
+            } else {
+                let ref = store.add(.stream(["Type": .name("Metadata"), "Subtype": .name("XML")], data))
+                store.update(root) { $0["Metadata"] = ref }
+            }
+        }
+    }
+
+    var canBookmark: Bool {
+        permissions.contains(.allowsDocumentAssembly)
+    }
+
+    private var _metadata: Data? {
+        try? store.decoded(store.catalog["Metadata"])
+    }
+
+    private func _bookmarks(below count: Int) -> IndexSet {
+        if marked?.revision != store.revision { marked = (store.revision, AKBookmarks.read(_metadata)) }
+        return IndexSet(marked?.pages.filter { (0 ..< count).contains($0) } ?? [])
     }
 
     func saved() throws -> Data {
@@ -133,12 +156,16 @@ final class Doc {
             node["Kids"] = .array(kids)
         }
         _count(from: parent, by: refs.count)
+        let total = order.count
         reload()
+        _shift(.insert(order.count - total, at: min(index, total)), total: total)
     }
 
     func remove(_ gone: [Page]) {
         let groups = Dictionary(grouping: gone.filter { parents[$0.num] != nil }) { parents[$0.num] ?? 0 }
         guard !groups.isEmpty else { return }
+        let total = order.count
+        let indices = IndexSet(gone.compactMap(index(of:)))
         for (parent, pages) in groups {
             let nums = Set(pages.map(\.num))
             store.update(store.ref(parent)) { node in
@@ -147,13 +174,21 @@ final class Doc {
             _count(from: parent, by: -nums.count)
         }
         reload()
+        _shift(.remove(indices), total: total)
     }
 
     func move(_ page: Page, to index: Int) {
         guard let from = self.index(of: page) else { return }
+        let kept = bookmarks.contains(from)
         materialize(page)
         remove([page])
         insert([page.ref], at: from < index ? index - 1 : index)
+        if kept, let to = self.index(of: page) { bookmarks.insert(to) }
+    }
+
+    private func _shift(_ change: PageShift, total: Int) {
+        shiftLabels(change, total: total)
+        bookmarks = IndexSet(_bookmarks(below: total).compactMap(change.map))
     }
 
     func materialize(_ page: Page) {
@@ -223,49 +258,77 @@ final class Doc {
     func named(_ name: PDFValue) -> PDFValue {
         if let key = name.name, let found = store.dict(store.catalog["Dests"])[key] { return store.resolve(found) }
         guard let key = name.data ?? name.name?.data(using: .isoLatin1) else { return .null }
-        return NameTree(store: store, root: store.lookup(store.root, "Names", "Dests")).value(for: key).map(store.resolve) ?? .null
+        return PDFTree(names: store, root: store.lookup(store.root, "Names", "Dests")).value(for: key).map(store.resolve) ?? .null
     }
 }
 
-struct NameTree {
+enum PageShift {
+    case insert(Int, at: Int)
+    case remove(IndexSet)
+
+    func map(_ index: Int) -> Int? {
+        switch self {
+        case let .insert(count, at): index < at ? index : index + count
+        case let .remove(gone): gone.contains(index) ? nil : index - gone.count(in: 0 ..< index)
+        }
+    }
+}
+
+struct PDFTree<Key> {
     let store: PDFStore
     let root: PDFValue
+    private let leaf: String
+    private let key: (PDFValue) -> Key?
+    private let precedes: (Key, Key) -> Bool
 
-    func value(for key: Data) -> PDFValue? {
+    func value(for key: Key) -> PDFValue? {
         _find(key, in: root, depth: 0)
     }
 
-    var all: [(key: Data, value: PDFValue)] {
-        var out: [(key: Data, value: PDFValue)] = []
+    var all: [(key: Key, value: PDFValue)] {
+        var out: [(key: Key, value: PDFValue)] = []
         _collect(root, into: &out, depth: 0)
         return out
     }
 
-    private func _find(_ key: Data, in node: PDFValue, depth: Int) -> PDFValue? {
+    private func _find(_ wanted: Key, in node: PDFValue, depth: Int) -> PDFValue? {
         let info = store.dict(node)
         guard depth < 64 else { return nil }
-        let names = store.array(info["Names"])
-        for pair in stride(from: 0, to: names.count - 1, by: 2) where store.resolve(names[pair]).data == key {
-            return names[pair + 1]
+        let entries = store.array(info[leaf])
+        for pair in stride(from: 0, to: entries.count - 1, by: 2) {
+            if let found = key(store.resolve(entries[pair])), !precedes(found, wanted),
+               !precedes(wanted, found) { return entries[pair + 1] }
         }
         for kid in store.array(info["Kids"]) {
-            let limits = store.array(store.dict(kid)["Limits"]).compactMap { store.resolve($0).data }
-            if limits.count == 2, key.lexicographicallyPrecedes(limits[0]) || limits[1].lexicographicallyPrecedes(key) { continue }
-            if let found = _find(key, in: kid, depth: depth + 1) { return found }
+            let limits = store.array(store.dict(kid)["Limits"]).compactMap { key(store.resolve($0)) }
+            if limits.count == 2, precedes(wanted, limits[0]) || precedes(limits[1], wanted) { continue }
+            if let found = _find(wanted, in: kid, depth: depth + 1) { return found }
         }
         return nil
     }
 
-    private func _collect(_ node: PDFValue, into out: inout [(key: Data, value: PDFValue)], depth: Int) {
+    private func _collect(_ node: PDFValue, into out: inout [(key: Key, value: PDFValue)], depth: Int) {
         guard depth < 64 else { return }
         let info = store.dict(node)
-        let names = store.array(info["Names"])
-        for pair in stride(from: 0, to: names.count - 1, by: 2) {
-            if let key = store.resolve(names[pair]).data { out.append((key, names[pair + 1])) }
+        let entries = store.array(info[leaf])
+        for pair in stride(from: 0, to: entries.count - 1, by: 2) {
+            if let found = key(store.resolve(entries[pair])) { out.append((found, entries[pair + 1])) }
         }
         for kid in store.array(info["Kids"]) {
             _collect(kid, into: &out, depth: depth + 1)
         }
+    }
+}
+
+extension PDFTree where Key == Data {
+    init(names store: PDFStore, root: PDFValue) {
+        self.init(store: store, root: root, leaf: "Names", key: \.data) { $0.lexicographicallyPrecedes($1) }
+    }
+}
+
+extension PDFTree where Key == Int {
+    init(numbers store: PDFStore, root: PDFValue) {
+        self.init(store: store, root: root, leaf: "Nums", key: \.int, precedes: <)
     }
 }
 

@@ -29,13 +29,16 @@ enum AnnotationHit {
         }
     }
 
-    static func border(_ annot: Annot, at point: CGPoint, zoom: CGFloat) -> Bool {
+    static func border(_ annot: Annot, at spot: CGPoint, zoom: CGFloat) -> Bool {
+        let point = annot.akLocal(spot)
         let band = max(20 / zoom, annot.borderWidth)
+        if let outline = annot.akOutline { return _band(outline, band).contains(point) }
         switch annot.subtype {
         case "Square", "Circle", "Polygon", "PolyLine":
             return _band(AnnotationArt.outline(annot), band).contains(point)
         case "Line":
             guard let line = annot.line else { return false }
+            if let curve = annot.akCurve { return _band(curve.shaft(from: 0, to: 1, headed: false), band).contains(point) }
             let path = CGMutablePath()
             path.move(to: line.start)
             path.addLine(to: line.end)
@@ -50,7 +53,9 @@ enum AnnotationHit {
         }
     }
 
-    static func inside(_ annot: Annot, at point: CGPoint) -> Bool {
+    static func inside(_ annot: Annot, at spot: CGPoint) -> Bool {
+        let point = annot.akLocal(spot)
+        if let outline = annot.akOutline { return outline.contains(point) }
         switch annot.subtype {
         case "Square", "Circle", "Polygon":
             return AnnotationArt.outline(annot).contains(point)
@@ -64,13 +69,14 @@ enum AnnotationHit {
                 return path.contains(point)
             }
         case "Ink", "Stamp", "Caret", "FileAttachment":
-            return annot.rect.contains(point)
+            return annot.akFrame.contains(point)
         default:
             return false
         }
     }
 
-    static func text(_ annot: Annot, at point: CGPoint) -> Bool {
+    static func text(_ annot: Annot, at spot: CGPoint) -> Bool {
+        let point = annot.akLocal(spot)
         let inner = annot.inner
         let turn = annot.rotation
         let box = inner.turned(turn).insetBy(dx: FreeTextLayout.inset, dy: FreeTextLayout.inset)
@@ -99,8 +105,12 @@ enum AnnotationHit {
     }
 
     static func top(at hit: PageHit) -> Annot? {
-        guard hit.page.cropBox.contains(hit.point) else { return nil }
-        return hit.page.annots.last { $0.isVisible && $0.rect.contains(hit.point) }
+        top(on: hit.page, at: hit.point)
+    }
+
+    static func top(on page: Page, at point: CGPoint) -> Annot? {
+        guard page.cropBox.contains(point) else { return nil }
+        return page.annots.last { $0.isVisible && $0.rect.contains(point) }
     }
 
     static func pill(_ rect: CGRect) -> CGPath {
@@ -116,20 +126,34 @@ enum AnnotationHit {
 @MainActor
 extension Annot {
     private static let handleOrder: [FrameHandle] = [.maxXMinY, .maxXMaxY, .minXMinY, .minXMaxY, .minXMidY, .midXMinY, .midXMaxY, .maxXMidY]
+    private static let cornerOrder: [FrameHandle] = [.maxXMinY, .minXMinY, .maxXMaxY, .minXMaxY]
 
     var isManaged: Bool {
         isVisible && AnnotationHit.managed.contains(subtype)
     }
 
     var selectionFrame: CGRect {
-        subtype == "FreeText" ? inner : rect
+        subtype == "FreeText" ? inner : akFrame
     }
 
     var handles: [FrameHandle] {
         switch subtype {
         case "FreeText": rotation % 180 == 0 ? [.maxXMidY, .minXMidY] : [.midXMaxY, .midXMinY]
         case "Line": []
-        default: isResizable ? Self.handleOrder : []
+        default: isResizable ? [.heart, .triangle].contains(akKind) ? Self.cornerOrder : Self.handleOrder : []
+        }
+    }
+
+    var akOutline: CGPath? {
+        akKind?.isShape == true ? akModel?.outline : nil
+    }
+
+    var aspect: (locked: Bool, ratio: CGFloat?) {
+        if let kind = akKind, kind.isShape { return ([.star, .polygon].contains(kind), kind == .triangle ? nil : 1) }
+        switch subtype {
+        case "Ink", "Stamp": return (true, nil)
+        case "Square", "Circle": return (false, 1)
+        default: return (false, nil)
         }
     }
 }

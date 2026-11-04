@@ -17,15 +17,33 @@ enum PageDisplay: String, CaseIterable {
     }
 }
 
+enum ZoomFit: Int {
+    case none
+    case width
+    case page
+}
+
+enum ZoomRequest {
+    case scale(CGFloat)
+    case area(page: Int, rect: CGRect)
+}
+
 struct Reveal {
     var page: Int
     var rects: [CGRect] = []
     var flash = false
+    var point: CGPoint?
+    var end = false
+
+    var bounds: CGRect? {
+        rects.isEmpty ? nil : rects.reduce(CGRect.null) { $0.union($1) }
+    }
 }
 
 @MainActor
 final class ReaderModel: ObservableObject {
     static let zoomKey = "PDFEditor.reader.fitFactor"
+    static let fitKey = "PDFEditor.reader.fit"
     static let displayKey = "PDFEditor.reader.display"
     static let zoomStyle = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0))
 
@@ -41,7 +59,13 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var frames: [PageFrame] = []
     @Published private(set) var contentSize = CGSize.zero
     @Published private(set) var zoom: CGFloat
-    @Published private(set) var currentPage = 0
+    @Published private(set) var fit = ZoomFit.none
+    @Published private(set) var currentPage = 0 {
+        didSet { if currentPage != oldValue, fit == .page { _apply(fit: .page) } }
+    }
+
+    @Published var magnifies = false
+    var magnifierLevel = Magnifier.level
     @Published var display: PageDisplay {
         didSet { _redisplay(from: oldValue) }
     }
@@ -55,6 +79,10 @@ final class ReaderModel: ObservableObject {
 
     let showInspector = PassthroughSubject<Bool, Never>()
     @Published var inspectorTab = InspectorTab.info
+    @Published var sidebarTab: SidebarTab {
+        didSet { UserDefaults.standard.set(sidebarTab.rawValue, forKey: SidebarTab.key) }
+    }
+
     @Published var searchMode: SearchMode {
         didSet {
             UserDefaults.standard.set(searchMode.rawValue, forKey: SearchMode.key)
@@ -66,11 +94,17 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var editor: DocumentEditor?
     let findRequested = PassthroughSubject<Void, Never>()
     var viewportSize: CGSize = .zero {
-        didSet { if unfitted { _fitStored() } }
+        didSet {
+            guard viewportSize != oldValue else { return }
+            if unfitted { _fitStored() } else if fit != .none { _apply(fit: fit) }
+        }
     }
 
     private var unfitted = false
     private var pendingReveal: Reveal?
+    private var history: [Reveal] = []
+    private var place = 0
+    private var pendingZoom: ZoomRequest?
 
     private(set) var file: PDFFile?
     private var editorChanges: Set<AnyCancellable> = []
@@ -100,6 +134,7 @@ final class ReaderModel: ObservableObject {
         zoom = 1
         display = UserDefaults.standard.string(forKey: Self.displayKey).flatMap(PageDisplay.init(rawValue:)) ?? .continuous
         searchMode = UserDefaults.standard.string(forKey: SearchMode.key).flatMap(SearchMode.init(rawValue:)) ?? .any
+        sidebarTab = UserDefaults.standard.string(forKey: SidebarTab.key).flatMap(SidebarTab.init(rawValue:)) ?? .thumbnails
         memoryPressure.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 self?.relieveMemory()
@@ -118,7 +153,8 @@ final class ReaderModel: ObservableObject {
 
     var statusLine: String {
         guard file != nil else { return String(localized: "Open a PDF to start reading.") }
-        let page = String(localized: "Page \(min(currentPage + 1, max(pageCount, 1))) of \(pageCount)")
+        let page = editor?.doc.label(at: currentPage).map { String(localized: "Page \($0) of \(pageCount)") }
+            ?? String(localized: "Page \(min(currentPage + 1, max(pageCount, 1))) of \(pageCount)")
         return [fileName, page, zoomText].joined(separator: " · ")
     }
 
@@ -150,70 +186,13 @@ final class ReaderModel: ObservableObject {
         return task
     }
 
-    func setZoom(_ proposed: CGFloat) {
-        let next = PageLayout.clamp(proposed)
-        guard next != zoom else { return }
-        zoom = next
-        relayout()
-        scheduleZoomPersistence()
-    }
-
-    func zoomIn() {
-        setZoom(zoom * 1.1)
-    }
-
-    func zoomOut() {
-        setZoom(zoom * 0.9)
-    }
-
-    var canZoomIn: Bool {
-        zoom < PageLayout.maxZoom
-    }
-
-    var canZoomOut: Bool {
-        zoom > PageLayout.minZoom
-    }
-
-    var fitWidthZoom: CGFloat? {
-        PageLayout.fit(pageSizes: pageSizes, rows: rows, in: viewportSize)?.width
-    }
-
-    var fitPageZoom: CGFloat? {
-        PageLayout.fit(pageSizes: pageSizes, rows: rows, in: viewportSize)?.page
-    }
-
-    func snapZoom(for zoom: CGFloat) -> CGFloat? {
-        guard let widest = rows.map({ PageLayout.span(pageSizes[$0]).width }).max() else { return nil }
-        return [fitWidthZoom, fitPageZoom]
-            .compactMap(\.self)
-            .filter { abs($0 - zoom) * widest <= 45 }
-            .min { abs($0 - zoom) < abs($1 - zoom) }
-    }
-
-    func fitPage() {
-        if let fit = fitPageZoom {
-            setZoom(fit)
-        }
-    }
-
-    func fitWidth() {
-        if let fit = fitWidthZoom {
-            setZoom(fit)
-        }
-    }
-
     func noteVisiblePage(_ page: Int) {
         guard page != currentPage else { return }
         currentPage = page
     }
 
-    func reveal(page: Int, rects: [CGRect] = [], flash: Bool = false) {
-        currentPage = page
-        pendingReveal = Reveal(page: page, rects: rects, flash: flash)
-        if display != .continuous {
-            relayout()
-        }
-        objectWillChange.send()
+    func reveal(page: Int, rects: [CGRect] = [], flash: Bool = false, end: Bool = false) {
+        _reveal(Reveal(page: page, rects: rects, flash: flash, end: end))
     }
 
     func page(turning step: Int) -> Int? {
@@ -228,6 +207,7 @@ final class ReaderModel: ObservableObject {
 
     func toggleContactSheet() {
         contactSheet.toggle()
+        magnifies = false
         if contactSheet {
             selection = [currentPage]
         } else {
@@ -268,44 +248,6 @@ final class ReaderModel: ObservableObject {
         file?.reopen()
     }
 
-    func find() {
-        findRequested.send()
-    }
-
-    func findNext() {
-        editor?.search.step(1)
-    }
-
-    func findPrevious() {
-        editor?.search.step(-1)
-    }
-
-    func useSelectionForFind() {
-        if let text = editor?.selectTool.selection?.string, !text.isEmpty { query = text }
-    }
-
-    func jumpToSelection() {
-        guard let editor else { return }
-        if let selection = editor.selectTool.selection, let page = selection.indices.first {
-            reveal(page: page, rects: selection.lineRects(at: page))
-        } else if let hit = editor.search.hit {
-            reveal(page: hit.page, rects: hit.rects)
-        }
-    }
-
-    private func _search() {
-        let terms = searchMode.terms(query)
-        if terms.isEmpty {
-            if inspectorTab == .search {
-                if editor?.hasOptions == true { inspectorTab = .format } else { showInspector.send(false) }
-            }
-        } else {
-            inspectorTab = .search
-            showInspector.send(true)
-        }
-        editor?.search.run(terms)
-    }
-
     var inspectorTabs: [InspectorTab] {
         InspectorTab.allCases.filter { $0 != .format || editor?.hasOptions == true }
     }
@@ -319,22 +261,39 @@ final class ReaderModel: ObservableObject {
         }
     }
 
+    private func _reveal(_ target: Reveal) {
+        currentPage = target.page
+        pendingReveal = target
+        if display != .continuous {
+            relayout()
+        }
+        objectWillChange.send()
+    }
+
     private func adopt(_ opened: PDFFile, name: String, editor: DocumentEditor) {
         drawings = [:]
+        history = []
+        place = 0
         _install(opened, pages: editor.doc.pages)
         unfitted = true
         _fitStored()
         self.editor = editor
         editorChanges = []
         editor.navigation
-            .sink { [weak self] page in self?.reveal(page: page) }
+            .sink { [weak self] page in self?.go(to: page) }
             .store(in: &editorChanges)
         editor.contentChanged
             .sink { [weak self] in self?.reloadContent() }
             .store(in: &editorChanges)
+        editor.marquee.began
+            .sink { [weak self] in
+                self?.inspectorTab = .crop
+                self?.showInspector.send(true)
+            }
+            .store(in: &editorChanges)
         editor.search.$current
             .compactMap { [weak editor] in editor?.search.hit(at: $0) }
-            .sink { [weak self] hit in self?.reveal(page: hit.page, rects: hit.rects, flash: true) }
+            .sink { [weak self] hit in self?.go(to: hit.page, rects: hit.rects, flash: true) }
             .store(in: &editorChanges)
         editor.objectWillChange
             .merge(with: editor.pageChanged.map { _ in })
@@ -370,26 +329,8 @@ final class ReaderModel: ObservableObject {
         relayout()
     }
 
-    private func scheduleZoomPersistence() {
-        guard !zoomPersistenceScheduled else { return }
-        zoomPersistenceScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.zoomPersistenceScheduled = false
-                if let fit = self.fitWidthZoom {
-                    UserDefaults.standard.set(Double(self.zoom / fit), forKey: Self.zoomKey)
-                }
-            }
-        }
-    }
-
-    private func _fitStored() {
-        guard let fit = fitWidthZoom else { return }
-        unfitted = false
-        let stored = UserDefaults.standard.double(forKey: Self.zoomKey)
-        zoom = PageLayout.clamp(fit * (stored == 0 ? 1 : stored))
-        relayout()
+    private var _defaultFit: ZoomFit {
+        display == .continuous ? .width : .page
     }
 
     private func reloadContent() {
@@ -405,9 +346,7 @@ final class ReaderModel: ObservableObject {
         guard display != old else { return }
         UserDefaults.standard.set(display.rawValue, forKey: Self.displayKey)
         relayout()
-        if let fit = display == .continuous ? fitWidthZoom : fitPageZoom {
-            setZoom(fit)
-        }
+        _apply(fit: _defaultFit)
         reveal(page: currentPage)
     }
 
@@ -417,5 +356,206 @@ final class ReaderModel: ObservableObject {
         let layout = PageLayout.layout(pageSizes: pageSizes, rows: shown, zoom: zoom)
         frames = layout.frames
         contentSize = layout.content
+    }
+}
+
+extension ReaderModel {
+    func setZoom(_ proposed: CGFloat, refit: Bool = false) {
+        _apply(proposed, fit: refit ? _fit(near: PageLayout.clamp(proposed)) : .none)
+    }
+
+    func zoomIn() {
+        setZoom(zoom * 1.1, refit: true)
+    }
+
+    func zoomOut() {
+        setZoom(zoom * 0.9, refit: true)
+    }
+
+    func cancelFit() {
+        _apply(fit: .none)
+    }
+
+    func request(_ zoom: ZoomRequest) {
+        cancelFit()
+        pendingZoom = zoom
+        objectWillChange.send()
+    }
+
+    func consumeZoom() -> ZoomRequest? {
+        defer { pendingZoom = nil }
+        return pendingZoom
+    }
+
+    var canZoomIn: Bool {
+        zoom < PageLayout.maxZoom
+    }
+
+    var canZoomOut: Bool {
+        zoom > PageLayout.minZoom
+    }
+
+    var fitWidthZoom: CGFloat? {
+        PageLayout.fitWidth(pageSizes: pageSizes, rows: rows, in: viewportSize)
+    }
+
+    var fitPageZoom: CGFloat? {
+        _row.flatMap { PageLayout.fitPage(pageSizes: pageSizes, row: rows[$0], in: viewportSize) }
+    }
+
+    func canFit(_ mode: ZoomFit) -> Bool {
+        fit != mode && _zoom(fitting: mode).map { $0 <= PageLayout.maxZoom } == true
+    }
+
+    func snapZoom(for zoom: CGFloat) -> CGFloat? {
+        guard let widest = rows.map({ PageLayout.span(pageSizes[$0]).width }).max() else { return nil }
+        return [fitWidthZoom, fitPageZoom]
+            .compactMap(\.self)
+            .filter { abs($0 - zoom) * widest <= 45 }
+            .min { abs($0 - zoom) < abs($1 - zoom) }
+    }
+
+    func fitPage() {
+        _apply(fit: .page)
+    }
+
+    func fitWidth() {
+        _apply(fit: .width)
+    }
+
+    private func _apply(_ proposed: CGFloat? = nil, fit mode: ZoomFit) {
+        if fit != mode { fit = mode }
+        guard let target = proposed ?? _zoom(fitting: mode) else { return _persist() }
+        let next = PageLayout.clamp(target)
+        if next != zoom {
+            zoom = next
+            relayout()
+        }
+        _persist()
+    }
+
+    private func _zoom(fitting mode: ZoomFit) -> CGFloat? {
+        switch mode {
+        case .none: nil
+        case .width: fitWidthZoom
+        case .page: fitPageZoom
+        }
+    }
+
+    private func _fit(near zoom: CGFloat) -> ZoomFit {
+        let order: [ZoomFit] = display == .continuous ? [.width, .page] : [.page, .width]
+        return order.first { _zoom(fitting: $0).map { abs(zoom - $0) < 0.005 } == true } ?? .none
+    }
+
+    private func _persist() {
+        guard !unfitted, !zoomPersistenceScheduled else { return }
+        zoomPersistenceScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.zoomPersistenceScheduled = false
+                let defaults = UserDefaults.standard
+                defaults.set(self.fit.rawValue, forKey: Self.fitKey)
+                if let width = self.fitWidthZoom { defaults.set(Double(self.zoom / width), forKey: Self.zoomKey) }
+            }
+        }
+    }
+
+    private func _fitStored() {
+        guard let width = fitWidthZoom else { return }
+        unfitted = false
+        let defaults = UserDefaults.standard
+        let mode = (defaults.object(forKey: Self.fitKey) as? Int).flatMap(ZoomFit.init(rawValue:)) ?? _defaultFit
+        let stored = defaults.double(forKey: Self.zoomKey)
+        _apply(mode == .none ? width * (stored == 0 ? 1 : stored) : nil, fit: mode)
+    }
+}
+
+extension ReaderModel {
+    func find() {
+        findRequested.send()
+    }
+
+    func findNext() {
+        editor?.search.step(1)
+    }
+
+    func findPrevious() {
+        editor?.search.step(-1)
+    }
+
+    func useSelectionForFind() {
+        if let text = editor?.selectTool.selection?.string, !text.isEmpty { query = text }
+    }
+
+    func jumpToSelection() {
+        guard let editor else { return }
+        if let selection = editor.selectTool.selection, let page = selection.indices.first {
+            go(to: page, rects: selection.lineRects(at: page))
+        } else if let hit = editor.search.hit {
+            go(to: hit.page, rects: hit.rects)
+        }
+    }
+
+    private func _search() {
+        let terms = searchMode.terms(query)
+        if terms.isEmpty {
+            if inspectorTab == .search {
+                if editor?.hasOptions == true { inspectorTab = .format } else { showInspector.send(false) }
+            }
+        } else {
+            inspectorTab = .search
+            showInspector.send(true)
+        }
+        editor?.search.run(terms)
+    }
+}
+
+extension ReaderModel {
+    func go(to page: Int, rects: [CGRect] = [], flash: Bool = false, end: Bool = false) {
+        let target = Reveal(page: page, rects: rects, flash: flash, end: end)
+        let moves = if let bounds = target.bounds {
+            editor?.host?.visibleRect(on: page)?.contains(bounds) != true
+        } else {
+            page != currentPage
+        }
+        if moves { _push(_here) }
+        _reveal(target)
+    }
+
+    var canGoBack: Bool {
+        place > 0
+    }
+
+    var canGoForward: Bool {
+        place + 1 < history.count
+    }
+
+    func goBack() {
+        guard canGoBack else { return }
+        if place >= history.count {
+            _push(_here)
+            place = history.count - 1
+        }
+        place -= 1
+        _reveal(history[place])
+    }
+
+    func goForward() {
+        guard canGoForward else { return }
+        place += 1
+        _reveal(history[place])
+    }
+
+    private var _here: Reveal? {
+        guard let editor else { return nil }
+        return editor.host?.topLeft.map { Reveal(page: $0.index, point: $0.point) } ?? Reveal(page: currentPage)
+    }
+
+    private func _push(_ spot: Reveal?) {
+        guard let spot else { return }
+        if place < history.count { history.removeSubrange(place...) }
+        history.append(spot)
+        place += 1
     }
 }

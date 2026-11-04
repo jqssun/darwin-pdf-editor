@@ -31,8 +31,7 @@ enum FrameHandle: CaseIterable {
         context.setLineWidth(1 / zoom)
     }
 
-    func rect(around frame: CGRect, zoom: CGFloat) -> CGRect {
-        let size = 7 / zoom
+    func point(on frame: CGRect) -> CGPoint {
         let x = switch self {
         case .minXMinY, .minXMidY, .minXMaxY: frame.minX
         case .midXMinY, .midXMaxY: frame.midX
@@ -43,7 +42,13 @@ enum FrameHandle: CaseIterable {
         case .minXMidY, .maxXMidY: frame.midY
         case .minXMaxY, .midXMaxY, .maxXMaxY: frame.maxY
         }
-        return CGRect(x: x - size / 2, y: y - size / 2, width: size, height: size)
+        return CGPoint(x: x, y: y)
+    }
+
+    func rect(around frame: CGRect, zoom: CGFloat) -> CGRect {
+        let size = 7 / zoom
+        let spot = point(on: frame)
+        return CGRect(x: spot.x - size / 2, y: spot.y - size / 2, width: size, height: size)
     }
 
     var isCorner: Bool {
@@ -51,8 +56,8 @@ enum FrameHandle: CaseIterable {
     }
 
     func opposite(in frame: CGRect) -> CGPoint {
-        let spot = rect(around: frame, zoom: 1)
-        return CGPoint(x: frame.midX * 2 - spot.midX, y: frame.midY * 2 - spot.midY)
+        let spot = point(on: frame)
+        return CGPoint(x: frame.midX * 2 - spot.x, y: frame.midY * 2 - spot.y)
     }
 
     func resize(_ frame: CGRect, to point: CGPoint) -> CGRect {
@@ -108,8 +113,8 @@ struct FrameDrag {
 
     func resize(to point: CGPoint, ratio: CGFloat?, centered: Bool) -> CGRect {
         guard let handle else { return original }
-        let spot = handle.rect(around: original, zoom: 1)
-        let horizontal = spot.midY == original.midY, vertical = spot.midX == original.midX
+        let spot = handle.point(on: original)
+        let horizontal = spot.y == original.midY, vertical = spot.x == original.midX
         let center = CGPoint(x: original.midX, y: original.midY)
         let base = centered ? center : handle.opposite(in: original)
         var step = CGVector(dx: point.x - base.x, dy: point.y - base.y)
@@ -130,10 +135,17 @@ struct FrameDrag {
         return CGRect(origin: rect.origin, size: CGSize(width: max(rect.width, 1), height: max(rect.height, 1)))
     }
 
-    func resize(_ kind: String, to point: CGPoint, flags: NSEvent.ModifierFlags) -> CGRect {
-        let image = ["Ink", "Stamp"].contains(kind)
-        let natural = ["Square", "Circle"].contains(kind) ? 1 : original.width / max(original.height, 1)
-        return resize(to: point, ratio: flags.contains(.shift) != image ? natural : nil, centered: flags.contains(.option))
+    func resize(_ aspect: (locked: Bool, ratio: CGFloat?), to point: CGPoint, flags: NSEvent.ModifierFlags) -> CGRect {
+        let natural = aspect.ratio ?? original.width / max(original.height, 1)
+        return resize(to: point, ratio: flags.contains(.shift) != aspect.locked ? natural : nil, centered: flags.contains(.option))
+    }
+
+    func flips(to point: CGPoint, centered: Bool) -> (x: Bool, y: Bool) {
+        guard let handle else { return (false, false) }
+        let spot = handle.rect(around: original, zoom: 1)
+        let base = centered ? CGPoint(x: original.midX, y: original.midY) : handle.opposite(in: original)
+        let crossed = { (from: CGFloat, to: CGFloat, anchor: CGFloat) in from != anchor && (from - anchor) * (to - anchor) < 0 }
+        return (crossed(spot.midX, point.x, base.x), crossed(spot.midY, point.y, base.y))
     }
 
     func corner(at point: CGPoint) -> FrameHandle {
@@ -219,9 +231,9 @@ private extension CGRect {
 extension FrameHandle {
     @MainActor
     func cursor(on page: Page) -> NSCursor {
-        let spot = rect(around: CGRect(x: -1, y: -1, width: 2, height: 2), zoom: 1)
+        let spot = point(on: CGRect(x: -1, y: -1, width: 2, height: 2))
         let geometry = PageGeometry(page: page, zoom: 1)
-        let tip = geometry.viewPoint(CGPoint(x: spot.midX, y: spot.midY))
+        let tip = geometry.viewPoint(spot)
         let origin = geometry.viewPoint(.zero)
         return .resize(along: CGVector(dx: tip.x - origin.x, dy: tip.y - origin.y))
     }

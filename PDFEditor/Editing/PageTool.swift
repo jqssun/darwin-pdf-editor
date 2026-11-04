@@ -135,8 +135,13 @@ extension PageTool {
 
 @MainActor
 protocol PageHosting: AnyObject {
+    var zoom: CGFloat { get }
+    var currentPage: Int? { get }
     var visibleCenter: (index: Int, point: CGPoint)? { get }
+    var topLeft: (index: Int, point: CGPoint)? { get }
+    var fitWidthZoom: CGFloat? { get }
     func point(of event: NSEvent, on page: Int) -> CGPoint?
+    func windowPoint(_ point: CGPoint, on page: Int) -> CGPoint?
     func visibleRect(on page: Int) -> CGRect?
     func host(_ view: NSView, over rect: CGRect, page: Int)
     func unhost(_ view: NSView)
@@ -144,6 +149,10 @@ protocol PageHosting: AnyObject {
 
 extension PageHosting {
     var visibleCenter: (index: Int, point: CGPoint)? {
+        nil
+    }
+
+    var topLeft: (index: Int, point: CGPoint)? {
         nil
     }
 }

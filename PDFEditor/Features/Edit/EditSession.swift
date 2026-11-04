@@ -45,11 +45,11 @@ struct ContentTextStyle: Equatable {
     var alignment: NSTextAlignment
 
     var bold: Bool {
-        font.fontDescriptor.symbolicTraits.contains(.bold)
+        font.isBold
     }
 
     var italic: Bool {
-        font.fontDescriptor.symbolicTraits.contains(.italic)
+        font.isItalic
     }
 
     private struct _Saved: Codable {
@@ -266,13 +266,7 @@ struct PageCover {
     private let page: CGPDFPage
 
     init?(_ page: Page, without edit: () throws -> Void) {
-        var data: Data?
-        guard let diff = try? page.store.record({
-            try edit()
-            data = page.standalone()
-        }) else { return nil }
-        page.store.apply(diff)
-        guard let data, let cover = CGPDFDocument.open(data)?.page(at: 1) else { return nil }
+        guard let data = page.standalone(after: edit), let cover = CGPDFDocument.open(data)?.page(at: 1) else { return nil }
         self.page = cover
     }
 

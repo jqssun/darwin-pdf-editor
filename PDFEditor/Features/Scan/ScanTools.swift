@@ -159,55 +159,6 @@ final class EnhanceTool: PointerBacked {
 }
 
 @MainActor
-final class SplitTool: PageTool {
-    let cuts: PageAnalysis<CGFloat>
-    private var dragging: Page?
-
-    init(cuts: PageAnalysis<CGFloat>) {
-        self.cuts = cuts
-    }
-
-    var cursor: NSCursor {
-        .resizeLeftRight
-    }
-
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        dragging = nil
-        let size = hit.page.displaySize
-        let x = PageGeometry(page: hit.page, zoom: 1).viewPoint(hit.point).x
-        let cut = cuts.value(hit.page)
-        if hit.event.clickCount == 2 {
-            cuts.set(cut == nil ? size.width / 2 : nil, for: hit.page)
-        } else if let cut, abs(cut - x) <= 8 / hit.zoom {
-            dragging = hit.page
-        }
-    }
-
-    func drag(_ hit: PageHit, editor: DocumentEditor) {
-        guard let dragging, dragging == hit.page else { return }
-        let width = hit.page.displaySize.width
-        cuts.set(min(max(PageGeometry(page: hit.page, zoom: 1).viewPoint(hit.point).x, width * 0.05), width * 0.95), for: hit.page)
-    }
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {
-        dragging = nil
-    }
-
-    func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
-        guard let cut = cuts.value(page) else { return }
-        let geometry = PageGeometry(page: page, zoom: 1)
-        context.saveGState()
-        context.setStrokeColor(NSColor.controlAccentColor.cgColor)
-        context.setLineWidth(2 / zoom)
-        context.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
-        context.move(to: geometry.pagePoint(CGPoint(x: cut, y: 0)))
-        context.addLine(to: geometry.pagePoint(CGPoint(x: cut, y: page.displaySize.height)))
-        context.strokePath()
-        context.restoreGState()
-    }
-}
-
-@MainActor
 final class RecognizeTool: PointerBacked {
     weak var session: ScanSession?
     let pointer: PointerTool

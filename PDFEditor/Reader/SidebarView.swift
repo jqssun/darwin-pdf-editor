@@ -1,33 +1,34 @@
 import Combine
 import SwiftUI
 
-enum SidebarTab: CaseIterable, Identifiable {
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case thumbnails
     case outline
     case annotations
-    case thumbnails
     case bookmarks
+
+    static let key = "PDFEditor.reader.sidebarTab"
 
     var id: Self {
         self
     }
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .outline: "Outline"
-        case .annotations: "Annotations"
-        case .thumbnails: "Thumbnails"
-        case .bookmarks: "Bookmarks"
+        case .thumbnails: String(localized: "Thumbnails")
+        case .outline: String(localized: "Table of Contents")
+        case .annotations: String(localized: "Highlights and Notes")
+        case .bookmarks: String(localized: "Bookmarks")
         }
     }
 }
 
 struct SidebarView: View {
     @ObservedObject var model: ReaderModel
-    @State private var tab = SidebarTab.thumbnails
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Panel", selection: $tab) {
+            Picker("Panel", selection: $model.sidebarTab) {
                 ForEach(SidebarTab.allCases) { tab in
                     Text(tab.title).tag(tab)
                 }
@@ -36,7 +37,7 @@ struct SidebarView: View {
             .labelsHidden()
             .padding(8)
             if let editor = model.editor {
-                switch tab {
+                switch model.sidebarTab {
                 case .outline: OutlineList(model: model, editor: editor)
                 case .annotations: AnnotationList(model: model, editor: editor)
                 case .thumbnails: ThumbnailList(model: model, editor: editor)
@@ -56,13 +57,17 @@ private struct ThumbnailList: View {
     @Environment(\.displayScale) private var scale
 
     var body: some View {
+        let labels = editor.doc.labels
         ScrollViewReader { proxy in
             List(0 ..< editor.doc.pageCount, id: \.self, selection: _selection) { index in
-                PageThumbnail(index: index, size: ThumbnailFeed.size(index, in: model), feed: feed)
+                PageThumbnail(index: index, label: labels?[index] ?? "\(index + 1)", size: ThumbnailFeed.size(index, in: model), feed: feed)
                     .frame(maxWidth: .infinity)
                     .padding(4)
             }
             .listStyle(.sidebar)
+            .contextMenu(forSelectionType: Int.self) { picked in
+                if let page = picked.min() { MenuNodes(nodes: LabelCommand.nodes(at: page, editor: editor)) }
+            }
             .task(id: model.currentPage) { proxy.scrollTo(model.currentPage) }
         }
         .task(id: model.documentGeneration) { feed.attach(model, scale: scale) }
@@ -70,12 +75,13 @@ private struct ThumbnailList: View {
     }
 
     private var _selection: Binding<Int?> {
-        Binding { model.currentPage } set: { if let page = $0 { model.reveal(page: page) } }
+        Binding { model.currentPage } set: { if let page = $0 { model.go(to: page) } }
     }
 }
 
 private struct PageThumbnail: View {
     let index: Int
+    let label: String
     let size: CGSize
     let feed: ThumbnailFeed
     @State private var image: CGImage?
@@ -93,7 +99,7 @@ private struct PageThumbnail: View {
                 }
                 .frame(maxHeight: 200)
                 .border(Color(nsColor: .separatorColor))
-            Text("\(index + 1)")
+            Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -190,16 +196,12 @@ private struct OutlineList: View {
 
     var body: some View {
         let roots = Outline.items(in: editor.doc)
-        if roots.isEmpty {
-            EmptyList(title: "No Outline")
-        } else {
-            List(roots, children: \.branches, selection: $selection) { Text($0.title) }
-                .listStyle(.sidebar)
-                .onChange(of: selection) { id in
-                    let item = roots.flatMap(\.flattened).first { $0.id == id }
-                    if let page = item?.page(in: editor.doc) { model.reveal(page: page) }
-                }
-        }
+        List(roots, children: \.branches, selection: $selection) { Text($0.title) }
+            .listStyle(.sidebar)
+            .onChange(of: selection) { id in
+                let item = roots.flatMap(\.flattened).first { $0.id == id }
+                if let page = item?.page(in: editor.doc) { model.go(to: page) }
+            }
     }
 }
 
@@ -209,18 +211,14 @@ private struct AnnotationList: View {
 
     var body: some View {
         let annots = editor.doc.pages.flatMap { $0.annots.filter(PointerTool.selectable) }
-        if annots.isEmpty {
-            EmptyList(title: "No Annotations")
-        } else {
-            ScrollViewReader { proxy in
-                List(annots, id: \.self, selection: _selection(annots)) { AnnotationRow(annot: $0, editor: editor) }
-                    .listStyle(.sidebar)
-                    .contextMenu(forSelectionType: Annot.self) { picked in
-                        MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
-                    }
-                    .onDeleteCommand { editor.pointer.delete(editor: editor) }
-                    .task(id: editor.pointer.selection) { if let first = editor.pointer.selection.first { proxy.scrollTo(first) } }
-            }
+        ScrollViewReader { proxy in
+            List(annots, id: \.self, selection: _selection(annots)) { AnnotationRow(annot: $0, editor: editor) }
+                .listStyle(.sidebar)
+                .contextMenu(forSelectionType: Annot.self) { picked in
+                    MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
+                }
+                .onDeleteCommand { editor.pointer.delete(editor: editor) }
+                .task(id: editor.pointer.selection) { if let first = editor.pointer.selection.first { proxy.scrollTo(first) } }
         }
     }
 
@@ -232,7 +230,7 @@ private struct AnnotationList: View {
                 return pointer.deselect(editor: editor)
             }
             editor.select(page.annots.filter(picked.contains))
-            if let added { model.reveal(page: index, rects: [added.rect], flash: true) }
+            if let added { model.go(to: index, rects: [added.rect], flash: true) }
         }
     }
 }
@@ -287,49 +285,55 @@ private struct AnnotationRow: View {
 private struct BookmarkList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
+    @State private var picked: Set<Int> = []
 
     var body: some View {
         let marks = editor.doc.bookmarks
-        if marks.isEmpty {
-            EmptyList(title: "No Bookmarks")
-        } else {
-            List(marks, id: \.self, selection: _selection(marks)) { index in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(index + 1)")
-                        .font(.subheadline)
-                        .bold()
-                    Text(editor.summary(page: index))
-                }
-                .padding(.vertical, 2)
-                .swipeActions {
-                    Button("Delete", systemImage: "trash.fill", role: .destructive) { editor.bookmark([index], false) }
+        let chosen = IndexSet(picked.filter(marks.contains))
+        let allowed = editor.doc.canBookmark
+        List(selection: _selection(marks)) {
+            Section("Bookmarks") {
+                ForEach(Array(marks), id: \.self) { index in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Page \(editor.doc.label(at: index) ?? String(index + 1))")
+                            .font(.subheadline)
+                            .bold()
+                            .foregroundStyle(.secondary)
+                        Text(editor.summary(page: index))
+                            .font(.body)
+                            .lineLimit(3)
+                    }
+                    .padding(.vertical, 2)
+                    .contextMenu {
+                        Button("Delete") { _delete([index]) }
+                            .disabled(!allowed)
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) { _delete([index]) } label: { Label("Delete", systemImage: "trash.fill") }
+                            .disabled(!allowed)
+                    }
                 }
             }
-            .listStyle(.sidebar)
-            .contextMenu(forSelectionType: Int.self) { picked in
-                Button("Delete", role: .destructive) { editor.bookmark(Array(picked), false) }
-            }
-            .onDeleteCommand { editor.bookmark([model.currentPage], false) }
         }
+        .listStyle(.sidebar)
+        .onDeleteCommand(perform: chosen.isEmpty || !allowed ? nil : { _delete(chosen) })
     }
 
-    private func _selection(_ marks: [Int]) -> Binding<Int?> {
-        Binding { marks.contains(model.currentPage) ? model.currentPage : nil } set: { if let page = $0 { model.reveal(page: page) } }
+    private func _delete(_ gone: IndexSet) {
+        editor.setBookmarks(editor.doc.bookmarks.subtracting(gone), name: String(localized: "Delete"))
+        picked.subtract(gone)
+    }
+
+    private func _selection(_ marks: IndexSet) -> Binding<Set<Int>> {
+        Binding { picked } set: { next in
+            if let added = marks.first(where: { next.contains($0) && !picked.contains($0) }) { model.go(to: added) }
+            picked = next
+        }
     }
 }
 
 private extension Outline {
     var branches: [Outline]? {
         children.isEmpty ? nil : children
-    }
-}
-
-private struct EmptyList: View {
-    let title: LocalizedStringKey
-
-    var body: some View {
-        Text(title)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

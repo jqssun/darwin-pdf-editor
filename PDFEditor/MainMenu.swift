@@ -35,6 +35,7 @@ enum MainMenu {
             .submenu(String(localized: "File"), _file),
             .submenu(String(localized: "Edit"), _edit),
             .submenu(String(localized: "View"), _view),
+            .submenu(String(localized: "Go"), GoCommands.nodes),
             .submenu(String(localized: "Tools"), _tools),
             .system(_item(window)),
             .system(_item(help))
@@ -78,7 +79,10 @@ enum MainMenu {
                 .divider,
                 .command(String(localized: "Insert Blank Page"), #selector(ReaderWindowController.insertBlankPage(_:))),
                 .command(String(localized: "Rotate Current Page Left"), #selector(ReaderWindowController.rotatePageLeft(_:)), key: "l"),
-                .command(String(localized: "Rotate Current Page Right"), #selector(ReaderWindowController.rotatePageRight(_:)), key: "r"),
+                .command(String(localized: "Rotate Current Page Right"), #selector(ReaderWindowController.rotatePageRight(_:)), key: "r")
+            ]
+            + AnnotationCommands.nodes
+            + [
                 .divider,
                 .submenu(String(localized: "Find"), validate: #selector(ReaderWindowController.showFind(_:)), FindCommands.nodes)
             ]
@@ -86,18 +90,16 @@ enum MainMenu {
 
     private static var _view: [MenuNode] {
         let reader = ReaderWindowController.self
-        return [
-            .command(String(localized: "Contact Sheet"), #selector(reader.toggleContactSheet(_:)), key: MenuKey("6", [.command, .option])),
-            .divider
-        ]
-            + PageDisplay.allCases.map { .command($0.title, #selector(reader.display(_:)), key: MenuKey("\($0.tag + 1)"), tag: $0.tag) }
+        return ViewCommands.nodes
             + [
                 .divider,
-                .command(String(localized: "Zoom In"), #selector(reader.zoomIn(_:)), key: "="),
-                .command(String(localized: "Zoom Out"), #selector(reader.zoomOut(_:)), key: "-"),
-                .command(String(localized: "Actual Size"), #selector(reader.zoomToActualSize(_:)), key: "0"),
+                .command(String(localized: "Zoom In"), #selector(reader.zoomIn(_:)), key: "=", symbol: "plus.magnifyingglass"),
+                .command(String(localized: "Zoom Out"), #selector(reader.zoomOut(_:)), key: "-", symbol: "minus.magnifyingglass"),
+                .command(String(localized: "Actual Size"), #selector(reader.zoomToActualSize(_:)), key: "0", symbol: "1.magnifyingglass"),
+                ViewCommands.physicalSize,
                 .command(String(localized: "Fit Width"), #selector(reader.fitWidth(_:)), key: "9"),
                 .command(String(localized: "Fit Page"), #selector(reader.fitPage(_:)), key: "8"),
+                ViewCommands.zoomToSelection,
                 .divider
             ]
             + EditorMode.allCases.map { .command($0.title, #selector(reader.chooseMode(_:)), tag: $0.tag) }
@@ -106,20 +108,24 @@ enum MainMenu {
                 .divider,
                 .command(
                     String(localized: "Show Inspector"),
-                    #selector(reader.toggleInspector(_:)),
-                    key: MenuKey("i", [.command, .control])
-                )
+                    #selector(reader.toggleInspectorShown(_:)),
+                    key: MenuKey("i", [.command, .control]),
+                    symbol: "info.circle"
+                ),
+                .divider,
+                ViewCommands.theme
             ]
     }
 
     private static var _tools: [MenuNode] {
-        EditorMode.allCases.compactMap { mode in mode.action.map { .submenu(mode.title, validate: $0, mode.nodes) } }
+        ViewCommands.tools
+            + EditorMode.allCases.map { .submenu($0.title, validate: $0.action, $0.nodes) }
             + [
                 .divider,
                 AnnotateMenu.arrange,
-                .divider,
-                .command(String(localized: "Add Bookmark"), #selector(ReaderWindowController.addBookmark(_:)))
+                .divider
             ]
+            + BookmarkCommands.nodes
     }
 
     private static func _item(_ menu: NSMenu) -> NSMenuItem {
@@ -130,14 +136,14 @@ enum MainMenu {
 }
 
 private extension EditorMode {
-    var action: Selector? {
+    var action: Selector {
         switch self {
         case .annotate: #selector(ReaderWindowController.annotate(_:))
         case .edit: #selector(ReaderWindowController.editTool(_:))
         case .forms: #selector(ReaderWindowController.formsTool(_:))
         case .scan: #selector(ReaderWindowController.scanTool(_:))
         case .measure: #selector(ReaderWindowController.measureTool(_:))
-        case .pages: nil
+        case .pages: #selector(ReaderWindowController.pagesTool(_:))
         }
     }
 
@@ -149,7 +155,7 @@ private extension EditorMode {
         case .forms: FormsMenu.nodes
         case .scan: ScanMenu.nodes
         case .measure: MeasureMenu.nodes
-        case .pages: []
+        case .pages: PagesMenu.nodes
         }
     }
 }

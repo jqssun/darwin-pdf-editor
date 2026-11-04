@@ -6,11 +6,11 @@ enum ContextMenu {
     static func annotations(_ annots: [Annot], editor: DocumentEditor) -> [MenuNode] {
         guard let annot = annots.first else { return [] }
         guard annots.count == 1 else {
-            return _copyDelete(annots, editor: editor)
+            return _clipboard(annots, editor: editor)
                 + (Arrange.canRotate(annots) ? [Arrange.rotateItem(annots, editor: editor)] : [])
                 + (Arrange.canAlign(annots) ? [Arrange.alignItem(annots, editor: editor)] : [])
         }
-        guard !annot.isSignature else { return _copyDelete(annots, editor: editor) }
+        guard !annot.isSignature else { return _clipboard(annots, editor: editor) }
         let items = _items(annot, editor: editor)
         return items.isEmpty ? [] : Arrange.orderItems(annot, editor: editor) + [.divider] + items
     }
@@ -43,7 +43,7 @@ enum ContextMenu {
     }
 
     private static func _items(_ annot: Annot, editor: DocumentEditor) -> [MenuNode] {
-        let basic = _copyDelete([annot], editor: editor)
+        let basic = _clipboard([annot], editor: editor)
         switch annot.subtype {
         case "Ink", "Square", "Circle", "PolyLine", "Polygon":
             return basic
@@ -70,9 +70,13 @@ enum ContextMenu {
         }
     }
 
-    private static func _copyDelete(_ annots: [Annot], editor: DocumentEditor) -> [MenuNode] {
+    private static func _clipboard(_ annots: [Annot], editor: DocumentEditor) -> [MenuNode] {
         (AnnotationClipboard.canCopy(annots) ? [.action(String(localized: "Copy")) { AnnotationClipboard.write(annots) }] : [])
-            + [_delete(annots, editor: editor)]
+            + [
+                .action(String(localized: "Duplicate")) { editor.pointer.duplicate(editor: editor) },
+                .divider,
+                _delete(annots, editor: editor)
+            ]
     }
 
     private static func _delete(_ annots: [Annot], editor: DocumentEditor) -> MenuNode {

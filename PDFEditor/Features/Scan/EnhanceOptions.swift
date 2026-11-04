@@ -29,25 +29,11 @@ struct EnhanceOptions: View {
         }
         if session.paper == .custom {
             HStack(spacing: 4) {
-                _field("Width", \.width)
-                Text("×")
-                _field("Height", \.height)
-                Text(_unit.symbol)
+                PaperFields(size: $session.custom, unit: .paper)
+                Text(UnitLength.paper.symbol)
             }
             .disabled(!session.sizing)
         }
-    }
-
-    private var _unit: UnitLength {
-        Locale.current.measurementSystem == .us ? .inches : .millimeters
-    }
-
-    private func _field(_ title: LocalizedStringKey, _ side: WritableKeyPath<CGSize, CGFloat>) -> some View {
-        let points = Measurement(value: 1 / 72, unit: UnitLength.inches).converted(to: _unit).value
-        return TextField(title, value: Binding(
-            get: { session.custom[keyPath: side] * points },
-            set: { session.custom[keyPath: side] = max($0, 1) / points }
-        ), format: .number.precision(.fractionLength(0 ... 2)))
     }
 }
 
@@ -65,21 +51,6 @@ extension ColorFilter {
         case .none: "Enhance filter is disabled"
         case .blackAndWhite: "Changes contrast and removes color"
         case .colorScan: "Changes contrast, but saves colors"
-        }
-    }
-}
-
-extension PaperSize {
-    var title: LocalizedStringKey {
-        switch self {
-        case .a3: "A3"
-        case .a4: "A4"
-        case .a5: "A5"
-        case .b5: "B5"
-        case .letter: "US Letter"
-        case .legal: "US Legal"
-        case .tabloid: "Tabloid"
-        case .custom: "Custom"
         }
     }
 }

@@ -117,7 +117,7 @@ private struct ModeTools: View {
         case .forms: FormsToolbar(editor: editor, session: editor.session(FormsSession.self))
         case .scan: ScanToolbar(editor: editor, session: editor.session(ScanSession.self))
         case .measure: MeasureToolbar(editor: editor, session: editor.session(MeasureSession.self))
-        case .pages: PageButtons(editor: editor)
+        case .pages: PageButtons(editor: editor, session: editor.session(PagesSession.self))
         }
     }
 }
@@ -130,7 +130,8 @@ extension DocumentEditor {
         case .forms: session(FormsSession.self).tool?.hasOptions == true
         case .scan: session(ScanSession.self).tool != nil
         case .measure: true
-        case .pages, nil: false
+        case .pages: session(PagesSession.self).tool != nil
+        case nil: false
         }
     }
 }
@@ -147,7 +148,8 @@ struct ModeOptions: View {
             case .forms: FormsOptions(editor: editor, session: editor.session(FormsSession.self))
             case .scan: ScanOptions(editor: editor, session: editor.session(ScanSession.self))
             case .measure: MeasureOptions(editor: editor, session: editor.session(MeasureSession.self))
-            case .pages, nil: EmptyView()
+            case .pages: PagesOptions(editor: editor, session: editor.session(PagesSession.self))
+            case nil: EmptyView()
             }
         }
         .onReceive(editor.pageChanged) { _ in revision &+= 1 }
@@ -174,5 +176,11 @@ struct ToolButton: View {
         .toggleStyle(.button)
         .buttonStyle(.borderless)
         .help(title)
+    }
+}
+
+extension Array where Element: Equatable {
+    func including(_ element: Element) -> Self {
+        contains(element) ? self : self + [element]
     }
 }

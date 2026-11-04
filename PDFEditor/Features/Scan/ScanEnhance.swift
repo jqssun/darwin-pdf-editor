@@ -1,39 +1,6 @@
 import CoreGraphics
 import Foundation
 
-enum PaperSize: String, CaseIterable, Identifiable {
-    case a3
-    case a4
-    case a5
-    case b5
-    case letter
-    case legal
-    case tabloid
-    case custom
-
-    var id: Self {
-        self
-    }
-
-    var points: CGSize? {
-        switch self {
-        case .a3: CGSize(width: 842, height: 1191)
-        case .a4: CGSize(width: 595, height: 842)
-        case .a5: CGSize(width: 420, height: 595)
-        case .b5: CGSize(width: 499, height: 709)
-        case .letter: CGSize(width: 612, height: 792)
-        case .legal: CGSize(width: 612, height: 1008)
-        case .tabloid: CGSize(width: 792, height: 1224)
-        case .custom: nil
-        }
-    }
-
-    static var groups: [[PaperSize]] {
-        let iso: [PaperSize] = [.a3, .a4, .a5, .b5], us: [PaperSize] = [.letter, .legal, .tabloid]
-        return (Locale.current.measurementSystem == .us ? [us, iso] : [iso, us]) + [[.custom]]
-    }
-}
-
 struct EnhanceSettings: Equatable {
     var filter = ColorFilter.none
     var flatten = false

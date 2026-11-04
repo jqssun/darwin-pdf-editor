@@ -52,7 +52,7 @@ struct AnnotateOptions: View {
                     "Shape",
                     selection: Binding(get: { settings.shape }, set: { Annotate.select($0, editor: editor, settings: settings) })
                 ) {
-                    ForEach(ShapeKind.allCases, id: \.self) { shape in
+                    ForEach(ShapeKind.allCases.filter(\.isOffered), id: \.self) { shape in
                         Label(shape.title, systemImage: shape.symbol).tag(shape)
                     }
                 }
@@ -131,18 +131,23 @@ struct StyleControls: View {
                 ColorWell(color: $params.fill)
             }
         }
+        if kind.hasIcon {
+            Picker("Icon", selection: $params.icon) {
+                ForEach(NoteIcon.allCases, id: \.self) { icon in
+                    Label { Text(icon.title) } icon: { Image(nsImage: icon.swatch(params.color)) }
+                        .tag(icon.rawValue)
+                }
+                if NoteIcon(rawValue: params.icon) == nil {
+                    Text(verbatim: params.icon).tag(params.icon)
+                }
+            }
+        }
         if kind.hasHatch {
             HatchControls(hatch: $params.hatch)
         }
         if kind.hasWidth {
-            LabeledContent("Line Width") {
-                Menu {
-                    ForEach(ToolParams.widths, id: \.self) { width in
-                        Button("\(Int(width)) pt") { params.width = width }
-                    }
-                } label: {
-                    Text("\(params.width, specifier: "%g") pt")
-                }
+            Picker("Line Width", selection: $params.width) {
+                ForEach(ToolParams.widths.including(params.width), id: \.self) { Text("\($0, specifier: "%g") pt").tag($0) }
             }
         }
         if kind.hasBorder {
@@ -151,19 +156,13 @@ struct StyleControls: View {
             }
         }
         if kind.hasOpacity {
-            LabeledContent("Opacity") {
-                Menu {
-                    ForEach(ToolParams.opacities, id: \.self) { opacity in
-                        Button("\(Int(opacity * 100))%") { params.opacity = opacity }
-                    }
-                } label: {
-                    Text("\(Int(params.opacity * 100))%")
-                }
+            Picker("Opacity", selection: $params.opacity) {
+                ForEach(ToolParams.opacities.including(params.opacity), id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
             }
         }
         if kind.hasBlend {
             Picker("Blend Mode", selection: $params.blend) {
-                ForEach(BlendMode.offered.contains(params.blend) ? BlendMode.offered : BlendMode.offered + [params.blend], id: \.self) {
+                ForEach(BlendMode.offered.including(params.blend), id: \.self) {
                     Text($0.title).tag($0)
                 }
             }
@@ -197,20 +196,11 @@ private struct HatchControls: View {
     @ObservedObject private var settings = AnnotateSettings.shared
 
     var body: some View {
-        LabeledContent("Hatch Pattern") {
-            Menu {
-                Button("No Hatch") { hatch = nil }
-                ForEach(settings.hatches, id: \.self) { option in
-                    Button { hatch = option } label: {
-                        Label { Text(option.type.title) } icon: { Image(nsImage: option.swatch) }
-                    }
-                }
-            } label: {
-                if let hatch {
-                    Label { Text(hatch.type.title) } icon: { Image(nsImage: hatch.swatch) }
-                } else {
-                    Text("No Hatch")
-                }
+        Picker("Hatch Pattern", selection: $hatch) {
+            Text("No Hatch").tag(Hatch?.none)
+            ForEach(settings.hatches.map { $0.type == hatch?.type ? hatch ?? $0 : $0 }, id: \.self) { option in
+                Label { Text(option.type.title) } icon: { Image(nsImage: option.swatch) }
+                    .tag(Optional(option))
             }
         }
         Button {

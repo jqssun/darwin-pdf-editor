@@ -11,7 +11,6 @@ enum PrivateKey {
     static let signature = "Signature"
     static let digital = "Digital"
     static let rotate = "Rotate"
-    static let bookmark = "Bookmark"
 
     static var prefix: String {
         UserDefaults.standard.string(forKey: defaultsKey).flatMap { isValid($0) ? $0 : nil } ?? fallback
@@ -239,7 +238,7 @@ struct Annot: Hashable, Identifiable, PrivateData {
     }
 
     var fill: RGBA? {
-        get { _color("IC", alpha: value("ca").number ?? value("CA").number ?? 1) }
+        get { _color("IC", alpha: value("ca").number ?? value("CA").number ?? AKExtras.fillAlpha(of: self) ?? 1) }
         nonmutating set {
             var entries = dict
             Self._store(newValue, key: "IC", in: &entries)
@@ -265,11 +264,16 @@ struct Annot: Hashable, Identifiable, PrivateData {
     }
 
     func setBorder(width: CGFloat, dash: [CGFloat] = []) {
-        var style: [String: PDFValue] = ["Type": .name("Border"), "W": .real(width), "S": .name(dash.isEmpty ? "S" : "D")]
-        if !dash.isEmpty { style["D"] = .numbers(dash) }
         var entries = dict
-        entries["BS"] = .dict(style)
-        entries["Border"] = nil
+        if subtype == "Stamp" {
+            entries["BS"] = .dict(["W": .real(width)])
+            entries["Border"] = .array([.int(0), .int(0), .real(width)])
+        } else {
+            var style: [String: PDFValue] = ["Type": .name("Border"), "W": .real(width), "S": .name(dash.isEmpty ? "S" : "D")]
+            if !dash.isEmpty { style["D"] = .numbers(dash) }
+            entries["BS"] = .dict(style)
+            entries["Border"] = nil
+        }
         dict = entries
     }
 

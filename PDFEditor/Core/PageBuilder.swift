@@ -20,6 +20,7 @@ struct PageBuilder {
     var appended = Data()
     var exclusive: Set<Int> = []
     var clean = false
+    var frame: (ctm: CGAffineTransform, clip: CGRect)?
     private var names: [String: [String: PDFValue]] = [:]
 
     init(_ content: PageContent) {
@@ -67,7 +68,8 @@ struct PageBuilder {
         let result = try _rewrite([], draws: draws)
         var resources = _top
         _merge(result, into: &resources, extra: names)
-        var stream = result.bare ? Data("q\n".utf8) + result.body + Data("\nQ\n".utf8) : result.body
+        let head = frame.map { "q\n\($0.ctm.operands) cm\n\(Self._rect($0.clip)) re W n\n" } ?? (result.bare ? "q\n" : nil)
+        var stream = head.map { Data($0.utf8) + result.body + Data("\nQ\n".utf8) } ?? result.body
         if stream.last.map(PDFLexer.isWhite) == false { stream.append(0x0A) }
         stream.append(appended)
         let contents = store.add(.flate(stream))
@@ -91,6 +93,10 @@ struct PageBuilder {
         } else if dict["PieceInfo"] != nil {
             dict["LastModified"] = PDFDate.value(Date())
         }
+    }
+
+    private static func _rect(_ rect: CGRect) -> String {
+        [rect.minX, rect.minY, rect.width, rect.height].map { PDFValue.format($0) }.joined(separator: " ")
     }
 
     private static func _unique(_ prefix: String, taken: Set<String>) -> String {

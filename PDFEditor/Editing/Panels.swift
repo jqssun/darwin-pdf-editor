@@ -14,6 +14,11 @@ enum Sheet {
         return sheet
     }
 
+    static func present(_ content: (@escaping () -> Void) -> some View) {
+        var sheet: NSWindow?
+        sheet = show(content { sheet.map(close) }, on: NSApp.keyWindow ?? NSApp.mainWindow)
+    }
+
     static func close(_ sheet: NSWindow) {
         if let parent = sheet.sheetParent {
             parent.endSheet(sheet)

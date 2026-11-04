@@ -36,7 +36,7 @@ class InlineTool: ObservableObject {
 
     func open(_ hit: PageHit, editor: DocumentEditor) {}
 
-    func edit(_ inline: InlineEditor, editor: DocumentEditor, commit: @escaping (InlineEditor) -> Void) {
+    func edit(_ inline: InlineEditor, editor: DocumentEditor, selecting: Bool = true, commit: @escaping (InlineEditor) -> Void) {
         guard let host = editor.host else { return }
         inline.onEnd = { [weak self, unowned inline] _ in
             inline.close()
@@ -46,7 +46,7 @@ class InlineTool: ObservableObject {
         }
         inline.onSelect = { [weak self] in self?.objectWillChange.send() }
         field = inline
-        inline.show(in: host)
+        inline.show(in: host, selecting: selecting)
     }
 }
 
@@ -214,7 +214,7 @@ final class NoteTool: InlineTool, AnnotatingTool {
         let rect = Self.noteRect(at: point)
         let note = Annot.make("Text", rect: rect, in: editor.doc, author: settings.author)
         note.contents = text
-        note.icon = "Comment"
+        note.icon = settings[.note].icon
         note.stroke = settings[.note].color
         note.blend = settings[.note].blend
         note.flags = Self.flags

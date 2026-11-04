@@ -82,52 +82,6 @@ enum ContentDetector {
 }
 
 enum PageEdits {
-    static func split(_ page: Page, at cut: CGFloat) {
-        guard let index = page.index else { return }
-        let doc = page.doc, store = page.store, size = page.displaySize, back = page.transform.inverted()
-        let halves = [
-            CGRect(x: 0, y: 0, width: cut, height: size.height),
-            CGRect(x: cut, y: 0, width: size.width - cut, height: size.height)
-        ].map { $0.applying(back).standardized }
-        doc.materialize(page)
-        store.update(page.ref) { $0["Thumb"] = nil }
-        var dict = page.dict
-        for key in ["Annots", "B", "StructParents", "AA", "SeparationInfo"] {
-            dict[key] = nil
-        }
-        let ref = store.add(.dict(dict))
-        if let part = dict["DPart"], let last = store.dict(part)["End"] ?? store.dict(part)["Start"], last.ref == page.num {
-            store.update(part) { $0["End"] = ref }
-        }
-        doc.insert([ref], at: index + 1)
-        guard let other = ref.ref.flatMap(doc.page(num:)) else { return }
-        for (half, box) in zip([page, other], halves) {
-            for key in ["BleedBox", "TrimBox", "ArtBox"] {
-                guard let rect = store.resolve(half.dict[key]).rect else { continue }
-                let kept = rect.intersection(box)
-                half.setBox(key, to: kept.isNull || kept.isEmpty ? nil : kept)
-            }
-            half.setBox("MediaBox", to: box)
-            half.setBox("CropBox", to: box)
-        }
-        for annot in page.annots {
-            let anchor = _root(annot)
-            let center = CGPoint(x: anchor.rect.midX, y: anchor.rect.midY)
-            guard !halves[0].contains(center), halves[1].contains(center) else { continue }
-            page.remove(annot)
-            other.insert(annot)
-        }
-    }
-
-    private static func _root(_ annot: Annot) -> Annot {
-        var current = (annot.subtype == "Popup" ? annot.parent : nil) ?? annot
-        var seen: Set<Int> = [current.num]
-        while let next = current.dict["IRT"]?.ref.map({ Annot(num: $0, doc: annot.doc) }), seen.insert(next.num).inserted {
-            current = next
-        }
-        return current
-    }
-
     static func clearMargins(_ page: Page, keeping content: CGRect, color: CGColor) throws {
         let crop = page.cropBox
         try page.overlay { $0.fill(crop, outside: content.intersection(crop), color: color) }

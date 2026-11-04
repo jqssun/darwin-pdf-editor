@@ -24,16 +24,12 @@ struct FormsOptions: View {
     }
 
     private var _dateFormat: some View {
-        LabeledContent("Date Format") {
-            Menu {
-                ForEach(DatePresets.formats(), id: \.self) { format in
-                    Button(DatePresets.string(Date(), format: format)) {
-                        DatePresets.format = format
-                        session.objectWillChange.send()
-                    }
-                }
-            } label: {
-                Text(DatePresets.string(Date(), format: DatePresets.format))
+        Picker("Date Format", selection: Binding(get: { DatePresets.format }, set: {
+            DatePresets.format = $0
+            session.objectWillChange.send()
+        })) {
+            ForEach(DatePresets.formats().including(DatePresets.format), id: \.self) { format in
+                Text(DatePresets.string(Date(), format: format)).tag(format)
             }
         }
     }

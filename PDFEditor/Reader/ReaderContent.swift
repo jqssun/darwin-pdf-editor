@@ -47,13 +47,17 @@ final class ReaderContentController: NSViewController {
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            status.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 10),
-            status.trailingAnchor.constraint(lessThanOrEqualTo: footer.trailingAnchor, constant: -10),
+            status.leadingAnchor.constraint(equalTo: footer.safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            status.trailingAnchor.constraint(lessThanOrEqualTo: footer.safeAreaLayoutGuide.trailingAnchor, constant: -10),
             status.topAnchor.constraint(equalTo: footer.topAnchor, constant: 6),
             status.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -6)
         ] + stack.arrangedSubviews.map { $0.widthAnchor.constraint(equalTo: stack.widthAnchor) })
         self.view = view
         sync()
+    }
+
+    var document: DocumentView? {
+        (shown as? DocumentScrollView)?.documentView as? DocumentView
     }
 
     func sync() {

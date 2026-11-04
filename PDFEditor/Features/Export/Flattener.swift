@@ -64,7 +64,7 @@ enum Flattener {
         let note = Annot.make("Text", rect: rect, in: markup.doc, author: markup.author)
         note.contents = markup.contents
         note.stroke = markup.stroke
-        note.icon = "Comment"
+        note.icon = AnnotateSettings.shared[.note].icon
         AnnotationArt.refresh(note)
         return note
     }

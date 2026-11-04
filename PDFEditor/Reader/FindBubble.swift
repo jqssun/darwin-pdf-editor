@@ -32,30 +32,15 @@ final class FindBubble: NSView {
 
     static func image(_ content: CGImage, overlay: AnnotationOverlay, page: Page, rect: CGRect, scale: CGFloat) -> CGImage? {
         let bounds = CGRect(x: 0, y: 0, width: content.width, height: content.height)
-        guard let context = CGContext(
-            data: nil,
-            width: content.width,
-            height: content.height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: content.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-        ) else { return nil }
+        guard let context = CGContext.render(width: content.width, height: content.height, space: content.colorSpace, alpha: true)
+        else { return nil }
         context.addPath(CGPath(roundedRect: bounds, cornerWidth: 4 * scale, cornerHeight: 4 * scale, transform: nil))
         context.clip()
         context.setFillColor(NSColor.findHighlightColor.cgColor)
         context.fill(bounds)
         context.setBlendMode(.multiply)
         context.draw(content, in: bounds)
-        context.translateBy(x: 0, y: bounds.height)
-        context.scaleBy(x: scale, y: -scale)
-        context.translateBy(x: overlay.origin.x - rect.minX, y: overlay.origin.y - rect.minY)
-        for multiplied in [false, true] {
-            context.saveGState()
-            context.setBlendMode(multiplied ? .multiply : .normal)
-            overlay.draw(page, multiplied: multiplied, in: context)
-            context.restoreGState()
-        }
+        overlay.drawAll(page, over: rect, scale: scale, height: bounds.height, in: context)
         return context.makeImage()
     }
 

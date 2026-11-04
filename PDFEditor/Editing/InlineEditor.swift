@@ -133,11 +133,15 @@ final class InlineEditor: NSObject, NSComboBoxDelegate, NSTextViewDelegate {
         onSelect?()
     }
 
-    func show(in host: PageHosting) {
+    func show(in host: PageHosting, selecting: Bool = true) {
         self.host = host
         host.host(box, over: rect, page: page)
         box.window?.makeFirstResponder(textView ?? control)
-        textView?.selectAll(nil)
+        if selecting {
+            textView?.selectAll(nil)
+        } else {
+            textView?.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        }
         box.scrollToVisible(box.bounds)
     }
 

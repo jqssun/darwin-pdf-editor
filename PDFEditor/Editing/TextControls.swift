@@ -46,6 +46,14 @@ extension NSFont {
         NSFont(name: "Helvetica", size: 12) ?? .systemFont(ofSize: 12)
     }
 
+    var isBold: Bool {
+        fontDescriptor.symbolicTraits.contains(.bold)
+    }
+
+    var isItalic: Bool {
+        fontDescriptor.symbolicTraits.contains(.italic)
+    }
+
     func with(_ trait: NSFontTraitMask, _ on: Bool) -> NSFont {
         on ? NSFontManager.shared.convert(self, toHaveTrait: trait) : NSFontManager.shared.convert(self, toNotHaveTrait: trait)
     }
@@ -73,35 +81,12 @@ struct TextStyle {
 
 struct TextStyleControls: View {
     let style: TextStyle
-    @State private var groups: [[String]] = []
 
     var body: some View {
-        let family = style.family.wrappedValue
-        let faces = Self._faces(family)
-        Picker("Font", selection: Binding(get: { family }, set: _pick)) {
-            // leaves popup blank for unlisted family
-            if !groups.joined().contains(family) {
-                Text(Self._name(family)).tag(family)
-            }
-            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
-                if index > 0 { Divider() }
-                ForEach(group, id: \.self) { Text(Self._name($0)).tag($0) }
-            }
-        }
-        .onAppear { groups = Self._groups() }
-        LabeledContent("Size") {
-            HStack {
-                TextField("Size", value: style.size, formatter: Self._sizes)
-                    .labelsHidden()
-                Stepper("Size", value: style.size, in: 4 ... 200)
-                    .labelsHidden()
-            }
-        }
-        _trait("Bold", style.bold, faces.contains(.boldFontMask))
-        _trait("Italic", style.italic, faces.contains(.italicFontMask))
-        _trait("Underline", style.underline, true)
+        FontControls(family: style.family, size: style.size, bold: style.bold, italic: style.italic)
+        FontControls.trait("Underline", style.underline, true)
         if let strike = style.strike {
-            _trait("Strikethrough", strike, true)
+            FontControls.trait("Strikethrough", strike, true)
         }
         Picker("Alignment", selection: style.alignment) {
             ForEach(style.alignments, id: \.self) { align in
@@ -116,17 +101,50 @@ struct TextStyleControls: View {
             ColorWell(color: style.color)
         }
     }
+}
 
-    private func _trait(_ title: LocalizedStringKey, _ flag: Binding<Bool>?, _ available: Bool) -> some View {
+struct FontControls: View {
+    let family: Binding<String>
+    let size: Binding<Double>
+    let bold: Binding<Bool>
+    let italic: Binding<Bool>
+    @State private var groups: [[String]] = []
+
+    var body: some View {
+        let name = family.wrappedValue
+        let faces = Self._faces(name)
+        Picker("Font", selection: Binding(get: { name }, set: _pick)) {
+            if !groups.joined().contains(name) {
+                Text(Self._name(name)).tag(name)
+            }
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+                if index > 0 { Divider() }
+                ForEach(group, id: \.self) { Text(Self._name($0)).tag($0) }
+            }
+        }
+        .onAppear { groups = Self._groups() }
+        LabeledContent("Size") {
+            HStack {
+                TextField("Size", value: size, formatter: Self._sizes)
+                    .labelsHidden()
+                Stepper("Size", value: size, in: 4 ... 200)
+                    .labelsHidden()
+            }
+        }
+        Self.trait("Bold", bold, faces.contains(.boldFontMask))
+        Self.trait("Italic", italic, faces.contains(.italicFontMask))
+    }
+
+    static func trait(_ title: LocalizedStringKey, _ flag: Binding<Bool>?, _ available: Bool) -> some View {
         let enabled = flag != nil && available
         return Toggle(title, isOn: Binding(get: { enabled && flag?.wrappedValue == true }, set: { flag?.wrappedValue = $0 }))
             .disabled(!enabled)
     }
 
-    private func _pick(_ family: String) {
-        style.family.wrappedValue = family
+    private func _pick(_ name: String) {
+        family.wrappedValue = name
         guard let recents = NSMutableFontCollection(name: .recentlyUsed) else { return }
-        recents.addQuery(for: [NSFontDescriptor(name: family, size: 0)])
+        recents.addQuery(for: [NSFontDescriptor(name: name, size: 0)])
         try? NSFontCollection.show(recents, withName: .recentlyUsed, visibility: .user)
         groups = Self._groups()
     }

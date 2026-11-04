@@ -172,7 +172,6 @@ struct CropControls: View {
                 } label: {
                     Text("\(Int((crop.zoom * 100).rounded()))%").monospacedDigit()
                 }
-                .fixedSize()
             }
         }
         HStack {

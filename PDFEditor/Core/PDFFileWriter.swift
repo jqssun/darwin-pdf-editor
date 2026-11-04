@@ -37,13 +37,13 @@ extension PDFStore {
         var encrypt: [String: PDFValue]?
         switch protection {
         case .kept:
-            security = reader?.security
+            security = _sealing(reader?.security)
             encrypt = dict(trailer["Encrypt"]).isEmpty ? nil : dict(trailer["Encrypt"])
         case .none:
             security = nil
         case let .password(user, owner, permissions):
             let made = SecurityHandler.make(user: user, owner: owner, permissions: permissions)
-            security = made.0
+            security = _sealing(made.0)
             encrypt = made.1
         }
         // edited files keep source version
@@ -81,17 +81,24 @@ extension PDFStore {
         return out
     }
 
+    private func _sealing(_ security: SecurityHandler?) -> SecurityHandler? {
+        var security = security
+        security?.document = catalog["Metadata"]?.ref
+        return security
+    }
+
     private func _update(to reader: PDFFileReader, previous: Int) -> Data {
         let base = reader.bytes.count
         var out = Data()
         if reader.bytes.last != 0x0A, reader.bytes.last != 0x0D { out.append(0x0A) }
         let encryptNum = trailer["Encrypt"]?.ref
+        let security = _sealing(reader.security)
         var offsets: [(num: Int, offset: Int, gen: Int)] = []
         for num in _changed(since: reader) {
             guard let value = object(num) else { continue }
             let gen = generation(num)
             offsets.append((num, base + out.count, gen))
-            let stored = num == encryptNum ? value : reader.security?.encrypted(value, num: num, gen: gen) ?? value
+            let stored = num == encryptNum ? value : security?.encrypted(value, num: num, gen: gen) ?? value
             _write(stored, num: num, gen: gen, to: &out)
         }
         var tail = trailer
@@ -220,5 +227,15 @@ extension Page {
         let copied = target.add(target.copy(.dict(own), from: store, skip: ["Parent", "P"]))
         Doc(store: target).insert([copied], at: 0)
         return target.rewritten(.none)
+    }
+
+    func standalone(after edit: () throws -> Void) -> Data? {
+        var data: Data?
+        guard let diff = try? store.record({
+            try edit()
+            data = standalone()
+        }) else { return nil }
+        store.apply(diff)
+        return data
     }
 }

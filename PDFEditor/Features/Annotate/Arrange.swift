@@ -43,27 +43,9 @@ enum Arrange {
         guard canRotate(annots), let crop = annots.first?.page?.cropBox else { return }
         editor.perform(String(localized: "Rotate")) {
             for annot in annots {
-                let next = annot.rect.turned(turn.rawValue).clamped(in: crop)
-                if AnnotationArt.drawer(for: annot) == nil, let form = annot.appearance {
-                    _turn(form, of: annot, by: turn.rawValue, into: next)
-                }
-                annot.rotation += turn.rawValue
-                annot.rect = next
+                Rotation.turn(annot, by: CGFloat(turn.rawValue) * .pi / 180, crop: crop)
             }
         }
-    }
-
-    private static func _turn(_ form: PDFValue, of annot: Annot, by degrees: Int, into next: CGRect) {
-        let rect = annot.rect
-        guard let place = Appearance.placement(of: form, in: annot.store, onto: rect) else { return }
-        let turned = rect.turned(degrees)
-        let spin = CGAffineTransform(translationX: -rect.midX, y: -rect.midY)
-            .concatenating(CGAffineTransform(rotationAngle: CGFloat(degrees) * .pi / 180))
-            .concatenating(CGAffineTransform(translationX: rect.midX, y: rect.midY))
-        let fit = CGAffineTransform(translationX: -turned.minX, y: -turned.minY)
-            .concatenating(CGAffineTransform(scaleX: next.width / max(turned.width, 1e-6), y: next.height / max(turned.height, 1e-6)))
-            .concatenating(CGAffineTransform(translationX: next.minX, y: next.minY))
-        annot.setAppearance(Appearance.wrapping([(form, place.concatenating(spin).concatenating(fit))], rect: next, in: annot.store))
     }
 
     static func canAlign(_ annots: [Annot]) -> Bool {
@@ -77,7 +59,8 @@ enum Arrange {
         editor.perform(String(localized: "Align")) {
             for (annot, target) in zip(annots, targets) {
                 let shape = AnnotationShape(annot)
-                shape.apply(to: annot, bounds: CGRect(origin: target.origin, size: shape.bounds.size))
+                let rect = annot.rect
+                shape.apply(to: annot, bounds: shape.bounds.offsetBy(dx: target.minX - rect.minX, dy: target.minY - rect.minY))
             }
         }
     }

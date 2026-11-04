@@ -110,17 +110,11 @@ private struct LinkControls: View {
             }
             .pickerStyle(.segmented)
             if web {
-                LabeledContent("Web URL") {
-                    TextField("Web URL", text: $url)
-                        .labelsHidden()
-                        .onSubmit { tool.link(to: url) }
-                }
+                TextField("Web URL", text: $url)
+                    .onSubmit { tool.link(to: url) }
             } else {
-                LabeledContent("Landing Page") {
-                    TextField("Landing Page", value: $page, format: .number)
-                        .labelsHidden()
-                        .onSubmit { tool.link(toPage: page - 1) }
-                }
+                TextField("Landing Page", value: $page, format: .number)
+                    .onSubmit { tool.link(toPage: page - 1) }
                 Button(tool.picking ? "Select destination area" : "Select Destination") { tool.pickDestination() }
                     .help("Navigate through the PDF for the target page and select the destination area.")
                 Text(_summary).foregroundStyle(.secondary)

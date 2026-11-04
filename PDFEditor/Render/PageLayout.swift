@@ -4,6 +4,11 @@ struct PageFrame: Equatable {
     var index: Int
     var rect: CGRect
     var row: CGRect
+
+    func origin(end: Bool, in viewport: CGSize) -> CGPoint {
+        let band = row.insetBy(dx: -PageLayout.margin, dy: -PageLayout.margin)
+        return end ? CGPoint(x: band.maxX - viewport.width, y: band.maxY - viewport.height) : band.origin
+    }
 }
 
 struct Layout {
@@ -61,17 +66,15 @@ enum PageLayout {
         return Layout(frames: frames, content: CGSize(width: contentWidth, height: y - gap + margin))
     }
 
-    static func fit(pageSizes: [CGSize], rows: [Range<Int>], in viewport: CGSize) -> (width: CGFloat, page: CGFloat)? {
-        guard viewport.width > 0, viewport.height > 0 else { return nil }
-        var width = CGFloat.infinity
-        var height = CGFloat.infinity
-        for row in rows {
-            let size = span(pageSizes[row])
-            if size.width > 0 { width = min(width, (viewport.width - margin * 2 - _gaps(row)) / size.width) }
-            if size.height > 0 { height = min(height, (viewport.height - margin * 2) / size.height) }
-        }
-        guard width.isFinite else { return nil }
-        return (clamp(width), clamp(min(width, height)))
+    static func fitWidth(pageSizes: [CGSize], rows: [Range<Int>], in viewport: CGSize) -> CGFloat? {
+        rows.compactMap { _fit(span(pageSizes[$0]).width, room: viewport.width - margin * 2 - _gaps($0)) }.min()
+    }
+
+    static func fitPage(pageSizes: [CGSize], row: Range<Int>, in viewport: CGSize) -> CGFloat? {
+        let size = span(pageSizes[row])
+        guard let width = _fit(size.width, room: viewport.width - margin * 2 - _gaps(row)),
+              let height = _fit(size.height, room: viewport.height - margin * 2) else { return nil }
+        return min(width, height)
     }
 
     static func intersectingFrames(_ frames: [PageFrame], region: CGRect) -> [PageFrame] {
@@ -91,6 +94,10 @@ enum PageLayout {
         let hit = frames[min(_first(frames) { point.y <= $0.row.maxY + gap / 2 }, frames.count - 1)].row
         let row = frames.indices[_first(frames) { $0.row.maxY >= hit.maxY }...].prefix { frames[$0].row == hit }
         return row.first { point.x < frames[$0].rect.maxX + gap / 2 } ?? row.last
+    }
+
+    private static func _fit(_ length: CGFloat, room: CGFloat) -> CGFloat? {
+        length > 0 && room > 0 ? room / length.rounded(.up) : nil
     }
 
     private static func _gaps(_ row: Range<Int>) -> CGFloat {

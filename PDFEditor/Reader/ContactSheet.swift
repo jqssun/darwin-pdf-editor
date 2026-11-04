@@ -8,6 +8,7 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
     private let feed = ThumbnailFeed()
     private var model: ReaderModel?
     private var generation: Int?
+    private var labels: [String]?
     private var ready: AnyCancellable?
 
     override init() {
@@ -28,6 +29,7 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
         grid.delegate = self
         grid.onOpen = { [weak self] in self?.model?.openPage($0) }
         grid.tools = { [weak self] in self?.model?.pageTools }
+        grid.pageMenu = { [weak self] in self?._menu($0) }
         grid.onWindow = { [weak self] in self?._appear() }
         scroll.documentView = grid
         scroll.hasVerticalScroller = true
@@ -39,6 +41,7 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
         self.model = model
         if generation != model.documentGeneration {
             generation = model.documentGeneration
+            labels = model.editor?.doc.labels
             _attach()
             grid.reloadData()
         }
@@ -56,7 +59,7 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let item = collectionView.makeItem(withIdentifier: SheetItem.id, for: indexPath)
         if let item = item as? SheetItem, let model {
-            item.show(indexPath.item, size: ThumbnailFeed.size(indexPath.item, in: model))
+            item.show(labels?[indexPath.item] ?? (indexPath.item + 1).formatted(), size: ThumbnailFeed.size(indexPath.item, in: model))
         }
         return item
     }
@@ -106,12 +109,16 @@ final class ContactGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
     private func _reveal() {
         guard let model, model.currentPage < grid.numberOfItems(inSection: 0) else { return }
         grid.layoutSubtreeIfNeeded()
-        let visible = scroll.documentVisibleRect
-        guard let item = grid.collectionViewLayout?.layoutAttributesForItem(at: IndexPath(item: model.currentPage, section: 0))?.frame,
-              !visible.contains(item) else { return }
-        let y = min(max(item.midY - visible.height / 2, 0), max(grid.bounds.height - visible.height, 0))
-        scroll.contentView.setBoundsOrigin(CGPoint(x: visible.minX, y: y))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        grid.scrollToItems(
+            at: [IndexPath(item: model.currentPage, section: 0)],
+            scrollPosition: [.nearestHorizontalEdge, .nearestVerticalEdge]
+        )
+    }
+
+    private func _menu(_ index: Int) -> NSMenu? {
+        guard let model, let editor = model.editor else { return nil }
+        let page = model.selection.contains(index) ? model.selection.first ?? index : index
+        return NSMenu(nodes: LabelCommand.nodes(at: page, editor: editor))
     }
 
     private func _refresh(_ index: Int) {
@@ -123,6 +130,7 @@ final class SheetView: NSCollectionView {
     var onOpen: ((Int) -> Void)?
     var onWindow: (() -> Void)?
     var tools: (() -> PageTools?)?
+    var pageMenu: ((Int) -> NSMenu?)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -133,6 +141,11 @@ final class SheetView: NSCollectionView {
         super.mouseDown(with: event)
         guard event.clickCount == 2, let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return }
         onOpen?(path.item)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        return pageMenu?(path.item)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -195,8 +208,8 @@ final class SheetItem: NSCollectionViewItem {
         view = cell
     }
 
-    func show(_ index: Int, size: CGSize) {
-        cell.label.stringValue = (index + 1).formatted()
+    func show(_ label: String, size: CGSize) {
+        cell.label.stringValue = label
         cell.aspect = size
         image = nil
     }
