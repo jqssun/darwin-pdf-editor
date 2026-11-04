@@ -53,7 +53,7 @@ final class ReaderModel: ObservableObject {
         }
     }
 
-    @Published var showsInspector = false
+    let showInspector = PassthroughSubject<Bool, Never>()
     @Published var inspectorTab = InspectorTab.info
     @Published var searchMode: SearchMode {
         didSet {
@@ -164,6 +164,14 @@ final class ReaderModel: ObservableObject {
 
     func zoomOut() {
         setZoom(zoom * 0.9)
+    }
+
+    var canZoomIn: Bool {
+        zoom < PageLayout.maxZoom
+    }
+
+    var canZoomOut: Bool {
+        zoom > PageLayout.minZoom
     }
 
     var fitWidthZoom: CGFloat? {
@@ -288,12 +296,27 @@ final class ReaderModel: ObservableObject {
     private func _search() {
         let terms = searchMode.terms(query)
         if terms.isEmpty {
-            if inspectorTab == .search { showsInspector = false }
+            if inspectorTab == .search {
+                if editor?.hasOptions == true { inspectorTab = .format } else { showInspector.send(false) }
+            }
         } else {
             inspectorTab = .search
-            showsInspector = true
+            showInspector.send(true)
         }
         editor?.search.run(terms)
+    }
+
+    var inspectorTabs: [InspectorTab] {
+        InspectorTab.allCases.filter { $0 != .format || editor?.hasOptions == true }
+    }
+
+    private func _showOptions(_ shows: Bool) {
+        showInspector.send(shows)
+        if shows {
+            inspectorTab = .format
+        } else if inspectorTab == .format {
+            inspectorTab = .info
+        }
     }
 
     private func adopt(_ opened: PDFFile, name: String, editor: DocumentEditor) {
@@ -313,6 +336,15 @@ final class ReaderModel: ObservableObject {
             .compactMap { [weak editor] in editor?.search.hit(at: $0) }
             .sink { [weak self] hit in self?.reveal(page: hit.page, rects: hit.rects, flash: true) }
             .store(in: &editorChanges)
+        editor.objectWillChange
+            .merge(with: editor.pageChanged.map { _ in })
+            .receive(on: DispatchQueue.main)
+            .compactMap { [weak editor] in editor?.hasOptions }
+            .prepend(false)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] in self?._showOptions($0) }
+            .store(in: &editorChanges)
         fileName = name
         currentPage = 0
         pendingReveal = Reveal(page: 0)
@@ -321,8 +353,10 @@ final class ReaderModel: ObservableObject {
 
     private func _install(_ opened: PDFFile, pages: [Page]) {
         let drawn = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1.num, (index: $0, drawing: $1.drawing)) })
-        let moves = drawn.reduce(into: [Int: Int]()) { moves, page in
-            if let old = drawings[page.key], old.drawing == page.value.drawing { moves[old.index] = page.value.index }
+        let moves = drawn.reduce(into: [Int: RenderMove]()) { moves, page in
+            guard let old = drawings[page.key], let turns = Page.turns(from: old.drawing, to: page.value.drawing) else { return }
+            let size = pageSizes.indices.contains(old.index) ? pageSizes[old.index] : .zero
+            moves[old.index] = RenderMove(page: page.value.index, turns: turns, size: size)
         }
         drawings = drawn
         documentGeneration += 1

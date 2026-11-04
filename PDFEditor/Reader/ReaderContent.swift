@@ -108,13 +108,7 @@ struct ModeBar: View {
 
     var body: some View {
         Group {
-            if let editor {
-                if sheet {
-                    PageToolbar(model: model, editor: editor)
-                } else {
-                    ModeToolbar(editor: editor)
-                }
-            }
+            if let editor { ModeToolbar(editor: editor, sheet: sheet) }
         }
         .frame(maxWidth: .infinity)
         .environmentObject(model)

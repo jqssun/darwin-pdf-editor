@@ -140,11 +140,11 @@ final class ImageStamps: ObservableObject {
 }
 
 extension CGImage {
-    func turned(_ degrees: Int) -> CGImage? {
+    func turned(_ degrees: Int, canvas: (Int, Int) -> CGContext? = ImageCodec.canvas(width:height:)) -> CGImage? {
         let turn = (degrees % 360 + 360) % 360
         guard turn != 0 else { return self }
         let w = turn % 180 == 0 ? width : height, h = turn % 180 == 0 ? height : width
-        guard let context = ImageCodec.canvas(width: w, height: h) else { return nil }
+        guard let context = canvas(w, h) else { return nil }
         context.interpolationQuality = .none
         context.translateBy(x: CGFloat(w) / 2, y: CGFloat(h) / 2)
         context.rotate(by: CGFloat(turn) * .pi / 180)

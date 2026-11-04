@@ -271,6 +271,7 @@ final class MarkOverlay: PageLayer {
             context.fill(editor.search.marks(on: index))
             context.setFillColor(NSColor.findHighlightColor.cgColor)
             context.fill(editor.search.focus(on: index))
+            editor.tool.drawMarks(on: page, zoom: zoom, active: window?.isKeyWindow == true, in: context)
         case .tool:
             editor.tool.draw(on: page, zoom: zoom, in: context)
         }

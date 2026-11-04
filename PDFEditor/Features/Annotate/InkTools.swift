@@ -63,7 +63,7 @@ final class PenTool: AnnotatingTool {
         self.page = nil
         let annot: Annot
         if let last, last.annot.page == page, last.params.color == params.color, last.params.width == params.width,
-           start - last.end < Self.joinWindow
+           last.params.blend == params.blend, start - last.end < Self.joinWindow
         {
             annot = last.annot
             editor.perform(ToolKind.pen.name) { annot.strokes += [stroke] }
@@ -71,6 +71,7 @@ final class PenTool: AnnotatingTool {
             annot = Annot.make("Ink", rect: .zero, in: editor.doc, author: settings.author)
             annot.stroke = params.color
             annot.setBorder(width: params.width)
+            annot.blend = params.blend
             annot.strokes = [stroke]
             AnnotationArt.refresh(annot)
             editor.add([annot], to: page, name: ToolKind.pen.name)
@@ -121,7 +122,7 @@ final class EraserTool: AnnotatingTool {
         page = hit.page
         brush = nil
         erased = false
-        radius = settings[.eraser].radius / hit.zoom
+        radius = settings[.eraser].size / 2 / hit.zoom
         editor.begin()
         _erase(to: hit.point, editor: editor, index: hit.index)
     }
@@ -161,11 +162,14 @@ final class EraserTool: AnnotatingTool {
             return CGPoint(x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t)
         }
         brush = point
+        let magic = settings[.eraser].magic
         for annot in page.annots where Self.erasable(annot) {
             let strokes = annot.strokes
             guard centers.contains(where: { Geometry.hits(strokes, at: $0, radius: radius) }) else { continue }
             erased = true
-            let left = centers.reduce(strokes) { Geometry.cut($0, at: $1, radius: radius) }
+            let left = magic
+                ? strokes.filter { stroke in !centers.contains { Geometry.hits([stroke], at: $0, radius: radius) } }
+                : centers.reduce(strokes) { Geometry.cut($0, at: $1, radius: radius) }
             if left.isEmpty {
                 annot.popup.map(page.remove)
                 page.remove(annot)

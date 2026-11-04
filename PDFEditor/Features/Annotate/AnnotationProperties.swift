@@ -38,10 +38,12 @@ extension ToolParams {
         width = annot.hasBorder ? Double(annot.borderWidth) : base.width
         border = kind.hasCloud && annot.cloud != nil ? .cloud : BorderStyle(dash: annot.dash)
         hatch = annot.hatch
+        blend = annot.blend
     }
 
     @MainActor
     func apply(to annot: Annot, kind: ToolKind) {
+        annot.blend = blend
         if kind == .text {
             let old = ToolParams(annot, kind: kind, base: self)
             let text = NSMutableAttributedString(attributedString: annot.attributedText)

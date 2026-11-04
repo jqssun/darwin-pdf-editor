@@ -37,7 +37,7 @@ final class ViewportScheduler: @unchecked Sendable {
         self.cache = cache
         queue = OperationQueue()
         queue.name = "pdfeditor.render"
-        queue.maxConcurrentOperationCount = 1
+        queue.maxConcurrentOperationCount = renderer.lanes
         queue.qualityOfService = .userInitiated
     }
 

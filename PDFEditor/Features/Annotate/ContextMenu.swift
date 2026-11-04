@@ -22,13 +22,12 @@ enum ContextMenu {
             .action(String(localized: "Copy")) { editor.selectTool.copy() },
             .divider,
             .action(ToolKind.note.name) {
-                let color = settings[.highlight].color
-                let changes = Markup.plan(.highlight, color: color, to: selection, editor: editor, author: settings.author)
+                let changes = Markup.plan(.highlight, params: settings[.highlight], to: selection, editor: editor, author: settings.author)
                 Markup.commit(changes, .highlight, editor: editor)
                 if let added = changes.first?.new { editor.pointer.note(added, editor: editor) }
             }
         ] + marks.map { kind in
-            .action(kind.name) { Markup.apply(kind, color: settings[kind].color, to: selection, editor: editor, author: settings.author) }
+            .action(kind.name) { Markup.apply(kind, params: settings[kind], to: selection, editor: editor, author: settings.author) }
         })
     }
 

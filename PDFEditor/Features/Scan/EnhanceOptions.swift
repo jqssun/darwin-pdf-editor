@@ -9,17 +9,12 @@ struct EnhanceOptions: View {
                 Text(filter.title).tag(filter)
             }
         }
-        .fixedSize()
         Text(session.enhance.filter.summary)
             .font(.caption)
             .foregroundStyle(.secondary)
+        Toggle("Remove Distortion", isOn: $session.enhance.flatten)
+            .help("Distortion - visual artifacts in scanned image like shadows or bends")
         HStack {
-            Divider()
-            Toggle("Remove Distortion", isOn: $session.enhance.flatten)
-                .help("Distortion - visual artifacts in scanned image like shadows or bends")
-        }
-        HStack {
-            Divider()
             Toggle("Set Page Size", isOn: $session.sizing)
             Picker("Page Size", selection: $session.paper) {
                 ForEach(Array(PaperSize.groups.enumerated()), id: \.offset) { index, group in
@@ -30,7 +25,6 @@ struct EnhanceOptions: View {
                 }
             }
             .labelsHidden()
-            .fixedSize()
             .disabled(!session.sizing)
         }
         if session.paper == .custom {
@@ -54,7 +48,6 @@ struct EnhanceOptions: View {
             get: { session.custom[keyPath: side] * points },
             set: { session.custom[keyPath: side] = max($0, 1) / points }
         ), format: .number.precision(.fractionLength(0 ... 2)))
-            .frame(width: 56)
     }
 }
 

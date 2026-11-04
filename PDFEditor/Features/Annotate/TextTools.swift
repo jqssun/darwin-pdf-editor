@@ -76,6 +76,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         guard let field else { return settings[kind] }
         var params = ToolParams(field.typing, base: settings[kind])
         params.fill = field.background.map(RGBA.init) ?? .clear
+        params.blend = editing?.blend ?? params.blend
         return params
     }
 
@@ -91,8 +92,10 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
             settings[kind] = next
             return
         }
-        if next.fill != old.fill {
-            Properties.change(editing, editor: editor) { $0.fill = next.fill.visible ? next.fill : nil }
+        guard next.fill != old.fill || next.blend != old.blend else { return }
+        Properties.change(editing, editor: editor) {
+            if next.fill != old.fill { $0.fill = next.fill.visible ? next.fill : nil }
+            $0.blend = next.blend
         }
     }
 
@@ -146,6 +149,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
             annot.attributedText = text
             annot.stroke = params.color
             annot.fill = params.fill
+            annot.blend = params.blend
             annot.setBorder(width: 0)
             AnnotationArt.refresh(annot)
             editor.add([annot], to: page, name: kind.name)
@@ -212,6 +216,7 @@ final class NoteTool: InlineTool, AnnotatingTool {
         note.contents = text
         note.icon = "Comment"
         note.stroke = settings[.note].color
+        note.blend = settings[.note].blend
         note.flags = Self.flags
         let popup = Annot.make("Popup", rect: Self.popupRect(beside: rect, in: page.cropBox), in: editor.doc)
         popup["Parent"] = note.ref

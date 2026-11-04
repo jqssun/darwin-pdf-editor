@@ -60,6 +60,7 @@ struct ScanOptions: View {
             LabeledContent("Language") {
                 LanguageMenu(session: session)
             }
+            OCRLevelPicker(session: session)
             _apply(tool)
         }
     }
@@ -113,15 +114,20 @@ struct LanguageMenu: View {
                     set: { session.toggle(language, on: $0) }
                 ))
             }
-            Divider()
-            Picker("Text Recognition (OCR) Level", selection: $session.level) {
-                Text("Accurate").tag(OCRLevel.accurate)
-                Text("Fast").tag(OCRLevel.fast)
-            }
         } label: {
             Text(session.languages.map(TextRecognizer.name).formatted(.list(type: .and, width: .narrow)))
         }
-        .fixedSize()
+    }
+}
+
+struct OCRLevelPicker: View {
+    @ObservedObject var session: ScanSession
+
+    var body: some View {
+        Picker("Text Recognition (OCR) Level", selection: $session.level) {
+            Text("Accurate").tag(OCRLevel.accurate)
+            Text("Fast").tag(OCRLevel.fast)
+        }
     }
 }
 
@@ -157,6 +163,7 @@ private struct ScanPagesSheet: View {
                 LabeledContent("Language") {
                     LanguageMenu(session: session)
                 }
+                OCRLevelPicker(session: session)
             }
             HStack {
                 Spacer()

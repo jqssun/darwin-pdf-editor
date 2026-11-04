@@ -63,6 +63,68 @@ enum Appearance {
     }
 }
 
+enum BlendMode: String, Codable, CaseIterable {
+    case normal = "Normal"
+    case multiply = "Multiply"
+    case screen = "Screen"
+    case overlay = "Overlay"
+    case darken = "Darken"
+    case lighten = "Lighten"
+    case colorDodge = "ColorDodge"
+    case colorBurn = "ColorBurn"
+    case softLight = "SoftLight"
+    case hardLight = "HardLight"
+    case difference = "Difference"
+    case exclusion = "Exclusion"
+    case hue = "Hue"
+    case saturation = "Saturation"
+    case color = "Color"
+    case luminosity = "Luminosity"
+
+    static let offered: [BlendMode] = [.normal, .multiply]
+
+    init?(pdf name: String) {
+        self.init(rawValue: name == "Compatible" ? "Normal" : name)
+    }
+
+    var cg: CGBlendMode {
+        CGBlendMode(rawValue: Int32(Self.allCases.firstIndex(of: self) ?? 0)) ?? .normal
+    }
+
+    var title: String {
+        switch self {
+        case .normal: String(localized: "Normal")
+        case .multiply: String(localized: "Multiply")
+        case .screen: String(localized: "Screen")
+        case .overlay: String(localized: "Overlay")
+        case .darken: String(localized: "Darken")
+        case .lighten: String(localized: "Lighten")
+        case .colorDodge: String(localized: "Color Dodge")
+        case .colorBurn: String(localized: "Color Burn")
+        case .softLight: String(localized: "Soft Light")
+        case .hardLight: String(localized: "Hard Light")
+        case .difference: String(localized: "Difference")
+        case .exclusion: String(localized: "Exclusion")
+        case .hue: String(localized: "Hue")
+        case .saturation: String(localized: "Saturation")
+        case .color: String(localized: "Color")
+        case .luminosity: String(localized: "Luminosity")
+        }
+    }
+}
+
+extension CGContext {
+    func blending(_ mode: BlendMode, _ body: () -> Void) {
+        guard mode != .normal else { return body() }
+        saveGState()
+        setBlendMode(mode.cg)
+        beginTransparencyLayer(auxiliaryInfo: nil)
+        body()
+        endTransparencyLayer()
+        restoreGState()
+    }
+}
+
 final class AppearanceRenderer {
     private enum _Key: Hashable {
         case page(Int)

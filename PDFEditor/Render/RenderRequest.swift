@@ -5,6 +5,44 @@ struct PixelRect: Hashable {
     var y: Int
     var width: Int
     var height: Int
+
+    func turned(_ turns: Int, in bounds: (width: Int, height: Int)) -> PixelRect {
+        var rect = self, bounds = bounds
+        for _ in 0 ..< turns {
+            rect = PixelRect(x: bounds.height - rect.y - rect.height, y: rect.x, width: rect.height, height: rect.width)
+            bounds = (bounds.height, bounds.width)
+        }
+        return rect
+    }
+
+    func covers(_ rect: CGRect, at scale: CGFloat) -> Bool {
+        self.rect(at: scale).insetBy(dx: -1 / scale, dy: -1 / scale).contains(rect)
+    }
+
+    func rect(at scale: CGFloat) -> CGRect {
+        CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale, width: CGFloat(width) / scale, height: CGFloat(height) / scale)
+    }
+}
+
+struct RenderMove {
+    let page: Int
+    var turns = 0
+    var size = CGSize.zero
+
+    func apply(_ image: CGImage, _ key: RenderKey) -> (image: CGImage, key: RenderKey)? {
+        guard turns > 0 else { return (image, key.moved(to: page)) }
+        guard let turned = image.turned(-90 * turns, canvas: { CGContext.render(width: $0, height: $1, space: image.colorSpace) }) else {
+            return nil
+        }
+        switch key {
+        case .thumbnail:
+            return (turned, .thumbnail(page: page))
+        case let .detail(_, zoomMillis, scaleTag, pixels):
+            let factor = CGFloat(zoomMillis) / 1000 * CGFloat(scaleTag) / 100
+            let bounds = (Int((size.width * factor).rounded(.up)), Int((size.height * factor).rounded(.up)))
+            return (turned, .detail(page: page, zoomMillis: zoomMillis, scaleTag: scaleTag, pixels: pixels.turned(turns, in: bounds)))
+        }
+    }
 }
 
 enum RenderKey: Hashable {
@@ -35,7 +73,14 @@ struct RenderRequest {
 }
 
 protocol PageRendering: AnyObject, Sendable {
+    var lanes: Int { get }
     func render(_ request: RenderRequest, isCancelled: @Sendable () -> Bool) -> CGImage?
+}
+
+extension PageRendering {
+    var lanes: Int {
+        1
+    }
 }
 
 extension RenderRequest {
@@ -76,12 +121,7 @@ extension RenderRequest {
                 scaleTag: Int((scale * 100).rounded()),
                 pixels: pixels
             ),
-            rect: CGRect(
-                x: CGFloat(pixels.x) / scale,
-                y: CGFloat(pixels.y) / scale,
-                width: CGFloat(pixels.width) / scale,
-                height: CGFloat(pixels.height) / scale
-            ),
+            rect: pixels.rect(at: scale),
             pageSize: page.rect.size,
             pixelsPerPoint: scale
         )

@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum InspectorTab: CaseIterable, Identifiable {
+    case format
     case info
     case security
     case search
@@ -12,6 +13,7 @@ enum InspectorTab: CaseIterable, Identifiable {
 
     var title: LocalizedStringKey {
         switch self {
+        case .format: "Format"
         case .info: "File Info"
         case .security: "Security"
         case .search: "Search"
@@ -20,6 +22,7 @@ enum InspectorTab: CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .format: "paintbrush"
         case .info: "doc"
         case .security: "lock"
         case .search: "magnifyingglass"
@@ -33,7 +36,7 @@ struct InspectorView: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("Inspector", selection: $model.inspectorTab) {
-                ForEach(InspectorTab.allCases) { tab in
+                ForEach(model.inspectorTabs) { tab in
                     Image(systemName: tab.symbol)
                         .accessibilityLabel(tab.title)
                         .help(tab.title)
@@ -45,6 +48,7 @@ struct InspectorView: View {
             .padding(8)
             if let editor = model.editor {
                 switch model.inspectorTab {
+                case .format: FormatView(editor: editor).environmentObject(model)
                 case .info: FileInfoView(model: model, editor: editor)
                 case .security: SecurityView(model: model, editor: editor)
                 case .search: SearchPanel(model: model, search: editor.search)
@@ -53,6 +57,18 @@ struct InspectorView: View {
                 Spacer()
             }
         }
+    }
+}
+
+private struct FormatView: View {
+    @ObservedObject var editor: DocumentEditor
+
+    var body: some View {
+        Form {
+            Section { ModeOptions(editor: editor) }
+        }
+        .formStyle(.grouped)
+        .toggleStyle(.checkbox)
     }
 }
 

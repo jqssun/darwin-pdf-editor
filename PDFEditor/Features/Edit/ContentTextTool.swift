@@ -212,6 +212,7 @@ final class ContentTextTool: NSObject, PageTool {
         case .paste, .pasteAndMatchStyle: !isEditing && session.canPaste(matchingStyle: command == .pasteAndMatchStyle)
         case .duplicate: editing?.view.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         case .cut, .copy, .delete: editing?.focused == false
+        case .selectAll: false
         }
     }
 
@@ -224,6 +225,7 @@ final class ContentTextTool: NSObject, PageTool {
             _copy()
             _delete(String(localized: "Cut"))
         case .delete: _delete(String(localized: "Delete"))
+        case .selectAll: break
         }
     }
 

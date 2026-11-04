@@ -21,13 +21,6 @@ struct AnnotateToolbar: View {
             _toggle(tool, symbol: settings.squiggly ? "scribble" : tool.symbol)
         case .shapes:
             _toggle(tool, symbol: settings.shape.symbol)
-            Menu {
-                MenuNodes(nodes: AnnotateMenu.shapes)
-            } label: {
-                EmptyView()
-            }
-            .help(tool.title)
-            .accessibilityLabel(tool.title)
         case .stamp:
             ToolButton(tool.title, symbol: tool.symbol, selected: _active(tool)) { StampPicker.present(editor: editor, settings: settings) }
         default:
@@ -50,22 +43,26 @@ struct AnnotateOptions: View {
     @ObservedObject private var settings = AnnotateSettings.shared
 
     var body: some View {
-        _properties
-        if let tool = editor.tool as? PolygonTool {
-            VertexBanner(editor: editor, tool: tool)
-        }
-    }
-
-    @ViewBuilder private var _properties: some View {
-        if let crop = editor.tool as? CropTool {
+        switch AnnotatePane(editor) {
+        case let .crop(crop):
             CropControls(crop: crop.crop, editor: editor)
-        } else if let tool = Annotate.active(in: editor) {
+        case let .tool(tool, kind):
+            if tool.button == .shapes {
+                Picker(
+                    "Shape",
+                    selection: Binding(get: { settings.shape }, set: { Annotate.select($0, editor: editor, settings: settings) })
+                ) {
+                    ForEach(ShapeKind.allCases, id: \.self) { shape in
+                        Label(shape.title, systemImage: shape.symbol).tag(shape)
+                    }
+                }
+            }
             if let box = tool as? TextBoxTool {
                 TextBoxControls(tool: box, settings: box.settings, editor: editor)
-            } else if let kind = tool.params {
+            } else {
                 StyleControls(kind: kind, params: Binding(get: { settings[kind] }, set: { settings[kind] = $0 }))
             }
-            if tool.params == .pen {
+            if kind == .pen {
                 Toggle("Variable Width", isOn: Binding(get: { settings[.pen].variable }, set: { settings[.pen].variable = $0 }))
                     .help("Vary Line Width with Pressure")
             }
@@ -75,11 +72,36 @@ struct AnnotateOptions: View {
                     editor.use(Annotate.make(.underline, settings: settings), in: .annotate)
                 }))
             }
-        } else if let annotation = editor.pointer.selected, annotation.page != nil, let kind = ToolKind(annotation) {
+            if let polygon = tool as? PolygonTool {
+                VertexBanner(editor: editor, tool: polygon)
+            }
+        case let .annotation(annotation, kind):
             StyleControls(kind: kind, params: Binding(
                 get: { ToolParams(annotation, kind: kind, base: settings[kind]) },
                 set: { next in Properties.change(annotation, editor: editor) { next.apply(to: $0, kind: kind) } }
             ))
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
+@MainActor
+enum AnnotatePane {
+    case crop(CropTool)
+    case tool(AnnotatingTool, ToolKind)
+    case annotation(Annot, ToolKind)
+
+    init?(_ editor: DocumentEditor) {
+        if let crop = editor.tool as? CropTool {
+            self = .crop(crop)
+        } else if let tool = Annotate.active(in: editor) {
+            guard let kind = tool.params else { return nil }
+            self = .tool(tool, kind)
+        } else if let annotation = editor.pointer.selected, annotation.page != nil, let kind = ToolKind(annotation) {
+            self = .annotation(annotation, kind)
+        } else {
+            return nil
         }
     }
 }
@@ -99,8 +121,8 @@ struct StyleControls: View {
     @Binding var params: ToolParams
 
     var body: some View {
-        if kind.hasColor {
-            LabeledContent(kind.isShape ? "Border Color" : kind == .text ? "Text Color" : "Color") {
+        if kind.hasColor, kind != .text {
+            LabeledContent(kind.isShape ? "Border Color" : "Color") {
                 ColorWell(color: $params.color)
             }
         }
@@ -121,14 +143,12 @@ struct StyleControls: View {
                 } label: {
                     Text("\(params.width, specifier: "%g") pt")
                 }
-                .fixedSize()
             }
         }
         if kind.hasBorder {
             Picker("Border Style", selection: $params.border) {
                 ForEach(kind.borders, id: \.self) { Text($0.title).tag($0) }
             }
-            .fixedSize()
         }
         if kind.hasOpacity {
             LabeledContent("Opacity") {
@@ -139,24 +159,35 @@ struct StyleControls: View {
                 } label: {
                     Text("\(Int(params.opacity * 100))%")
                 }
-                .fixedSize()
+            }
+        }
+        if kind.hasBlend {
+            Picker("Blend Mode", selection: $params.blend) {
+                ForEach(BlendMode.offered.contains(params.blend) ? BlendMode.offered : BlendMode.offered + [params.blend], id: \.self) {
+                    Text($0.title).tag($0)
+                }
             }
         }
         if kind == .text {
-            TextStyleControls(
+            TextStyleControls(style: TextStyle(
                 family: $params.font,
                 size: $params.fontSize,
                 bold: $params.bold,
                 italic: $params.italic,
                 underline: $params.underline,
                 strike: $params.strike,
+                color: $params.color,
                 alignment: $params.alignment,
                 alignments: [.left, .center, .right]
-            )
+            ))
         }
         if kind == .eraser {
-            Slider(value: $params.radius, in: 2 ... 40) { Text("Eraser Size") }
-                .frame(width: 160)
+            Slider(value: $params.size, in: 4 ... 80) {
+                Text("Eraser Size")
+                Text("\(params.size, specifier: "%.0f") pt")
+            }
+            Toggle("Magic Eraser", isOn: $params.magic)
+                .help("Erase Whole Strokes on Touch")
         }
     }
 }
@@ -181,12 +212,13 @@ private struct HatchControls: View {
                     Text("No Hatch")
                 }
             }
-            .fixedSize()
         }
-        ToolButton("Rotate Hatch Pattern", symbol: "rotate.left") {
+        Button {
             guard let next = hatch?.rotated else { return }
             hatch = next
             settings.hatches = settings.hatches.map { $0.type == next.type ? next : $0 }
+        } label: {
+            Label("Rotate Hatch Pattern", systemImage: "rotate.left")
         }
         .disabled(hatch?.type.rotates != true)
     }

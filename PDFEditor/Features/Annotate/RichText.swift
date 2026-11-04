@@ -316,6 +316,23 @@ enum FreeTextLayout {
         context.restoreGState()
     }
 
+    static func used(_ text: NSAttributedString, in rect: CGRect) -> CGRect {
+        let frame = CTFramesetterCreateFrame(
+            CTFramesetterCreateWithAttributedString(text),
+            CFRange(),
+            CGPath(rect: rect, transform: nil),
+            nil
+        )
+        let lines = CTFrameGetLines(frame) as? [CTLine] ?? []
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(), &origins)
+        return zip(lines, origins).reduce(CGRect.null) { used, line in
+            var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+            let width = CTLineGetTypographicBounds(line.0, &ascent, &descent, &leading)
+            return used.union(CGRect(x: rect.minX + line.1.x, y: rect.minY + line.1.y - descent, width: width, height: ascent + descent))
+        }
+    }
+
     static func fit(_ text: NSAttributedString, typing: TextAttributes, topLeft: CGPoint, maxWidth: CGFloat) -> CGRect {
         let sample = text.length > 0 ? text : NSAttributedString(string: " ", attributes: typing)
         let font = sample.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 12)

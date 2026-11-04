@@ -189,8 +189,8 @@ struct VertexBanner: View {
     @ObservedObject var tool: VertexTool
 
     var body: some View {
+        Text(tool.hint).foregroundStyle(.secondary)
         HStack {
-            Text(tool.hint).foregroundStyle(.secondary)
             Button("Undo") { editor.undoManager.undo() }
                 .disabled(tool.placed == 0)
             Button("Complete") { tool.complete(editor: editor) }

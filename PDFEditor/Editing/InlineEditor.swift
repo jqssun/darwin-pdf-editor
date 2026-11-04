@@ -3,7 +3,7 @@ import AppKit
 typealias TextAttributes = [NSAttributedString.Key: Any]
 
 @MainActor
-final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
+final class InlineEditor: NSObject, NSComboBoxDelegate, NSTextViewDelegate {
     enum Style {
         case line, secure, multiline, rich
         case combo([String])
@@ -34,6 +34,8 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     var resize: ((NSAttributedString, TextAttributes) -> CGRect)?
     var onEnd: ((End) -> Void)?
     var onSelect: (() -> Void)?
+    var onPick: ((Int) -> Void)?
+    var inert = false
     var filter: Filter? {
         didSet { (control as? NSTextField)?.formatter = filter.map(KeystrokeFormatter.init) }
     }
@@ -56,6 +58,10 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             let combo = NSComboBox()
             combo.addItems(withObjectValues: options)
             combo.completes = true
+            combo.bezelStyle = .squareBezel
+            combo.drawsBackground = true
+            combo.backgroundColor = .textBackgroundColor
+            combo.alignment = .left
             combo.stringValue = text
             control = combo
         case .line, .secure:
@@ -135,6 +141,36 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         box.scrollToVisible(box.bounds)
     }
 
+    func choose(_ row: Int?) {
+        if let row { (control as? NSComboBox)?.selectItem(at: row) }
+    }
+
+    func comboBoxSelectionDidChange(_ notification: Notification) {
+        guard let combo = control as? NSComboBox, combo.indexOfSelectedItem >= 0 else { return }
+        onPick?(combo.indexOfSelectedItem)
+    }
+
+    func press(_ event: NSEvent) {
+        guard let textView else { return }
+        guard event.type == .leftMouseUp else { return textView.mouseDown(with: event) }
+        let click = { (type: NSEvent.EventType) in
+            NSEvent.mouseEvent(
+                with: type,
+                location: event.locationInWindow,
+                modifierFlags: [],
+                timestamp: event.timestamp,
+                windowNumber: event.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )
+        }
+        guard let down = click(.leftMouseDown), let up = click(.leftMouseUp) else { return }
+        NSApp.postEvent(up, atStart: true)
+        textView.mouseDown(with: down)
+    }
+
     func commit() {
         _end(.commit)
     }
@@ -199,6 +235,13 @@ final class InlineEditor: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     }
 
     private func _command(_ selector: Selector, multiline: Bool) -> Bool {
+        let keys = [
+            #selector(NSResponder.insertNewline(_:)),
+            #selector(NSResponder.insertTab(_:)),
+            #selector(NSResponder.insertBacktab(_:)),
+            #selector(NSResponder.cancelOperation(_:))
+        ]
+        if inert { return keys.contains(selector) }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)) where !multiline: _end(.commit)
         case #selector(NSResponder.insertTab(_:)): _end(.next)

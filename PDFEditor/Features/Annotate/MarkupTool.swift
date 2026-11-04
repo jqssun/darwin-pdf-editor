@@ -59,7 +59,7 @@ final class MarkupTool: AnnotatingTool {
 
     private func _plan(_ editor: DocumentEditor) {
         preview = editor.selectTool.selection.map {
-            Markup.plan(kind, color: settings[kind].color, to: $0, editor: editor, author: settings.author)
+            Markup.plan(kind, params: settings[kind], to: $0, editor: editor, author: settings.author)
         } ?? []
     }
 }
@@ -72,11 +72,11 @@ enum Markup {
         let new: Annot
     }
 
-    static func apply(_ kind: ToolKind, color: RGBA, to selection: PDFSelection, editor: DocumentEditor, author: String) {
-        commit(plan(kind, color: color, to: selection, editor: editor, author: author), kind, editor: editor)
+    static func apply(_ kind: ToolKind, params: ToolParams, to selection: PDFSelection, editor: DocumentEditor, author: String) {
+        commit(plan(kind, params: params, to: selection, editor: editor, author: author), kind, editor: editor)
     }
 
-    static func plan(_ kind: ToolKind, color: RGBA, to selection: PDFSelection, editor: DocumentEditor, author: String) -> [Change] {
+    static func plan(_ kind: ToolKind, params: ToolParams, to selection: PDFSelection, editor: DocumentEditor, author: String) -> [Change] {
         guard let type = kind.markup else { return [] }
         return selection.indices.compactMap { index in
             let rects = selection.lineRects(at: index).filter { !$0.isEmpty }
@@ -84,11 +84,12 @@ enum Markup {
             let old = page.annots.filter {
                 let quads = $0.quads.map(\.bounds)
                 return $0.subtype == type && Geometry.overlaps(quads, rects)
-                    && ($0.stroke?.near(color) == true || Geometry.contained(quads, in: rects))
+                    && ($0.stroke?.near(params.color) == true && $0.blend == params.blend || Geometry.contained(quads, in: rects))
             }
             let merged = Geometry.merge(old.flatMap { $0.quads.map(\.bounds) } + rects)
             let annot = Annot.make(type, rect: merged.reduce(CGRect.null) { $0.union($1) }, in: editor.doc, author: author)
-            annot.stroke = color
+            annot.stroke = params.color
+            annot.blend = params.blend
             annot.quads = merged.map(Quad.init)
             return Change(page: page, old: old, new: annot)
         }

@@ -13,6 +13,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
 
     let model: ReaderModel
     private let content: ReaderContentController
+    private let split = NSSplitViewController()
     private let sidebar: NSSplitViewItem
     private let inspector: NSSplitViewItem
     private var changes: Set<AnyCancellable> = []
@@ -20,7 +21,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private weak var editor: DocumentEditor?
     private weak var modes: NSToolbarItemGroup?
     private weak var sheet: NSToolbarItemGroup?
-    private weak var zoomField: NSTextField?
+    private weak var zoom: NSToolbarItemGroup?
     private weak var search: NSSearchToolbarItem?
     private var scheduled = false
     private var alerting = false
@@ -30,23 +31,13 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         self.model = model
         content = ReaderContentController(model: model)
         sidebar = NSSplitViewItem(sidebarWithViewController: Self._host(SidebarView(model: model), width: 240))
-        let panel = Self._host(InspectorView(model: model), width: 300)
-        if #available(macOS 14, *) {
-            inspector = NSSplitViewItem(inspectorWithViewController: panel)
-        } else {
-            inspector = NSSplitViewItem(viewController: panel)
+        inspector = NSSplitViewItem(inspectorWithViewController: Self._host(InspectorView(model: model)))
+        if #unavailable(macOS 14) {
+            inspector.canCollapse = true
+            inspector.minimumThickness = 270
+            inspector.maximumThickness = 270
         }
-        let split = NSSplitViewController()
-        split.splitView.isVertical = true
-        split.splitView.dividerStyle = .thin
-        sidebar.minimumThickness = 200
-        sidebar.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         sidebar.isCollapsed = !(UserDefaults.standard.object(forKey: Self.sidebarKey) as? Bool ?? true)
-        inspector.minimumThickness = 260
-        inspector.maximumThickness = NSSplitViewItem.unspecifiedDimension
-        inspector.canCollapse = true
-        inspector.holdingPriority = .defaultLow + 10
-        inspector.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         inspector.isCollapsed = true
         split.splitViewItems = [sidebar, NSSplitViewItem(viewController: content), inspector]
 
@@ -112,16 +103,10 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         model.objectWillChange
             .sink { [weak self] in self?._schedule() }
             .store(in: &changes)
-        model.$showsInspector
+        model.showInspector
             .sink { [weak self] shows in
                 guard let self, inspector.isCollapsed == shows else { return }
                 inspector.animator().isCollapsed = !shows
-            }
-            .store(in: &changes)
-        inspector.publisher(for: \.isCollapsed)
-            .sink { [weak self] collapsed in
-                guard let model = self?.model, model.showsInspector == collapsed else { return }
-                model.showsInspector = !collapsed
             }
             .store(in: &changes)
         sidebar.publisher(for: \.isCollapsed)
@@ -152,9 +137,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         content.sync()
         sheet?.setSelected(model.contactSheet, at: 0)
         modes?.isEnabled = _canPickMode
-        if let zoomField, zoomField.currentEditor() == nil {
-            zoomField.stringValue = model.zoomText
-        }
+        _validateZoom()
         if model.editor !== editor {
             editor = model.editor
             editorChanges = editor?.$mode.sink { [weak self] mode in
@@ -167,6 +150,11 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         if let error = model.lastError {
             _alert(String(localized: "Can't Open PDF"), error) { [weak self] in self?.model.lastError = nil }
         }
+    }
+
+    private func _validateZoom() {
+        zoom?.subitems.first?.isEnabled = model.canZoomOut
+        zoom?.subitems.last?.isEnabled = model.canZoomIn
     }
 
     private var _canPickMode: Bool {
@@ -186,10 +174,10 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
     }
 
-    private static func _host(_ view: some View, width: CGFloat) -> NSViewController {
+    private static func _host(_ view: some View, width: CGFloat? = nil) -> NSViewController {
         let host = NSHostingController(rootView: view)
         host.sizingOptions = []
-        host.view.frame.size.width = width
+        if let width { host.view.frame.size.width = width }
         return host
     }
 
@@ -201,10 +189,13 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
             item.state = model.display.tag == item.tag ? .on : .off
         case #selector(searchMode(_:)):
             item.state = model.searchMode.tag == item.tag ? .on : .off
-        case #selector(toggleInspectorShown(_:)):
-            item.title = model.showsInspector ? String(localized: "Hide Inspector") : String(localized: "Show Inspector")
-        case #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomToActualSize(_:)), #selector(fitWidth(_:)),
-             #selector(fitPage(_:)),
+        case #selector(toggleInspector(_:)):
+            item.title = inspector.isCollapsed ? String(localized: "Show Inspector") : String(localized: "Hide Inspector")
+        case #selector(zoomIn(_:)):
+            return model.canZoomIn
+        case #selector(zoomOut(_:)):
+            return model.canZoomOut
+        case #selector(zoomToActualSize(_:)), #selector(fitWidth(_:)), #selector(fitPage(_:)),
              #selector(showFind(_:)), #selector(findNext(_:)),
              #selector(findPrevious(_:)), #selector(useSelectionForFind(_:)), #selector(jumpToSelection(_:)):
             break
@@ -258,8 +249,8 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         model.editor?.choose(nil)
     }
 
-    @objc func toggleInspectorShown(_ sender: Any?) {
-        model.showsInspector.toggle()
+    @objc func toggleInspector(_ sender: Any?) {
+        inspector.animator().isCollapsed = !inspector.isCollapsed
     }
 
     @objc func addBookmark(_ sender: Any?) {
@@ -287,11 +278,13 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
         model.editor?.choose(EditorMode(tag: sender.selectedIndex))
     }
 
-    @objc private func _zoomTyped(_ sender: NSTextField) {
-        if let zoom = try? Double(sender.stringValue, format: ReaderModel.zoomStyle) {
-            model.setZoom(CGFloat(zoom))
+    @objc private func _zoom(_ sender: NSToolbarItemGroup) {
+        switch sender.selectedIndex {
+        case 0: model.zoomOut()
+        case 1: model.setZoom(1)
+        case 2: model.zoomIn()
+        default: break
         }
-        sender.stringValue = model.zoomText
     }
 
     @objc private func _searchTyped(_ sender: NSSearchField) {
@@ -302,11 +295,10 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSMenu
 private extension NSToolbarItem.Identifier {
     static let mode = Self("PDFEditor.mode")
     static let zoom = Self("PDFEditor.zoom")
-    static let zoomOut = Self("PDFEditor.zoomOut")
-    static let zoomIn = Self("PDFEditor.zoomIn")
     static let contactSheet = Self("PDFEditor.contactSheet")
-    static let inspector = Self("PDFEditor.inspector")
     static let search = Self("PDFEditor.search")
+    static let inspector = Self("PDFEditor.inspector")
+    static let inspectorSeparator = Self("PDFEditor.inspectorSeparator")
 }
 
 extension ReaderWindowController: NSToolbarDelegate {
@@ -317,15 +309,20 @@ extension ReaderWindowController: NSToolbarDelegate {
             .sidebarTrackingSeparator,
             .mode,
             .flexibleSpace,
-            .zoomOut,
             .zoom,
-            .zoomIn,
             .space,
             .contactSheet,
-            .inspector,
             .flexibleSpace,
             .search
-        ]
+        ] + _inspectorItems
+    }
+
+    private var _inspectorItems: [NSToolbarItem.Identifier] {
+        if #available(macOS 14, *) {
+            [.inspectorTrackingSeparator, .flexibleSpace, .toggleInspector]
+        } else {
+            [.inspectorSeparator, .flexibleSpace, .inspector]
+        }
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -372,26 +369,37 @@ extension ReaderWindowController: NSToolbarDelegate {
             group.setSelected(model.contactSheet, at: 0)
             sheet = group
             return group
-        case .inspector:
-            return _button(id, String(localized: "Inspector"), "sidebar.right", #selector(toggleInspectorShown(_:)))
         case .zoom:
-            let field = NSTextField(string: model.zoomText)
-            field.placeholderString = String(localized: "Zoom")
-            field.alignment = .center
-            field.bezelStyle = .roundedBezel
-            field.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-            field.target = self
-            field.action = #selector(_zoomTyped(_:))
-            field.widthAnchor.constraint(equalToConstant: 52).isActive = true
-            zoomField = field
+            let segments = [
+                (String(localized: "Zoom Out"), String(localized: "Scale document down"), "minus.magnifyingglass"),
+                (String(localized: "Actual Size"), String(localized: "Display at actual size"), "1.magnifyingglass"),
+                (String(localized: "Zoom In"), String(localized: "Scale document up"), "plus.magnifyingglass")
+            ]
+            let group = NSToolbarItemGroup(
+                itemIdentifier: id,
+                images: segments.compactMap { NSImage(systemSymbolName: $0.2, accessibilityDescription: $0.0) },
+                selectionMode: .momentary,
+                labels: segments.map(\.0),
+                target: self,
+                action: #selector(_zoom(_:))
+            )
+            group.label = String(localized: "Zoom")
+            group.autovalidates = false
+            for (item, segment) in zip(group.subitems, segments) {
+                item.toolTip = segment.1
+            }
+            zoom = group
+            _validateZoom()
+            return group
+        case .inspectorSeparator:
+            return NSTrackingSeparatorToolbarItem(identifier: id, splitView: split.splitView, dividerIndex: 1)
+        case .inspector:
             let item = NSToolbarItem(itemIdentifier: id)
-            item.label = String(localized: "Zoom")
-            item.view = field
+            item.label = String(localized: "Inspector")
+            item.toolTip = item.label
+            item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: item.label)
+            item.action = #selector(toggleInspector(_:))
             return item
-        case .zoomOut:
-            return _button(id, String(localized: "Zoom Out"), "minus.magnifyingglass", #selector(zoomOut(_:)))
-        case .zoomIn:
-            return _button(id, String(localized: "Zoom In"), "plus.magnifyingglass", #selector(zoomIn(_:)))
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: id)
             item.searchField.placeholderString = String(localized: "Search")
@@ -404,14 +412,5 @@ extension ReaderWindowController: NSToolbarDelegate {
         default:
             return nil
         }
-    }
-
-    private func _button(_ id: NSToolbarItem.Identifier, _ title: String, _ symbol: String, _ action: Selector) -> NSToolbarItem {
-        let item = NSToolbarItem(itemIdentifier: id)
-        item.label = title
-        item.toolTip = title
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        item.action = action
-        return item
     }
 }

@@ -2,25 +2,6 @@ import CoreGraphics
 
 @MainActor
 struct PageDrawing {
-    private static let blends = [
-        "Normal",
-        "Multiply",
-        "Screen",
-        "Overlay",
-        "Darken",
-        "Lighten",
-        "ColorDodge",
-        "ColorBurn",
-        "SoftLight",
-        "HardLight",
-        "Difference",
-        "Exclusion",
-        "Hue",
-        "Saturation",
-        "Color",
-        "Luminosity"
-    ]
-
     let doc: Doc
     private let renderer: AppearanceRenderer
     private let content: CGPDFDocument?
@@ -58,13 +39,9 @@ struct PageDrawing {
     private static func _annotations(_ page: Page, with renderer: AppearanceRenderer, printing: Bool, in context: CGContext) {
         for annot in page.annots where printing ? annot.isPrintable && annot.subtype != "Popup" : annot.isVisible {
             context.saveGState()
-            let mode = annot.blend.flatMap { Self.blends.firstIndex(of: $0) }.flatMap { CGBlendMode(rawValue: Int32($0)) }
-            if let mode {
-                context.setBlendMode(mode)
-                context.beginTransparencyLayer(auxiliaryInfo: nil)
+            context.blending(annot.blend) {
+                if !renderer.draw(annot, in: context) { AnnotationArt.drawer(for: annot)?(context) }
             }
-            if !renderer.draw(annot, in: context) { AnnotationArt.drawer(for: annot)?(context) }
-            if mode != nil { context.endTransparencyLayer() }
             context.restoreGState()
         }
     }

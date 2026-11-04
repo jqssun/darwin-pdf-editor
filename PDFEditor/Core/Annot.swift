@@ -401,9 +401,9 @@ struct Annot: Hashable, Identifiable, PrivateData {
     }
 
     /// highlights multiply like other viewers
-    var blend: String? {
-        if let name = value("BM").name { return name == "Normal" || name == "Compatible" ? nil : name }
-        return subtype == "Highlight" ? "Multiply" : nil
+    var blend: BlendMode {
+        get { value("BM").name.flatMap(BlendMode.init(pdf:)) ?? (subtype == "Highlight" ? .multiply : .normal) }
+        nonmutating set { self["BM"] = newValue == .normal && subtype != "Highlight" ? nil : .name(newValue.rawValue) }
     }
 
     var isSignature: Bool {

@@ -6,6 +6,7 @@ enum EditorMode: CaseIterable, Identifiable {
     case forms
     case scan
     case measure
+    case pages
 
     var id: Self {
         self
@@ -18,6 +19,7 @@ enum EditorMode: CaseIterable, Identifiable {
         case .forms: String(localized: "Forms")
         case .scan: String(localized: "Scan")
         case .measure: String(localized: "Measure")
+        case .pages: String(localized: "Pages")
         }
     }
 
@@ -28,21 +30,19 @@ enum EditorMode: CaseIterable, Identifiable {
         case .forms: String(localized: "Form tools")
         case .scan: String(localized: "Scan tools")
         case .measure: String(localized: "Measure tools")
+        case .pages: String(localized: "Page tools")
         }
     }
 }
 
 struct ModeToolbar: View {
     @ObservedObject var editor: DocumentEditor
+    var sheet = false
 
     var body: some View {
-        if editor.mode != nil {
-            VStack(spacing: 0) {
-                FlowLayout { ModeTools(editor: editor) }
-                Divider()
-                FlowLayout { ModeOptions(editor: editor) }
-            }
-            .toolStrip()
+        if let mode = sheet ? .pages : editor.mode {
+            FlowLayout { ModeTools(editor: editor, mode: mode) }
+                .toolStrip()
         }
     }
 }
@@ -108,20 +108,34 @@ struct FlowLayout: SwiftUI.Layout {
 
 private struct ModeTools: View {
     @ObservedObject var editor: DocumentEditor
+    let mode: EditorMode
 
     var body: some View {
-        switch editor.mode {
+        switch mode {
         case .annotate: AnnotateToolbar(editor: editor)
         case .edit: EditToolbar(editor: editor, session: editor.session(EditSession.self))
         case .forms: FormsToolbar(editor: editor, session: editor.session(FormsSession.self))
         case .scan: ScanToolbar(editor: editor, session: editor.session(ScanSession.self))
         case .measure: MeasureToolbar(editor: editor, session: editor.session(MeasureSession.self))
-        case nil: EmptyView()
+        case .pages: PageButtons(editor: editor)
         }
     }
 }
 
-private struct ModeOptions: View {
+extension DocumentEditor {
+    var hasOptions: Bool {
+        switch mode {
+        case .annotate: AnnotatePane(self) != nil
+        case .edit: session(EditSession.self).tool != nil
+        case .forms: session(FormsSession.self).tool?.hasOptions == true
+        case .scan: session(ScanSession.self).tool != nil
+        case .measure: true
+        case .pages, nil: false
+        }
+    }
+}
+
+struct ModeOptions: View {
     @ObservedObject var editor: DocumentEditor
     @State private var revision = 0
 
@@ -133,7 +147,7 @@ private struct ModeOptions: View {
             case .forms: FormsOptions(editor: editor, session: editor.session(FormsSession.self))
             case .scan: ScanOptions(editor: editor, session: editor.session(ScanSession.self))
             case .measure: MeasureOptions(editor: editor, session: editor.session(MeasureSession.self))
-            case nil: EmptyView()
+            case .pages, nil: EmptyView()
             }
         }
         .onReceive(editor.pageChanged) { _ in revision &+= 1 }
@@ -141,52 +155,24 @@ private struct ModeOptions: View {
 }
 
 struct ToolButton: View {
-    private let title: Text
+    private let title: String
     private let symbol: String
-    private let role: Role
-
-    private enum Role {
-        case action(() -> Void)
-        case toggle(Binding<Bool>)
-    }
-
-    init(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) {
-        self.init(Text(title), symbol: symbol, role: .action(action))
-    }
-
-    init(_ title: LocalizedStringKey, symbol: String, isOn: Binding<Bool>) {
-        self.init(Text(title), symbol: symbol, role: .toggle(isOn))
-    }
-
-    init(_ title: LocalizedStringKey, symbol: String, selected: Bool, toggle: @escaping () -> Void) {
-        self.init(Text(title), symbol: symbol, role: .toggle(Binding(get: { selected }, set: { _ in toggle() })))
-    }
+    private let selected: Bool
+    private let toggle: () -> Void
 
     init(_ title: some StringProtocol, symbol: String, selected: Bool, toggle: @escaping () -> Void) {
-        self.init(Text(title), symbol: symbol, role: .toggle(Binding(get: { selected }, set: { _ in toggle() })))
-    }
-
-    private init(_ title: Text, symbol: String, role: Role) {
-        self.title = title
+        self.title = String(title)
         self.symbol = symbol
-        self.role = role
+        self.selected = selected
+        self.toggle = toggle
     }
 
     var body: some View {
-        Group {
-            switch role {
-            case let .action(action):
-                Button(action: action) { _label }
-            case let .toggle(isOn):
-                Toggle(isOn: isOn) { _label }
-            }
+        Toggle(isOn: Binding(get: { selected }, set: { _ in toggle() })) {
+            Label(title, systemImage: symbol)
         }
         .toggleStyle(.button)
         .buttonStyle(.borderless)
         .help(title)
-    }
-
-    private var _label: some View {
-        Label { title } icon: { Image(systemName: symbol) }
     }
 }

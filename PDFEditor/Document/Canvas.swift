@@ -63,6 +63,18 @@ extension CGContext {
         restoreGState()
     }
 
+    static func render(width: Int, height: Int, space: CGColorSpace?) -> CGContext? {
+        CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+    }
+
     static func paper(width: Int, height: Int, gray: Bool = false) -> CGContext? {
         let space = gray ? CGColorSpaceCreateDeviceGray() : CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let alpha = gray ? CGImageAlphaInfo.none : .noneSkipLast

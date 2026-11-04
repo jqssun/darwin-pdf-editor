@@ -62,7 +62,7 @@ final class KeyBindings: NSResponder {
 }
 
 enum PageCommand {
-    case cut, copy, paste, pasteAndMatchStyle, duplicate, delete
+    case cut, copy, paste, pasteAndMatchStyle, duplicate, delete, selectAll
 }
 
 @MainActor
@@ -75,6 +75,7 @@ protocol PageTool: AnyObject {
     func end(_ hit: PageHit, editor: DocumentEditor)
     func draw(on page: Page, zoom: CGFloat, in context: CGContext)
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext)
+    func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext)
     func command(_ selector: Selector, editor: DocumentEditor) -> Bool
     func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu?
     func can(_ command: PageCommand, editor: DocumentEditor) -> Bool
@@ -98,6 +99,8 @@ extension PageTool {
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {}
 
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {}
+
+    func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {}
 
     func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
         false
@@ -133,6 +136,8 @@ extension PageTool {
 @MainActor
 protocol PageHosting: AnyObject {
     var visibleCenter: (index: Int, point: CGPoint)? { get }
+    func point(of event: NSEvent, on page: Int) -> CGPoint?
+    func visibleRect(on page: Int) -> CGRect?
     func host(_ view: NSView, over rect: CGRect, page: Int)
     func unhost(_ view: NSView)
 }

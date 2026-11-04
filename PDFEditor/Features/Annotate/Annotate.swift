@@ -29,7 +29,7 @@ enum Annotate {
         let selection = editor.selectTool.selection
         editor.use(tool, in: .annotate)
         if let kind = tool.params, kind.markup != nil, let selection {
-            Markup.apply(kind, color: settings[kind].color, to: selection, editor: editor, author: settings.author)
+            Markup.apply(kind, params: settings[kind], to: selection, editor: editor, author: settings.author)
         }
     }
 

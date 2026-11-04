@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 
 enum TextAlign: String, Codable, CaseIterable {
@@ -26,12 +27,12 @@ enum TextAlign: String, Codable, CaseIterable {
         }
     }
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .left: "Align Left"
-        case .center: "Center"
-        case .right: "Align Right"
-        case .justify: "Justify"
+        case .left: String(localized: "Align Left")
+        case .center: String(localized: "Center")
+        case .right: String(localized: "Align Right")
+        case .justify: String(localized: "Justify")
         }
     }
 
@@ -58,53 +59,109 @@ extension NSParagraphStyle {
     }
 }
 
-struct TextStyleControls: View {
-    @Binding var family: String
-    @Binding var size: Double
-    @Binding var bold: Bool
-    @Binding var italic: Bool
+struct TextStyle {
+    var family: Binding<String>
+    var size: Binding<Double>
+    var bold: Binding<Bool>
+    var italic: Binding<Bool>
     var underline: Binding<Bool>?
     var strike: Binding<Bool>?
-    @Binding var alignment: TextAlign
+    var color: Binding<RGBA>
+    var alignment: Binding<TextAlign>
     var alignments = TextAlign.allCases
+}
+
+struct TextStyleControls: View {
+    let style: TextStyle
+    @State private var groups: [[String]] = []
 
     var body: some View {
-        LabeledContent("Font") {
-            Menu {
-                ForEach(NSFontManager.shared.availableFontFamilies, id: \.self) { name in
-                    Button(name) { family = name }
-                }
-            } label: {
-                Text(family)
+        let family = style.family.wrappedValue
+        let faces = Self._faces(family)
+        Picker("Font", selection: Binding(get: { family }, set: _pick)) {
+            // leaves popup blank for unlisted family
+            if !groups.joined().contains(family) {
+                Text(Self._name(family)).tag(family)
             }
-            .fixedSize()
-        }
-        LabeledContent("Font Size") {
-            HStack(spacing: 2) {
-                TextField("Font Size", value: $size, format: .number.precision(.fractionLength(0 ... 1)))
-                    .frame(width: 40)
-                Stepper("Font Size", value: $size, in: 1 ... 400)
-            }
-            .labelsHidden()
-        }
-        HStack(spacing: 2) {
-            ToolButton("Bold", symbol: "bold", isOn: $bold)
-            ToolButton("Italic", symbol: "italic", isOn: $italic)
-            if let underline {
-                ToolButton("Underline", symbol: "underline", isOn: underline)
-            }
-            if let strike {
-                ToolButton("Strikethrough", symbol: "strikethrough", isOn: strike)
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+                if index > 0 { Divider() }
+                ForEach(group, id: \.self) { Text(Self._name($0)).tag($0) }
             }
         }
-        .labelStyle(.iconOnly)
-        Picker("Alignment", selection: $alignment) {
-            ForEach(alignments, id: \.self) { align in
-                Label(align.title, systemImage: align.symbol).tag(align)
+        .onAppear { groups = Self._groups() }
+        LabeledContent("Size") {
+            HStack {
+                TextField("Size", value: style.size, formatter: Self._sizes)
+                    .labelsHidden()
+                Stepper("Size", value: style.size, in: 4 ... 200)
+                    .labelsHidden()
+            }
+        }
+        _trait("Bold", style.bold, faces.contains(.boldFontMask))
+        _trait("Italic", style.italic, faces.contains(.italicFontMask))
+        _trait("Underline", style.underline, true)
+        if let strike = style.strike {
+            _trait("Strikethrough", strike, true)
+        }
+        Picker("Alignment", selection: style.alignment) {
+            ForEach(style.alignments, id: \.self) { align in
+                Image(systemName: align.symbol)
+                    .accessibilityLabel(align.title)
+                    .help(align.title)
+                    .tag(align)
             }
         }
         .pickerStyle(.segmented)
-        .labelStyle(.iconOnly)
-        .fixedSize()
+        LabeledContent("Text Color") {
+            ColorWell(color: style.color)
+        }
+    }
+
+    private func _trait(_ title: LocalizedStringKey, _ flag: Binding<Bool>?, _ available: Bool) -> some View {
+        let enabled = flag != nil && available
+        return Toggle(title, isOn: Binding(get: { enabled && flag?.wrappedValue == true }, set: { flag?.wrappedValue = $0 }))
+            .disabled(!enabled)
+    }
+
+    private func _pick(_ family: String) {
+        style.family.wrappedValue = family
+        guard let recents = NSMutableFontCollection(name: .recentlyUsed) else { return }
+        recents.addQuery(for: [NSFontDescriptor(name: family, size: 0)])
+        try? NSFontCollection.show(recents, withName: .recentlyUsed, visibility: .user)
+        groups = Self._groups()
+    }
+
+    private static let _sizes: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.positiveFormat = "#,##0"
+        formatter.minimum = 2
+        formatter.maximum = 200
+        formatter.maximumFractionDigits = 0
+        formatter.positiveSuffix = " " + String(localized: "pt")
+        formatter.isLenient = true
+        return formatter
+    }()
+
+    private static func _groups() -> [[String]] {
+        [Array(_families(.recentlyUsed, sorted: false).reversed().prefix(6))]
+            + [_families(.favorites, sorted: true), _families(.user, sorted: true)].filter { !$0.isEmpty }
+    }
+
+    private static func _name(_ family: String) -> String {
+        NSFontManager.shared.localizedName(forFamily: family, face: nil)
+    }
+
+    private static func _families(_ name: NSFontCollection.Name, sorted: Bool) -> [String] {
+        guard let collection = NSFontCollection(name: name) else { return [] }
+        let options: CTFontCollectionCopyOptions = sorted ? [.unique, .standardSort] : .unique
+        let ct = unsafeBitCast(collection, to: CTFontCollection.self)
+        return CTFontCollectionCopyFontAttribute(ct, kCTFontFamilyNameAttribute, options) as? [String] ?? []
+    }
+
+    private static func _faces(_ family: String) -> NSFontTraitMask {
+        (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []).reduce(into: []) { mask, member in
+            if let traits = member[3] as? NSNumber { mask.formUnion(NSFontTraitMask(rawValue: traits.uintValue)) }
+        }
     }
 }

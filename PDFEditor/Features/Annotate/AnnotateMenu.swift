@@ -6,13 +6,13 @@ enum AnnotateMenu {
         AnnotateGroup.allCases.enumerated().flatMap { index, group in
             (index > 0 ? [.divider] : []) + group.tools.map { tool in
                 tool == .shapes
-                    ? .submenu(tool.title, validate: #selector(ReaderWindowController.shape(_:)), shapes)
+                    ? .submenu(tool.title, validate: #selector(ReaderWindowController.shape(_:)), _shapes)
                     : .command(tool.title, #selector(ReaderWindowController.annotate(_:)), key: _key(tool.key), tag: tool.tag)
             }
         }
     }
 
-    static var shapes: [MenuNode] {
+    private static var _shapes: [MenuNode] {
         ShapeKind.allCases.map { .command(
             $0.title,
             #selector(ReaderWindowController.shape(_:)),

@@ -3,6 +3,11 @@ import AppKit
 @MainActor
 enum AnnotationArt {
     static func drawer(for annot: Annot) -> ((CGContext) -> Void)? {
+        let mode = annot.blend
+        return _drawer(for: annot).map { draw in { context in context.blending(mode) { draw(context) } } }
+    }
+
+    private static func _drawer(for annot: Annot) -> ((CGContext) -> Void)? {
         if MeasureArt.isMeasurement(annot) { return MeasureArt.drawer(for: annot) }
         switch annot.subtype {
         case "Widget": return FieldAppearance.drawer(for: annot)
@@ -18,7 +23,7 @@ enum AnnotationArt {
     }
 
     static func multiplies(_ annot: Annot) -> Bool {
-        annot.blend == "Multiply"
+        annot.blend == .multiply
     }
 
     static func refresh(_ annot: Annot) {
@@ -44,7 +49,6 @@ enum AnnotationArt {
             context.setFillColor(color)
             context.setStrokeColor(color)
             if kind == "Highlight" {
-                context.setBlendMode(.multiply)
                 for quad in quads {
                     context.addLines(between: quad.points)
                     context.closePath()
@@ -119,16 +123,21 @@ enum AnnotationArt {
         }
     }
 
-    private static func _shape(_ annot: Annot) -> (CGContext) -> Void {
-        let kind = annot.subtype
+    static func outline(_ annot: Annot) -> CGPath {
         let width = annot.borderWidth
-        let closed = kind != "PolyLine"
+        let closed = annot.subtype != "PolyLine"
         let cloud = closed ? annot.cloud : nil
-        let path = if kind == "Square" || kind == "Circle" {
-            Cloud.outline(annot.rect.insetBy(dx: annot.margin, dy: annot.margin), ellipse: kind == "Circle", width: width, intensity: cloud)
-        } else {
-            annot.outline(closed: closed) ?? Cloud.polygon(annot.vertices, closed: closed, width: width, intensity: cloud)
+        if annot.subtype == "Square" || annot.subtype == "Circle" {
+            let rect = annot.rect.insetBy(dx: annot.margin, dy: annot.margin)
+            return Cloud.outline(rect, ellipse: annot.subtype == "Circle", width: width, intensity: cloud)
         }
+        return annot.outline(closed: closed) ?? Cloud.polygon(annot.vertices, closed: closed, width: width, intensity: cloud)
+    }
+
+    private static func _shape(_ annot: Annot) -> (CGContext) -> Void {
+        let width = annot.borderWidth
+        let closed = annot.subtype != "PolyLine"
+        let path = outline(annot)
         let stroke = width > 0 ? annot.stroke?.ns : nil
         let fill = annot.fill
         let hatch = closed ? annot.hatch : nil

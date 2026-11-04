@@ -53,16 +53,34 @@ final class RenderCache: @unchecked Sendable {
         _trim()
     }
 
-    func keeping(_ moves: [Int: Int]) -> RenderCache {
+    func keeping(_ moves: [Int: RenderMove]) -> RenderCache {
         lock.lock()
         defer { lock.unlock() }
         let kept = RenderCache(budget: budget)
         var entry = leastRecent
         while let current = entry {
-            if let page = moves[current.key.page] { kept.insert(current.image, for: current.key.moved(to: page)) }
+            if let moved = moves[current.key.page]?.apply(current.image, current.key) { kept.insert(moved.image, for: moved.key) }
             entry = current.next
         }
         return kept
+    }
+
+    func covering(
+        _ rect: CGRect,
+        page: Int,
+        zoomMillis: Int,
+        scaleTag: Int,
+        scale: CGFloat
+    ) -> (image: CGImage, key: RenderKey, rect: CGRect)? {
+        lock.lock()
+        defer { lock.unlock() }
+        for (key, entry) in store {
+            guard case let .detail(index, keyZoom, keyScale, pixels) = key, index == page, keyZoom == zoomMillis, keyScale == scaleTag,
+                  pixels.covers(rect, at: scale) else { continue }
+            _touch(entry)
+            return (entry.image, key, pixels.rect(at: scale))
+        }
+        return nil
     }
 
     func removeAll(where shouldRemove: (RenderKey) -> Bool) {
@@ -133,7 +151,7 @@ final class RenderStore: Sendable {
         self.details = details
     }
 
-    func keeping(_ moves: [Int: Int]) -> RenderStore {
+    func keeping(_ moves: [Int: RenderMove]) -> RenderStore {
         RenderStore(thumbnails: thumbnails.keeping(moves), details: details.keeping(moves))
     }
 

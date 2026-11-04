@@ -106,14 +106,14 @@ enum MainMenu {
                 .divider,
                 .command(
                     String(localized: "Show Inspector"),
-                    #selector(reader.toggleInspectorShown(_:)),
+                    #selector(reader.toggleInspector(_:)),
                     key: MenuKey("i", [.command, .control])
                 )
             ]
     }
 
     private static var _tools: [MenuNode] {
-        EditorMode.allCases.map { mode in .submenu(mode.title, validate: mode.action, mode.nodes) }
+        EditorMode.allCases.compactMap { mode in mode.action.map { .submenu(mode.title, validate: $0, mode.nodes) } }
             + [
                 .divider,
                 AnnotateMenu.arrange,
@@ -130,13 +130,14 @@ enum MainMenu {
 }
 
 private extension EditorMode {
-    var action: Selector {
+    var action: Selector? {
         switch self {
         case .annotate: #selector(ReaderWindowController.annotate(_:))
         case .edit: #selector(ReaderWindowController.editTool(_:))
         case .forms: #selector(ReaderWindowController.formsTool(_:))
         case .scan: #selector(ReaderWindowController.scanTool(_:))
         case .measure: #selector(ReaderWindowController.measureTool(_:))
+        case .pages: nil
         }
     }
 
@@ -148,6 +149,7 @@ private extension EditorMode {
         case .forms: FormsMenu.nodes
         case .scan: ScanMenu.nodes
         case .measure: MeasureMenu.nodes
+        case .pages: []
         }
     }
 }

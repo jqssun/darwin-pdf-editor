@@ -46,6 +46,14 @@ struct Page: Hashable, Identifiable, PrivateData {
         return Self.drawn.map { own[$0] ?? doc.inherited($0, of: num) }
     }
 
+    static func turns(from old: [PDFValue?], to new: [PDFValue?]) -> Int? {
+        guard let spot = drawn.firstIndex(of: "Rotate") else { return nil }
+        guard old.indices.allSatisfy({ $0 == spot || old[$0] == new[$0] }) else { return nil }
+        let before = old[spot]?.int ?? 0, after = new[spot]?.int ?? 0
+        guard before % 90 == 0, after % 90 == 0 else { return nil }
+        return ((after - before) / 90 % 4 + 4) % 4
+    }
+
     var portable: [String: PDFValue] {
         var own = dict
         own["Parent"] = nil

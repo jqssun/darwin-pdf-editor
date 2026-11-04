@@ -18,17 +18,8 @@ struct FormsOptions: View {
     var body: some View {
         if session.tool == .date {
             _dateFormat
-        }
-        if let hint = _hint {
+        } else if let hint = session.tool?.hint {
             Text(hint).foregroundStyle(.secondary)
-        }
-    }
-
-    private var _hint: LocalizedStringKey? {
-        switch session.tool {
-        case .checkmark: "Click a checkbox to insert a checkmark"
-        case .cross: "Click a checkbox to insert a cross"
-        default: nil
         }
     }
 
@@ -44,7 +35,20 @@ struct FormsOptions: View {
             } label: {
                 Text(DatePresets.string(Date(), format: DatePresets.format))
             }
-            .fixedSize()
         }
+    }
+}
+
+extension FormsTool {
+    var hint: LocalizedStringKey? {
+        switch self {
+        case .checkmark: "Click a checkbox to insert a checkmark"
+        case .cross: "Click a checkbox to insert a cross"
+        default: nil
+        }
+    }
+
+    var hasOptions: Bool {
+        self == .date || hint != nil
     }
 }

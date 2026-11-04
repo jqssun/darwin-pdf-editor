@@ -14,11 +14,15 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         self.init(parts: [data], password: password)
     }
 
-    init?(parts: [Data], password: String = "") {
+    convenience init?(parts: [Data], password: String = "") {
+        guard let provider = CGDataProvider.joined(parts) else { return nil }
+        self.init(provider: provider, password: password)
+    }
+
+    private init?(provider: CGDataProvider, password: String) {
         let signpost = OSSignposter.reader.beginInterval("DocumentOpen", id: OSSignposter.reader.makeSignpostID())
         defer { OSSignposter.reader.endInterval("DocumentOpen", signpost) }
-        guard let provider = CGDataProvider.joined(parts),
-              let document = CGPDFDocument.open(provider, password: password) else { return nil }
+        guard let document = CGPDFDocument.open(provider, password: password) else { return nil }
         self.provider = provider
         self.password = password
         self.document = document
@@ -29,6 +33,14 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         guard !isCancelled(), let page = queue.sync(execute: { document.page(at: request.key.page + 1) }) else { return nil }
         let image = Self._rasterize(page, request)
         return isCancelled() ? nil : image
+    }
+
+    func lanes(_ count: Int) -> any PageRendering {
+        RenderLanes(count, source: self)
+    }
+
+    fileprivate func copy() -> PDFFile? {
+        PDFFile(provider: provider, password: password)
     }
 
     func reopen() {
@@ -43,15 +55,7 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         let scale = request.pixelsPerPoint
         let width = max(1, Int((request.rect.width * scale).rounded()))
         let height = max(1, Int((request.rect.height * scale).rounded()))
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: request.space,
-            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
+        guard let context = CGContext.render(width: width, height: height, space: request.space) else { return nil }
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.interpolationQuality = .high
@@ -63,6 +67,24 @@ final class PDFFile: PageRendering, @unchecked Sendable {
         context.clip(to: page.getBoxRect(.cropBox))
         context.drawPDFPage(page)
         return context.makeImage()
+    }
+}
+
+private final class RenderLanes: PageRendering, @unchecked Sendable {
+    let lanes: Int
+    private let source: PDFFile
+    private let lock = NSLock()
+    private var idle: [PDFFile] = []
+
+    init(_ lanes: Int, source: PDFFile) {
+        self.lanes = lanes
+        self.source = source
+    }
+
+    func render(_ request: RenderRequest, isCancelled: @Sendable () -> Bool) -> CGImage? {
+        guard let file = lock.withLock({ idle.popLast() }) ?? source.copy() else { return nil }
+        defer { lock.withLock { idle.append(file) } }
+        return file.render(request, isCancelled: isCancelled)
     }
 }
 

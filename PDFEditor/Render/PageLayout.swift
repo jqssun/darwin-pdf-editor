@@ -88,19 +88,13 @@ enum PageLayout {
 
     static func frameIndex(at point: CGPoint, frames: [PageFrame]) -> Int? {
         guard !frames.isEmpty else { return nil }
-        let first = min(_first(frames) { $0.row.maxY >= point.y }, frames.count - 1)
-        let row = frames[first].row
-        return frames.indices[first...].prefix { frames[$0].row == row }.min {
-            _distance(point.x, frames[$0].rect) < _distance(point.x, frames[$1].rect)
-        }
+        let hit = frames[min(_first(frames) { point.y <= $0.row.maxY + gap / 2 }, frames.count - 1)].row
+        let row = frames.indices[_first(frames) { $0.row.maxY >= hit.maxY }...].prefix { frames[$0].row == hit }
+        return row.first { point.x < frames[$0].rect.maxX + gap / 2 } ?? row.last
     }
 
     private static func _gaps(_ row: Range<Int>) -> CGFloat {
         gap * CGFloat(row.count - 1)
-    }
-
-    private static func _distance(_ x: CGFloat, _ rect: CGRect) -> CGFloat {
-        max(rect.minX - x, x - rect.maxX, 0)
     }
 
     private static func _first(_ frames: [PageFrame], where test: (PageFrame) -> Bool) -> Int {

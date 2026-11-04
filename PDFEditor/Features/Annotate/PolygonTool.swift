@@ -78,6 +78,7 @@ final class PolygonTool: VertexTool, AnnotatingTool {
         annot.setBorder(width: params.width, dash: params.border.dash)
         annot.cloud = cloud
         annot.intent = cloud == nil ? nil : "PolygonCloud"
+        annot.blend = params.blend
         return annot
     }
 }

@@ -140,6 +140,9 @@ final class DocumentView: NSView {
     private var isRelayouting = false
     private var reportScheduled = false
     private var editorChanges: Set<AnyCancellable> = []
+    private var windowChanges: Set<AnyCancellable> = []
+    private var lastDrag: NSEvent?
+    private var autoscrollTimer: Timer?
     private var hosted: [(view: NSView, page: Int, rect: CGRect)] = []
     private var bubbles: [NSView] = []
     private var flashes = 0
@@ -175,6 +178,14 @@ final class DocumentView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+        windowChanges = []
+        if let window {
+            let center = NotificationCenter.default
+            center.publisher(for: NSWindow.didBecomeKeyNotification, object: window)
+                .merge(with: center.publisher(for: NSWindow.didResignKeyNotification, object: window))
+                .sink { [weak self] _ in self?.pages.values.forEach { $0.overlay.marks.needsDisplay = true } }
+                .store(in: &windowChanges)
+        }
         viewportChanged()
     }
 
@@ -186,6 +197,8 @@ final class DocumentView: NSView {
         }
         guard let editor = model?.editor, let hit = _hit(event) else { return }
         editor.tool.begin(hit, editor: editor)
+        _hover(event)
+        _beginAutoscroll(event)
     }
 
     private func _focus() {
@@ -194,6 +207,7 @@ final class DocumentView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        lastDrag = event
         autoscroll(with: event)
         guard let editor = model?.editor, let hit = _hit(event) else { return }
         editor.tool.drag(hit, editor: editor)
@@ -201,6 +215,7 @@ final class DocumentView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        _endAutoscroll()
         guard let editor = model?.editor, let hit = _hit(event) else { return }
         editor.tool.end(hit, editor: editor)
         _hover(event)
@@ -432,6 +447,11 @@ final class DocumentView: NSView {
             pendingDetails[frame.index] = nil
             return nil
         }
+        if let hit = cache.details.covering(seen, page: frame.index, zoomMillis: _zoomMillis, scaleTag: scaleTag, scale: scale) {
+            page.setDetail(hit.image, key: hit.key, rect: hit.rect)
+            pendingDetails[frame.index] = nil
+            return nil
+        }
         pendingDetails[frame.index] = request
         return request
     }
@@ -585,6 +605,28 @@ final class DocumentView: NSView {
         return PageHit(page: page, index: spot.index, point: spot.point, zoom: zoom, event: event)
     }
 
+    private func _beginAutoscroll(_ event: NSEvent) {
+        lastDrag = event
+        autoscrollTimer?.invalidate()
+        let timer = Timer(fire: Date(timeIntervalSinceNow: 0.1), interval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?._autoscrollTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoscrollTimer = timer
+    }
+
+    private func _autoscrollTick() {
+        guard NSEvent.pressedMouseButtons & 1 != 0, let event = lastDrag else { return _endAutoscroll() }
+        guard autoscroll(with: event), let editor = model?.editor, let hit = _hit(event) else { return }
+        editor.tool.drag(hit, editor: editor)
+    }
+
+    private func _endAutoscroll() {
+        autoscrollTimer?.invalidate()
+        autoscrollTimer = nil
+        lastDrag = nil
+    }
+
     private func _hover(_ event: NSEvent) {
         guard let editor = model?.editor else { return }
         let covered = _covered(event)
@@ -600,10 +642,9 @@ final class DocumentView: NSView {
         return (hosted.map(\.view) + pages.values.compactMap(\.accessory)).contains { view.isDescendant(of: $0) }
     }
 
-    private func _locate(_ point: CGPoint) -> (index: Int, point: CGPoint)? {
-        guard let document = model?.editor?.doc, let index = _index(at: point) else { return nil }
-        let frame = frames[index]
-        guard let page = document.page(at: frame.index) else { return nil }
+    private func _locate(_ point: CGPoint, on index: Int? = nil) -> (index: Int, point: CGPoint)? {
+        let frame = if let index { frames[page: index] } else { _index(at: point).map { frames[$0] } }
+        guard let frame, let page = model?.editor?.doc.page(at: frame.index) else { return nil }
         let local = CGPoint(x: point.x - frame.rect.minX, y: point.y - frame.rect.minY)
         return (frame.index, PageGeometry(page: page, zoom: zoom).pagePoint(local))
     }
@@ -869,6 +910,10 @@ extension DocumentView: NSMenuItemValidation {
         _run(.delete)
     }
 
+    @objc override func selectAll(_ sender: Any?) {
+        _run(.selectAll)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let action = menuItem.action, let command = Self._commands[action] else { return true }
         if let editor = model?.editor, editor.tool.can(command, editor: editor) { return true }
@@ -877,7 +922,8 @@ extension DocumentView: NSMenuItemValidation {
 
     private static let _commands: [Selector: PageCommand] = [
         #selector(cut(_:)): .cut, #selector(copy(_:)): .copy, #selector(paste(_:)): .paste,
-        #selector(pasteAsPlainText(_:)): .pasteAndMatchStyle, #selector(duplicate(_:)): .duplicate, #selector(delete(_:)): .delete
+        #selector(pasteAsPlainText(_:)): .pasteAndMatchStyle, #selector(duplicate(_:)): .duplicate, #selector(delete(_:)): .delete,
+        #selector(selectAll(_:)): .selectAll
     ]
 
     @discardableResult
@@ -896,6 +942,17 @@ extension DocumentView: PageHosting {
         let seen = frame.intersection(visible)
         let center = seen.isNull ? CGPoint(x: frame.midX, y: frame.midY) : CGPoint(x: seen.midX, y: seen.midY)
         return _locate(center)
+    }
+
+    func point(of event: NSEvent, on page: Int) -> CGPoint? {
+        _locate(convert(event.locationInWindow, from: nil), on: page)?.point
+    }
+
+    func visibleRect(on page: Int) -> CGRect? {
+        guard let frame = frames[page: page]?.rect, let pdf = model?.editor?.doc.page(at: page) else { return nil }
+        let seen = frame.intersection(visibleRect)
+        guard !seen.isNull else { return nil }
+        return PageGeometry(page: pdf, zoom: zoom).pageRect(seen.offsetBy(dx: -frame.minX, dy: -frame.minY))
     }
 
     func host(_ view: NSView, over rect: CGRect, page: Int) {

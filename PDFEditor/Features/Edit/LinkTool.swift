@@ -130,8 +130,11 @@ final class LinkTool: PageTool {
         text.deactivate(editor: editor)
     }
 
+    func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
+        text.drawMarks(on: page, zoom: zoom, active: active, in: context)
+    }
+
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
-        text.draw(on: page, zoom: zoom, in: context)
         let links = page.annots.filter { $0.subtype == "Link" && $0 != selected }.map(\.rect)
         EditSession.outline(links, zoom: zoom, alpha: 0.6, in: context)
         if case let .area(start, end) = gesture, page.index == gesturePage {

@@ -60,16 +60,13 @@ final class FormFiller {
         switch field.kind {
         case .text:
             _edit(widget, field: field, editor: editor)
-        case .combo where field.isEditableCombo:
-            _edit(widget, field: field, editor: editor)
+        case .combo:
+            _combo(widget, field: field, editor: editor)
         case .checkbox, .radio:
             _focus(widget, editor: editor)
             set(field, states: field.toggled(widget), editor: editor)
         case .list:
             _pick(widget, field: field, editor: editor)
-        case .combo:
-            _focus(widget, editor: editor)
-            _choose(widget, field: field, editor: editor)
         case .signature:
             _focus(widget, editor: editor)
             _signatureMenu(widget, editor: editor)
@@ -80,6 +77,11 @@ final class FormFiller {
             return
         }
         scripts?.mouseUp(widget, editor: editor)
+    }
+
+    func press(_ widget: Annot, editor: DocumentEditor) {
+        end(editor: editor)
+        scripts?.mouseDown(widget, editor: editor)
     }
 
     func end(editor: DocumentEditor) {
@@ -124,10 +126,10 @@ final class FormFiller {
         let index = widget.flatMap { order.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
         let next = order[(index + delta + order.count) % order.count]
         let field = next.field
-        if field.kind == .text || field.isEditableCombo {
-            _edit(next, field: field, editor: editor)
-        } else {
-            _focus(next, editor: editor)
+        switch field.kind {
+        case .text: _edit(next, field: field, editor: editor)
+        case .combo: _combo(next, field: field, editor: editor)
+        default: _focus(next, editor: editor)
         }
     }
 
@@ -182,10 +184,8 @@ final class FormFiller {
         guard let host = editor.host, let index = widget.page?.index else { return }
         scripts?.focus(widget, editor: editor)
         let flags = field.flags
-        let style: InlineEditor.Style = field.kind == .combo ? .combo(field.options.map(\.display))
-            : flags.contains(.password) ? .secure : flags.contains(.multiline) ? .multiline : .line
-        let text = field.kind == .combo ? field.options.first { $0.export == field.string }?.display ?? field.string
-            : secrets[field] ?? field.string
+        let style: InlineEditor.Style = flags.contains(.password) ? .secure : flags.contains(.multiline) ? .multiline : .line
+        let text = secrets[field] ?? field.string
         let inline = InlineEditor(
             style: style,
             text: text,
@@ -216,6 +216,53 @@ final class FormFiller {
         inline.show(in: host)
     }
 
+    private func _combo(_ widget: Annot, field: Field, editor: DocumentEditor) {
+        end(editor: editor)
+        let options = field.options
+        guard let host = editor.host, let index = widget.page?.index, !options.isEmpty || !field.string.isEmpty else { return }
+        scripts?.focus(widget, editor: editor)
+        let current = options.firstIndex { $0.export == field.string }
+        let font = FieldAppearance.declaredFont(for: widget)
+        let inline = InlineEditor(
+            style: .combo(options.isEmpty ? [field.string] : options.map(\.display)),
+            text: current.map { options[$0].display } ?? field.string,
+            font: font,
+            rect: Self._comboFrame(widget.rect, font: font),
+            page: index,
+            look: .form
+        )
+        inline.choose(current)
+        inline.inert = true
+        // v holds export value
+        inline.onPick = { [weak self, weak editor] row in
+            guard let self, let editor, options.indices.contains(row) else { return }
+            set(field, to: options[row].export, editor: editor)
+        }
+        inline.onEnd = { [weak self, weak editor, unowned inline] _ in
+            guard let self, let editor, editing?.inline === inline else { return }
+            editing = nil
+            inline.close()
+            scripts?.blur(widget, editor: editor)
+        }
+        editing = (inline, widget)
+        inline.show(in: host)
+    }
+
+    private static func _comboFrame(_ widget: CGRect, font: NSFont) -> CGRect {
+        let probe = NSComboBox(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
+        probe.font = font
+        probe.controlSize = .regular
+        guard let cell = probe.cell as? NSComboBoxCell else { return widget.insetBy(dx: -8, dy: -3) }
+        let title = cell.titleRect(forBounds: probe.bounds)
+        let below = probe.isFlipped ? probe.bounds.height - title.maxY : title.minY
+        return CGRect(
+            x: widget.minX - title.minX,
+            y: widget.minY - below,
+            width: widget.width + 100 - title.width,
+            height: widget.height + 22 - title.height
+        )
+    }
+
     private func _focus(_ widget: Annot, editor: DocumentEditor) {
         end(editor: editor)
         guard let host = editor.host, let index = widget.page?.index else { return }
@@ -231,19 +278,17 @@ final class FormFiller {
     private func _pick(_ widget: Annot, field: Field, editor: DocumentEditor) {
         end(editor: editor)
         guard let host = editor.host, let index = widget.page?.index else { return }
-        let picker = ListPicker(options: field.options.map(\.display), selection: field.selection, multiple: field.isMultiSelect)
-        picker.onChange = { [weak self, weak editor] selection in
+        let font = FieldAppearance.declaredFont(for: widget)
+        let picker = ListPicker(options: field.options.map(\.display), row: field.selection.first ?? 0, height: font.pointSize + 2)
+        picker.onChange = { [weak self, weak editor] row in
             guard let self, let editor else { return }
-            set(field, selection: selection, editor: editor)
+            set(field, selection: [row], editor: editor)
         }
         picker.onCommand = _commands(widget, editor: editor)
-        let font = FieldAppearance.font(for: widget, text: field.string)
-        picker.table.font = font
         let box = ScaledBox(content: picker, base: widget.rect.size, font: font)
         ring = (box, widget)
         host.host(box, over: widget.rect, page: index)
         box.window?.makeFirstResponder(picker.table)
-        picker.table.scrollRowToVisible(field.selection.first ?? 0)
     }
 
     private func _commands(_ widget: Annot, editor: DocumentEditor) -> (Selector) -> Bool {
@@ -284,17 +329,6 @@ final class FormFiller {
         _focus(next, editor: editor)
         set(field, states: field.toggled(next), editor: editor)
         return true
-    }
-
-    private func _choose(_ widget: Annot, field: Field, editor: DocumentEditor) {
-        let menu = NSMenu()
-        let current = field.string
-        for option in field.options {
-            menu.addItem(ActionItem(option.display, checked: option.export == current) { [weak self] in
-                self?.set(field, to: option.export, editor: editor)
-            })
-        }
-        _popUp(menu)
     }
 
     private func _signatureMenu(_ widget: Annot, editor: DocumentEditor) {

@@ -192,13 +192,17 @@ enum ToolKind: String, CaseIterable {
         [.polygon, .polyline].contains(self)
     }
 
+    var hasBlend: Bool {
+        self != .eraser
+    }
+
     var borders: [BorderStyle] {
         hasCloud ? BorderStyle.allCases : BorderStyle.allCases.filter { $0 != .cloud }
     }
 
     var defaults: ToolParams {
         switch self {
-        case .highlight: ToolParams(color: .yellow)
+        case .highlight: ToolParams(color: .yellow, blend: .multiply)
         case .note: ToolParams(color: RGBA(252, 245, 164))
         case .eraser, .formText, .date: ToolParams(color: .black)
         default: ToolParams(color: .red)
@@ -219,9 +223,11 @@ struct ToolParams: Codable, Equatable {
     var strike = false
     var alignment = TextAlign.left
     var border = BorderStyle.solid
-    var radius = 10.0
+    var size = 20.0
+    var magic = false
     var variable = true
     var hatch: Hatch?
+    var blend = BlendMode.normal
 
     static let widths: [Double] = [1, 3, 6, 9, 12, 15, 18]
     static let opacities: [Double] = [0.25, 0.5, 0.75, 1]

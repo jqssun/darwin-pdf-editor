@@ -114,6 +114,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         switch command {
         case .paste, .pasteAndMatchStyle: return session.canPaste(matchingStyle: command == .pasteAndMatchStyle)
         case .cut, .copy, .duplicate, .delete: return selected != nil
+        case .selectAll: return false
         }
     }
 
@@ -126,6 +127,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
             delete(name: String(localized: "Cut"))
         case .duplicate: duplicate()
         case .delete: delete()
+        case .selectAll: break
         }
     }
 

@@ -118,13 +118,13 @@ struct PageTools {
     }
 }
 
-struct PageToolbar: View {
-    @ObservedObject var model: ReaderModel
+struct PageButtons: View {
+    @EnvironmentObject private var model: ReaderModel
     let editor: DocumentEditor
 
     var body: some View {
         let tools = PageTools(model: model, editor: editor)
-        FlowLayout {
+        Group {
             TitledButton(String(localized: "Insert page"), symbol: "plus.rectangle.portrait") { tools.insert() }
             TitledButton(String(localized: "Append file"), symbol: "doc.badge.plus") { tools.append() }
             TitledButton(String(localized: "Rotate"), symbol: "arrow.clockwise") { tools.rotate(by: 90) }
@@ -138,7 +138,6 @@ struct PageToolbar: View {
             TitledButton(String(localized: "Delete"), symbol: "trash", tint: .systemRed) { tools.delete() }
                 .disabled(!tools.canDelete)
         }
-        .toolStrip()
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.objectWillChange.send()
         }

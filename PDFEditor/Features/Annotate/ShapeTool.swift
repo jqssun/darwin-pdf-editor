@@ -84,6 +84,7 @@ final class ShapeTool: AnnotatingTool {
             annot.cloud = params.cloud
             annot.margin = margin
             annot.hatch = params.hatch
+            annot.blend = params.blend
             return annot
         }
         let pad = params.width * 4 + 2
@@ -93,6 +94,7 @@ final class ShapeTool: AnnotatingTool {
         annot.intent = kind == .line ? nil : "LineArrow"
         annot.stroke = params.faded(params.color, kind: tool)
         annot.setBorder(width: params.width, dash: params.border.dash)
+        annot.blend = params.blend
         return annot
     }
 

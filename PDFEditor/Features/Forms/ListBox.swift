@@ -1,7 +1,7 @@
 import AppKit
 
 final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
-    var onChange: (([Int]) -> Void)?
+    var onChange: ((Int) -> Void)?
     var onCommand: ((Selector) -> Bool)? {
         get { table.onCommand }
         set { table.onCommand = newValue }
@@ -10,26 +10,29 @@ final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate
     let table = KeyTable()
     private let options: [String]
 
-    init(options: [String], selection: [Int], multiple: Bool) {
+    init(options: [String], row: Int, height: CGFloat) {
         self.options = options
         super.init(frame: .zero)
-        let column = NSTableColumn()
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ChoiceColumnIdentifier"))
+        column.width = 100
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.headerView = nil
         table.style = .plain
-        table.intercellSpacing = .zero
-        table.allowsMultipleSelection = multiple
+        table.focusRingType = .none
+        table.intercellSpacing = NSSize(width: 17, height: 0)
+        table.rowHeight = height
+        table.backgroundColor = .controlBackgroundColor
+        table.allowsMultipleSelection = false
         table.allowsEmptySelection = true
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = self
-        table.selectRowIndexes(IndexSet(selection.filter(options.indices.contains)), byExtendingSelection: false)
+        if options.indices.contains(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
         table.delegate = self
         documentView = table
+        borderType = .lineBorder
         hasVerticalScroller = true
-        autohidesScrollers = true
-        drawsBackground = true
-        backgroundColor = .textBackgroundColor
+        autohidesScrollers = false
     }
 
     @available(*, unavailable)
@@ -42,27 +45,26 @@ final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let cell = NSTableCellView()
         let label = NSTextField(labelWithString: options[row])
-        label.font = tableView.font
-        label.lineBreakMode = .byTruncatingTail
-        return label
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(label)
+        cell.textField = label
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: -6),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: 6),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+        return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        onChange?(Array(table.selectedRowIndexes))
+        if table.selectedRow >= 0 { onChange?(table.selectedRow) }
     }
 }
 
 final class KeyTable: NSTableView {
     var onCommand: ((Selector) -> Bool)?
-
-    override var font: NSFont? {
-        didSet {
-            guard let font else { return }
-            rowHeight = ceil(font.ascender - font.descender + font.leading) + 2
-            reloadData()
-        }
-    }
 
     override func keyDown(with event: NSEvent) {
         if let onCommand, KeyBindings.claim(event, command: onCommand) { return }

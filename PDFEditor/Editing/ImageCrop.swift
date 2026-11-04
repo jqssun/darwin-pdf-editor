@@ -159,19 +159,23 @@ struct CropControls: View {
     let editor: DocumentEditor
 
     var body: some View {
-        HStack(spacing: 10) {
-            Slider(value: Binding(get: { crop.zoom }, set: { crop.zoom(to: $0, editor: editor) }), in: ImageCrop.zooms) {
-                Text("Zoom")
-            }
-            .frame(width: 160)
-            Menu {
-                ForEach(ImageCrop.presets, id: \.self) { zoom in
-                    Button("\(Int(zoom * 100))%") { crop.zoom(to: zoom, editor: editor) }
+        LabeledContent("Zoom") {
+            HStack {
+                Slider(value: Binding(get: { crop.zoom }, set: { crop.zoom(to: $0, editor: editor) }), in: ImageCrop.zooms) {
+                    Text("Zoom")
                 }
-            } label: {
-                Text("\(Int((crop.zoom * 100).rounded()))%").monospacedDigit()
+                .labelsHidden()
+                Menu {
+                    ForEach(ImageCrop.presets, id: \.self) { zoom in
+                        Button("\(Int(zoom * 100))%") { crop.zoom(to: zoom, editor: editor) }
+                    }
+                } label: {
+                    Text("\(Int((crop.zoom * 100).rounded()))%").monospacedDigit()
+                }
+                .fixedSize()
             }
-            .fixedSize()
+        }
+        HStack {
             Button("Cancel") { crop.cancel(editor: editor) }
             Button("Done") { crop.commit(editor: editor) }
         }

@@ -7,9 +7,9 @@ enum FrameHandle: CaseIterable {
         handles.first { $0.rect(around: frame, zoom: zoom).insetBy(dx: -2 / zoom, dy: -2 / zoom).contains(point) }
     }
 
-    static func draw(around frame: CGRect, zoom: CGFloat, in context: CGContext, handles: [FrameHandle] = allCases) {
+    static func draw(around frame: CGRect, zoom: CGFloat, in context: CGContext, handles: [FrameHandle] = allCases, outline: Bool = true) {
         _style(zoom, context)
-        context.stroke(frame)
+        if outline { context.stroke(frame) }
         for handle in handles {
             let rect = handle.rect(around: frame, zoom: zoom)
             context.fill(rect)
@@ -44,6 +44,15 @@ enum FrameHandle: CaseIterable {
         case .minXMaxY, .midXMaxY, .maxXMaxY: frame.maxY
         }
         return CGRect(x: x - size / 2, y: y - size / 2, width: size, height: size)
+    }
+
+    var isCorner: Bool {
+        [.minXMinY, .maxXMinY, .maxXMaxY, .minXMaxY].contains(self)
+    }
+
+    func opposite(in frame: CGRect) -> CGPoint {
+        let spot = rect(around: frame, zoom: 1)
+        return CGPoint(x: frame.midX * 2 - spot.midX, y: frame.midY * 2 - spot.midY)
     }
 
     func resize(_ frame: CGRect, to point: CGPoint) -> CGRect {
@@ -95,6 +104,53 @@ struct FrameDrag {
 
     var name: String {
         handle == nil ? String(localized: "Move") : String(localized: "Resize")
+    }
+
+    func resize(to point: CGPoint, ratio: CGFloat?, centered: Bool) -> CGRect {
+        guard let handle else { return original }
+        let spot = handle.rect(around: original, zoom: 1)
+        let horizontal = spot.midY == original.midY, vertical = spot.midX == original.midX
+        let center = CGPoint(x: original.midX, y: original.midY)
+        let base = centered ? center : handle.opposite(in: original)
+        var step = CGVector(dx: point.x - base.x, dy: point.y - base.y)
+        if let ratio { step = Self._snap(step, ratio: ratio, ignoreWidth: vertical, ignoreHeight: horizontal) }
+        let tip = CGPoint(x: base.x + step.dx, y: base.y + step.dy)
+        let other = centered ? CGPoint(x: center.x - step.dx, y: center.y - step.dy) : base
+        if horizontal {
+            let width = max(abs(tip.x - other.x), 1)
+            let height = ratio.map { width / $0 } ?? original.height
+            return CGRect(x: min(tip.x, other.x), y: ratio == nil ? original.minY : center.y - height / 2, width: width, height: height)
+        }
+        if vertical {
+            let height = max(abs(tip.y - other.y), 1)
+            let width = ratio.map { height * $0 } ?? original.width
+            return CGRect(x: ratio == nil ? original.minX : center.x - width / 2, y: min(tip.y, other.y), width: width, height: height)
+        }
+        let rect = CGRect(corners: other, tip)
+        return CGRect(origin: rect.origin, size: CGSize(width: max(rect.width, 1), height: max(rect.height, 1)))
+    }
+
+    func resize(_ kind: String, to point: CGPoint, flags: NSEvent.ModifierFlags) -> CGRect {
+        let image = ["Ink", "Stamp"].contains(kind)
+        let natural = ["Square", "Circle"].contains(kind) ? 1 : original.width / max(original.height, 1)
+        return resize(to: point, ratio: flags.contains(.shift) != image ? natural : nil, centered: flags.contains(.option))
+    }
+
+    func corner(at point: CGPoint) -> FrameHandle {
+        guard let handle, handle.isCorner else { return handle ?? .minXMinY }
+        let anchor = handle.opposite(in: original)
+        return point.x >= anchor.x ? point.y >= anchor.y ? .maxXMaxY : .maxXMinY : point.y >= anchor.y ? .minXMaxY : .minXMinY
+    }
+
+    private static func _snap(_ step: CGVector, ratio: CGFloat, ignoreWidth: Bool, ignoreHeight: Bool) -> CGVector {
+        let length = hypot(ignoreWidth ? step.dy * ratio : step.dx, ignoreHeight ? step.dx / ratio : step.dy)
+        let diagonal = CGVector(dx: ratio * _sign(step.dx), dy: _sign(step.dy))
+        let norm = hypot(diagonal.dx, diagonal.dy)
+        return norm > 0 ? CGVector(dx: length * diagonal.dx / norm, dy: length * diagonal.dy / norm) : .zero
+    }
+
+    private static func _sign(_ value: CGFloat) -> CGFloat {
+        value > 0 ? 1 : value < 0 ? -1 : 0
     }
 
     func frame(at point: CGPoint, keepingAspect: Bool = false) -> CGRect {
@@ -157,6 +213,17 @@ private extension CGRect {
 
     var ys: [CGFloat] {
         [minY, midY, maxY]
+    }
+}
+
+extension FrameHandle {
+    @MainActor
+    func cursor(on page: Page) -> NSCursor {
+        let spot = rect(around: CGRect(x: -1, y: -1, width: 2, height: 2), zoom: 1)
+        let geometry = PageGeometry(page: page, zoom: 1)
+        let tip = geometry.viewPoint(CGPoint(x: spot.midX, y: spot.midY))
+        let origin = geometry.viewPoint(.zero)
+        return .resize(along: CGVector(dx: tip.x - origin.x, dy: tip.y - origin.y))
     }
 }
 

@@ -75,21 +75,23 @@ enum Flattener {
         var objects = store.dict(resources["XObject"])
         var states = store.dict(resources["ExtGState"])
         var properties = store.dict(resources["Properties"])
-        var blends: [String: String] = [:]
+        var blends: [BlendMode: String] = [:]
         var body = ""
         for annot in annots {
             guard var form = annot.appearance, var matrix = Appearance.placement(of: form, in: store, onto: annot.rect) else { continue }
             // both ca and CA skipped as alpha baked into AP
             var state = ""
-            if let blend = annot.blend {
+            let blend = annot.blend
+            if blend != .normal {
                 if store.dict(form)["Group"] == nil {
                     form = Appearance.wrapping([(form, matrix)], rect: annot.rect, in: store)
-                    store.update(form) { $0["Group"] = .dict(["S": .name("Transparency"), "I": .bool(false), "K": .bool(false)]) }
+                    // isolated
+                    store.update(form) { $0["Group"] = .dict(["S": .name("Transparency"), "I": .bool(true), "K": .bool(false)]) }
                     matrix = .identity
                 }
                 let key = blends[blend] ?? _free("Gx", in: states)
                 blends[blend] = key
-                states[key] = .dict(["Type": .name("ExtGState"), "BM": .name(blend)])
+                states[key] = .dict(["Type": .name("ExtGState"), "BM": .name(blend.rawValue)])
                 state = "/\(key) gs "
             }
             let name = _free("Fx", in: objects)

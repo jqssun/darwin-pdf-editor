@@ -109,6 +109,7 @@ private struct PageThumbnail: View {
 @MainActor
 final class ThumbnailFeed: ObservableObject {
     private static let box = CGSize(width: 160, height: 200)
+    private static let lanes = min(4, ProcessInfo.processInfo.activeProcessorCount)
 
     let delivered = PassthroughSubject<Int, Never>()
     private let token = DeliveryToken()
@@ -132,7 +133,7 @@ final class ThumbnailFeed: ObservableObject {
         self.scale = scale
         store = model.sheet
         scheduler?.cancelAll()
-        scheduler = ViewportScheduler(renderer: file, cache: model.sheet)
+        scheduler = ViewportScheduler(renderer: file.lanes(Self.lanes), cache: model.sheet)
         changes = model.editor?.pageChanged.sink { [weak self] index in
             guard let self, shown.contains(index) else { return }
             delivered.send(index)

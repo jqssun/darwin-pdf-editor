@@ -50,6 +50,11 @@ enum FieldAppearance {
         return style.face.system(size)
     }
 
+    static func declaredFont(for widget: Annot) -> NSFont {
+        let style = Style(widget, field: widget.field, showing: [])
+        return style.face.system(style.appearance.size > 0 ? style.appearance.size : 12)
+    }
+
     static func alignment(of widget: Annot) -> NSTextAlignment {
         [.left, .center, .right][min(max(widget.value("Q").int ?? widget.field.quadding, 0), 2)]
     }
