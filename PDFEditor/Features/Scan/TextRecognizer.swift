@@ -36,8 +36,7 @@ enum TextRecognizer {
     }
 
     static func name(of language: String) -> String {
-        let locale = Locale(identifier: language)
-        let name = locale.language.script == nil
+        let name = !_scripted(language)
             ? Locale.current.localizedString(forLanguageCode: _code(language))
             : Locale.current.localizedString(forIdentifier: language)
         return (name ?? language).capitalized(with: .current)
@@ -63,7 +62,14 @@ enum TextRecognizer {
     }
 
     private static func _code(_ language: String) -> String {
-        Locale(identifier: language).language.languageCode?.identifier ?? language
+        Locale(identifier: language).languageID ?? language
+    }
+
+    private static func _scripted(_ language: String) -> Bool {
+        #if os(iOS)
+        guard #available(iOS 16, *) else { return true }
+        #endif
+        return Locale(identifier: language).language.script != nil
     }
 }
 

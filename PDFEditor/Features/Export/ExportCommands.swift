@@ -1,35 +1,49 @@
-import AppKit
+import Foundation
 
 @MainActor
 enum ExportCommands {
     static var nodes: [MenuNode] {
-        let reader = ReaderWindowController.self
-        return [
-            .command(String(localized: "Save as Flattened…"), #selector(reader.saveFlattened(_:))),
-            .command(String(localized: "Reduce File Size…"), #selector(reader.reduceFileSize(_:))),
-            .submenu(String(localized: "Export To"), validate: #selector(reader.export(_:)), [
-                .command(String(localized: "Word Document…"), #selector(reader.export(_:)), tag: ExportFormat.word.tag),
+        let reader = ReaderController.self
+        return [.command(String(localized: "Save as Flattened…"), #selector(reader.saveFlattened(_:)))] + _reduce + [
+            .submenu(String(localized: "Export To"), validate: #selector(reader.exportTo(_:)), _word + [
                 .command(String(localized: "Image…"), #selector(reader.exportImage(_:))),
-                .command(String(localized: "Text…"), #selector(reader.export(_:)), tag: ExportFormat.text.tag),
-                .command(String(localized: "HTML…"), #selector(reader.export(_:)), tag: ExportFormat.html.tag),
-                .command(String(localized: "Rich Text Format…"), #selector(reader.export(_:)), tag: ExportFormat.rtf.tag)
+                .command(String(localized: "Text…"), #selector(reader.exportTo(_:)), tag: ExportFormat.text.tag),
+                .command(String(localized: "HTML…"), #selector(reader.exportTo(_:)), tag: ExportFormat.html.tag),
+                .command(String(localized: "Rich Text Format…"), #selector(reader.exportTo(_:)), tag: ExportFormat.rtf.tag)
             ]),
             .submenu(String(localized: "Export Annotation Summary as…"), validate: #selector(reader.exportSummary(_:)), [
                 .command(String(localized: "HTML"), #selector(reader.exportSummary(_:)), tag: AnnotationSummary.Format.html.tag),
                 .command(String(localized: "Text"), #selector(reader.exportSummary(_:)), tag: AnnotationSummary.Format.text.tag),
                 .command(String(localized: "Markdown"), #selector(reader.exportSummary(_:)), tag: AnnotationSummary.Format.markdown.tag)
             ]),
-            .command(String(localized: "Merge Files…"), #selector(PDFEditorApp.mergeFiles(_:))),
+            merge,
             .command(String(localized: "Edit Permissions…"), #selector(reader.editPermissions(_:)))
         ]
     }
 
+    #if os(macOS)
+    private static var _reduce: [MenuNode] {
+        [.command(String(localized: "Reduce File Size…"), #selector(ReaderController.reduceFileSize(_:)))]
+    }
+
+    private static var _word: [MenuNode] {
+        [.command(String(localized: "Word Document…"), #selector(ReaderController.exportTo(_:)), tag: ExportFormat.word.tag)]
+    }
+    #else
+    private static let _reduce: [MenuNode] = []
+    private static let _word: [MenuNode] = []
+    #endif
+
+    static var merge: MenuNode {
+        .command(String(localized: "Merge Files…"), #selector(PDFEditorApp.mergeFiles(_:)))
+    }
+
     static var print: MenuNode {
-        .command(String(localized: "Print…"), #selector(ReaderWindowController.printDocument(_:)), key: "p")
+        .command(String(localized: "Print…"), #selector(ReaderController.printDocument(_:)), key: "p")
     }
 }
 
-extension ReaderWindowController {
+extension ReaderController {
     private var _actions: ExportActions {
         ExportActions(editor: model.editor, name: model.fileName)
     }
@@ -38,24 +52,31 @@ extension ReaderWindowController {
         _actions.saveFlattened()
     }
 
+    #if os(macOS)
     @objc func reduceFileSize(_ sender: Any?) {
-        _actions.reduceFileSize()
+        Task { await _actions.reduceFileSize() }
     }
+    #endif
 
-    @objc func export(_ sender: NSMenuItem) {
-        _actions.export(ExportFormat(tag: sender.tag))
+    #if os(macOS)
+    @objc(export:)
+    #else
+    @objc
+    #endif
+    func exportTo(_ sender: Any?) {
+        _actions.export(ExportFormat(tag: MenuSender.tag(of: sender)))
     }
 
     @objc func exportImage(_ sender: Any?) {
         _actions.export(.lastImage)
     }
 
-    @objc func exportSummary(_ sender: NSMenuItem) {
-        _actions.exportSummary(AnnotationSummary.Format(tag: sender.tag))
+    @objc func exportSummary(_ sender: Any?) {
+        _actions.exportSummary(AnnotationSummary.Format(tag: MenuSender.tag(of: sender)))
     }
 
     @objc func editPermissions(_ sender: Any?) {
-        _actions.editPermissions()
+        Task { await _actions.editPermissions() }
     }
 
     @objc func printDocument(_ sender: Any?) {

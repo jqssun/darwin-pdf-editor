@@ -1,4 +1,3 @@
-import AppKit
 import PDFKit
 
 @MainActor
@@ -43,7 +42,7 @@ struct LinkTarget {
     func follow(editor: DocumentEditor) {
         switch action {
         case let .annot(link): editor.follow(link)
-        case let .url(url): NSWorkspace.shared.open(url)
+        case let .url(url): Platform.open(url)
         }
     }
 

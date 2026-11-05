@@ -1,5 +1,9 @@
-import AppKit
 import Combine
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class MarqueeTool: PageTool, ObservableObject {
@@ -31,8 +35,12 @@ final class MarqueeTool: PageTool, ObservableObject {
         changes = editor.contentChanged.sink { [weak self] in self?.set(nil, on: nil) }
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    var creates: Bool {
+        false
     }
 
     var area: (page: Int, rect: CGRect)? {
@@ -53,13 +61,13 @@ final class MarqueeTool: PageTool, ObservableObject {
         overlay.needsDisplay = true
     }
 
-    func hover(_ hit: PageHit?, editor: DocumentEditor) -> NSCursor? {
+    func hover(_ hit: PageHit?, editor: DocumentEditor) -> Cursor? {
         if case .move = gesture { return .closedHand }
         if let handle { return Self.cursor(for: handle) }
         guard let hit else { return nil }
         if let point = _point(hit, editor: editor) {
             if let found = _handle(at: point, zoom: hit.zoom) { return Self.cursor(for: found) }
-            if rect?.contains(point) == true { return NSEvent.pressedMouseButtons & 1 == 0 ? .openHand : .closedHand }
+            if rect?.contains(point) == true { return hit.event.isPressed ? .closedHand : .openHand }
         }
         return Self._area(hit)
     }
@@ -149,8 +157,8 @@ final class MarqueeTool: PageTool, ObservableObject {
         editor?.selectTool.drawMarks(on: page, zoom: zoom, active: active, in: context)
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        guard let area, let step = KeyBindings.nudges[selector], let page = editor.doc.page(at: area.page) else { return false }
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        guard let area, let step = KeyCommand.nudges[key], let page = editor.doc.page(at: area.page) else { return false }
         let (h, v) = (step.dx, step.dy)
         let move = switch page.rotation {
         case 90: CGVector(dx: -v, dy: h)
@@ -174,7 +182,7 @@ final class MarqueeTool: PageTool, ObservableObject {
         switch command {
         case .copy:
             guard let index = page ?? editor.host?.currentPage, let page = editor.doc.page(at: index) else { return }
-            NSPasteboard.general.write(pages: Doc.extracted([page], crop: rect), image: .tiff)
+            Clipboard.general.write(pages: Doc.extracted([page], crop: rect), image: .tiff)
         case .selectAll:
             editor.selectTool.selectAll(editor: editor)
         case .cut, .paste, .pasteAndMatchStyle, .duplicate, .delete:
@@ -205,7 +213,7 @@ final class MarqueeTool: PageTool, ObservableObject {
         by handle: FrameHandle,
         to point: CGPoint,
         around center: CGPoint,
-        flags: NSEvent.ModifierFlags
+        flags: KeyModifiers
     ) -> (rect: CGRect, handle: FrameHandle) {
         let side = handle.point(on: unit)
         let anchor = handle.opposite(in: frame)
@@ -235,28 +243,38 @@ final class MarqueeTool: PageTool, ObservableObject {
         return (rect, FrameHandle.allCases.first { $0.point(on: unit) == flipped } ?? handle)
     }
 
-    private static func _area(_ hit: PageHit) -> NSCursor {
+    private static func _area(_ hit: PageHit) -> Cursor {
         guard let top = AnnotationHit.top(at: hit) else { return .crosshair }
         switch top.subtype {
         case "Link": return .pointingHand
-        case "Text": return NSEvent.pressedMouseButtons & 1 == 0 ? .openHand : .closedHand
+        case "Text": return hit.event.isPressed ? .closedHand : .openHand
         case "Popup": return .arrow
         case "Widget" where top.isActive && top.field.kind == .text: return hit.event.modifierFlags.contains(.option) ? .crosshair : .iBeam
         default: return .crosshair
         }
     }
 
-    private static func cursor(for handle: FrameHandle) -> NSCursor {
+    private static func cursor(for handle: FrameHandle) -> Cursor {
         switch handle {
-        case .minXMaxY, .maxXMinY: .diagonal135
-        case .maxXMaxY, .minXMinY: .diagonal45
+        case .minXMaxY, .maxXMinY, .maxXMaxY, .minXMinY: _diagonal(handle)
         case .midXMaxY, .midXMinY: .resizeUpDown
         case .minXMidY, .maxXMidY: .resizeLeftRight
         }
     }
+
+    #if os(macOS)
+    private static func _diagonal(_ handle: FrameHandle) -> Cursor {
+        handle == .minXMaxY || handle == .maxXMinY ? .diagonal135 : .diagonal45
+    }
+    #else
+    private static func _diagonal(_ handle: FrameHandle) -> Cursor {
+        let side = handle.point(on: unit)
+        return .resize(along: CGVector(dx: side.x, dy: -side.y))
+    }
+    #endif
 }
 
-private final class MarqueeView: NSView {
+private final class MarqueeView: PlatformView {
     private weak var tool: MarqueeTool?
     private var counter: CGFloat = 0
     private var timer: Timer?
@@ -264,6 +282,11 @@ private final class MarqueeView: NSView {
     init(tool: MarqueeTool) {
         self.tool = tool
         super.init(frame: .zero)
+        #if os(iOS)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        #endif
     }
 
     @available(*, unavailable)
@@ -271,6 +294,7 @@ private final class MarqueeView: NSView {
         nil
     }
 
+    #if os(macOS)
     override var isFlipped: Bool {
         true
     }
@@ -278,6 +302,19 @@ private final class MarqueeView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }
+
+    private static func _gray(_ white: CGFloat) -> CGColor {
+        NSColor(deviceWhite: white, alpha: 0.5).cgColor
+    }
+    #else
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    private static func _gray(_ white: CGFloat) -> CGColor {
+        UIColor(white: white, alpha: 0.5).cgColor
+    }
+    #endif
 
     func animate(_ on: Bool) {
         guard on != (timer != nil) else { return }
@@ -297,9 +334,9 @@ private final class MarqueeView: NSView {
         needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
+    override func draw(_ dirtyRect: CGRect) {
         guard let tool, let rect = tool.rect, let index = tool.page, let editor = tool.editor, let page = editor.doc.page(at: index),
-              let zoom = editor.host?.zoom, let context = NSGraphicsContext.current?.cgContext else { return }
+              let zoom = editor.host?.zoom, let context = CGContext.current else { return }
         let geometry = PageGeometry(page: page, zoom: zoom)
         let origin = geometry.viewRect(rect.insetBy(dx: -MarqueeTool.margin, dy: -MarqueeTool.margin)).origin
         let local = { (rect: CGRect) in geometry.viewRect(rect).offsetBy(dx: -origin.x, dy: -origin.y) }
@@ -314,7 +351,7 @@ private final class MarqueeView: NSView {
             context.addRect(local(page.cropBox))
             context.clip(using: .evenOdd)
             for (white, phase) in [(0.5, 4.0), (0.75, 0.0)] {
-                context.setStrokeColor(NSColor(deviceWhite: white, alpha: 0.5).cgColor)
+                context.setStrokeColor(Self._gray(white))
                 context.setLineDash(phase: phase, lengths: [4, 4])
                 context.stroke(Self._snap(marquee, in: context))
             }
@@ -323,16 +360,16 @@ private final class MarqueeView: NSView {
         let inside = marquee.intersection(box)
         if !inside.isNull {
             let ants = Self._snap(inside, in: context)
-            context.setStrokeColor(NSColor.white.cgColor)
+            context.setStrokeColor(PlatformColor.white.cgColor)
             context.stroke(ants)
-            context.setStrokeColor(NSColor.black.cgColor)
+            context.setStrokeColor(PlatformColor.black.cgColor)
             context.setLineDash(phase: counter, lengths: [4, 4])
             context.stroke(ants)
         }
         context.restoreGState()
         guard tool.showsHandles else { return }
-        context.setFillColor(NSColor(srgbRed: 0x1B / 255, green: 0x74 / 255, blue: 0xCB / 255, alpha: 1).cgColor)
-        context.setStrokeColor(NSColor.white.cgColor)
+        context.setFillColor(PlatformColor(srgbRed: 0x1B / 255, green: 0x74 / 255, blue: 0xCB / 255, alpha: 1).cgColor)
+        context.setStrokeColor(PlatformColor.white.cgColor)
         context.setLineWidth(1)
         for spot in tool.handles(on: marquee) {
             let dot = CGRect(x: spot.x - 4.5, y: spot.y - 4.5, width: 9, height: 9)
@@ -354,11 +391,12 @@ private final class MarqueeView: NSView {
     }
 }
 
+#if os(macOS)
 private extension NSCursor {
     @MainActor static let diagonal45 = rotated(45)
     @MainActor static let diagonal135 = rotated(-45)
 
-    static func rotated(_ degrees: CGFloat) -> NSCursor {
+    static func rotated(_ degrees: CGFloat) -> Cursor {
         let image = NSCursor.resizeLeftRight.image
         let turn = degrees * .pi / 180
         let size = NSSize(
@@ -376,3 +414,4 @@ private extension NSCursor {
         return NSCursor(image: turned, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
     }
 }
+#endif

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class ShapeTool: AnnotatingTool {
@@ -23,7 +27,7 @@ final class ShapeTool: AnnotatingTool {
         kind.params
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
     }
 

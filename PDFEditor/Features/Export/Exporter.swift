@@ -1,5 +1,9 @@
-import AppKit
 import PDFKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 enum Exporter {
     static let pageBreak = "\r\n\r\n"

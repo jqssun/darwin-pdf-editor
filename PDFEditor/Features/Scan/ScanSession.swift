@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 enum ScanTool: String, CaseIterable, Identifiable {

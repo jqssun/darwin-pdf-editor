@@ -1,5 +1,9 @@
-import AppKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 extension Annot {
     var hatch: Hatch? {
@@ -143,25 +147,21 @@ struct Hatch: Codable, Hashable {
         }
     }
 
-    var swatch: NSImage {
+    var swatch: PlatformImage {
         let side: CGFloat = 16
-        let image = NSImage(size: CGSize(width: side, height: side), flipped: false) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+        return .drawn(CGSize(width: side, height: side), template: true) { context, _ in
             context.scaleBy(x: side / HatchType.cell, y: side / HatchType.cell)
             draw(
                 clippedTo: CGPath(rect: CGRect(x: 0, y: 0, width: HatchType.cell, height: HatchType.cell), transform: nil),
-                color: .black,
+                color: CGColor(gray: 0, alpha: 1),
                 in: context
             )
-            return true
         }
-        image.isTemplate = true
-        return image
     }
 }
 
 extension CGContext {
-    func paint(_ path: CGPath, fill: NSColor?, hatch: Hatch?, stroke: NSColor?) {
+    func paint(_ path: CGPath, fill: PlatformColor?, hatch: Hatch?, stroke: PlatformColor?) {
         if let fill {
             setFillColor(fill.cgColor)
             addPath(path)

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class AlignmentGuides {
@@ -58,7 +62,7 @@ final class AlignmentGuides {
     private var location = CGPoint.zero
     private var time: TimeInterval = 0
     private var movedAt: TimeInterval = 0
-    private var flags: NSEvent.ModifierFlags = []
+    private var flags: KeyModifiers = []
     private var started = false
     private var moved = false
     private var mouse = false
@@ -86,7 +90,7 @@ final class AlignmentGuides {
         guard !axes[0].guides.isEmpty else { return nil }
     }
 
-    func snap(_ point: CGPoint, event: NSEvent) -> CGPoint {
+    func snap(_ point: CGPoint, event: PointerEvent) -> CGPoint {
         guard first != .zero else {
             first = point
             return point
@@ -95,7 +99,7 @@ final class AlignmentGuides {
             _update(location, at: time, flags: flags)
         } else {
             mouse = true
-            _update(event.locationInWindow, at: event.timestamp, flags: event.modifierFlags)
+            _update(event.windowLocation, at: event.timestamp, flags: event.modifierFlags)
         }
         let raw = CGPoint(x: center.x + point.x - first.x, y: center.y + point.y - first.y)
         guard let spot = host?.windowPoint(raw, on: index) else { return point }
@@ -145,7 +149,7 @@ final class AlignmentGuides {
         (axis == 0) != swapped
     }
 
-    private func _update(_ spot: CGPoint, at now: TimeInterval, flags keys: NSEvent.ModifierFlags) {
+    private func _update(_ spot: CGPoint, at now: TimeInterval, flags keys: KeyModifiers) {
         let dx = spot.x - location.x, dy = spot.y - location.y
         let changed = spot != location
         location = spot
@@ -191,10 +195,22 @@ final class AlignmentGuides {
         let tap = Timer(timeInterval: time - movedAt < 0.02 ? 0.02 : 0, repeats: false) { [self] _ in
             MainActor.assumeIsolated {
                 pending = false
-                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                _haptic()
             }
         }
         RunLoop.main.add(tap, forMode: .common)
+    }
+
+    private func _haptic() {
+        #if os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        #else
+        if #available(iOS 17.5, *), let view = host as? UIView {
+            UICanvasFeedbackGenerator(view: view).alignmentOccurred(at: view.convert(location, from: nil))
+        } else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        #endif
     }
 
     private func _arm() {

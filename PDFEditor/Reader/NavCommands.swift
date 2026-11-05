@@ -1,22 +1,25 @@
+import Foundation
+#if os(macOS)
 import AppKit
+#endif
 
 @MainActor
 enum GoCommands {
     static var nodes: [MenuNode] {
-        let reader = ReaderWindowController.self
+        let reader = ReaderController.self
         return [
-            .command(String(localized: "Up"), #selector(reader.goUp(_:)), key: _key(NSPageUpFunctionKey), symbol: "arrow.up"),
-            .command(String(localized: "Down"), #selector(reader.goDown(_:)), key: _key(NSPageDownFunctionKey), symbol: "arrow.down"),
+            .command(String(localized: "Up"), #selector(reader.goUp(_:)), key: MenuKey.special(.pageUp), symbol: "arrow.up"),
+            .command(String(localized: "Down"), #selector(reader.goDown(_:)), key: MenuKey.special(.pageDown), symbol: "arrow.down"),
             .command(
                 String(localized: "Previous Item"),
                 #selector(reader.previousItem(_:)),
-                key: _key(NSUpArrowFunctionKey, .option),
+                key: MenuKey.special(.upArrow, .option),
                 symbol: "arrow.up.document"
             ),
             .command(
                 String(localized: "Next Item"),
                 #selector(reader.nextItem(_:)),
-                key: _key(NSDownArrowFunctionKey, .option),
+                key: MenuKey.special(.downArrow, .option),
                 symbol: "arrow.down.document"
             ),
             .command(
@@ -30,17 +33,13 @@ enum GoCommands {
             .command(String(localized: "Forward"), #selector(reader.goForward(_:)), key: "]", symbol: "arrow.forward")
         ]
     }
-
-    private static func _key(_ code: Int, _ modifiers: NSEvent.ModifierFlags = []) -> MenuKey {
-        MenuKey(UnicodeScalar(code).map { String($0) } ?? "", modifiers)
-    }
 }
 
 @MainActor
 enum ViewCommands {
     static var nodes: [MenuNode] {
-        let reader = ReaderWindowController.self
-        let mask: NSEvent.ModifierFlags = [.command, .option]
+        let reader = ReaderController.self
+        let mask: KeyModifiers = [.command, .option]
         return [
             .command(
                 String(localized: "Hide Sidebar"),
@@ -69,40 +68,6 @@ enum ViewCommands {
     static var popup: [MenuNode] {
         nodes + popupExtras
     }
-
-    static func item(_ id: NSToolbarItem.Identifier) -> NSToolbarItem {
-        let label = String(localized: "View")
-        let symbol = NSImage(systemSymbolName: "sidebar.leading", accessibilityDescription: nil)
-        let title = NSMenuItem()
-        title.image = symbol
-        title.isHidden = true
-        let menu = _plain(popup)
-        menu.insertItem(title, at: 0)
-        let button = NSPopUpButton(frame: .zero, pullsDown: true)
-        button.bezelStyle = .toolbar
-        button.imagePosition = .imageOnly
-        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
-        button.menu = menu
-        button.setAccessibilityLabel(String(localized: "View Menu"))
-        let form = NSMenuItem(title: label, action: nil, keyEquivalent: "")
-        form.image = symbol
-        form.submenu = _plain(popup)
-        let item = NSToolbarItem(itemIdentifier: id)
-        item.view = button
-        item.label = label
-        item.toolTip = String(localized: "Choose sidebar display")
-        item.menuFormRepresentation = form
-        return item
-    }
-
-    private static func _plain(_ nodes: [MenuNode]) -> NSMenu {
-        let menu = NSMenu(nodes: nodes)
-        for item in menu.items {
-            item.keyEquivalent = ""
-            item.image = nil
-        }
-        return menu
-    }
 }
 
 private extension SidebarTab {
@@ -126,14 +91,14 @@ private extension PageDisplay {
     }
 }
 
-extension ReaderWindowController {
+extension ReaderController {
     @objc func toggleHideSidebar(_ sender: Any?) {
-        sidebar.animator().isCollapsed = !sidebar.isCollapsed
+        isSidebarShown.toggle()
     }
 
-    @objc func sidebarMode(_ sender: NSMenuItem) {
-        model.sidebarTab = SidebarTab(tag: sender.tag)
-        if sidebar.isCollapsed { sidebar.animator().isCollapsed = false }
+    @objc func sidebarMode(_ sender: Any?) {
+        model.sidebarTab = SidebarTab(tag: MenuSender.tag(of: sender))
+        if !isSidebarShown { isSidebarShown = true }
     }
 
     @objc func goUp(_ sender: Any?) {
@@ -153,10 +118,10 @@ extension ReaderWindowController {
     }
 
     @objc func goToPage(_ sender: Any?) {
-        guard let window, let doc = model.editor?.doc else { return }
-        PageNumberPanel(text: model.pageName, numeric: doc.pageLabels.isEmpty).begin(for: window) { [weak self] text in
+        guard let doc = model.editor?.doc else { return }
+        askPage(model.pageName, numeric: doc.pageLabels.isEmpty) { [weak self] text in
             guard let model = self?.model else { return }
-            if let page = model.page(named: text) { model.go(to: page) } else { NSSound.beep() }
+            if let page = model.page(named: text) { model.go(to: page) } else { Platform.beep() }
         }
     }
 
@@ -168,30 +133,29 @@ extension ReaderWindowController {
         model.goForward()
     }
 
-    func validateNavigation(_ item: NSMenuItem) -> Bool? {
-        switch item.action {
+    func navigationState(for action: Selector, tag: Int) -> MenuState? {
+        switch action {
         case #selector(toggleHideSidebar(_:)):
-            item.state = sidebar.isCollapsed ? .on : .off
+            MenuState(checked: !isSidebarShown)
         case #selector(sidebarMode(_:)):
-            item.state = !sidebar.isCollapsed && model.sidebarTab.tag == item.tag ? .on : .off
+            MenuState(checked: isSidebarShown && model.sidebarTab.tag == tag)
         case #selector(goUp(_:)):
-            return content.document?.canScrollScreen(-1) == true
+            MenuState(enabled: content.document?.canScrollScreen(-1) == true)
         case #selector(goDown(_:)):
-            return content.document?.canScrollScreen(1) == true
+            MenuState(enabled: content.document?.canScrollScreen(1) == true)
         case #selector(previousItem(_:)):
-            return model.page(stepping: -1) != nil
+            MenuState(enabled: model.page(stepping: -1) != nil)
         case #selector(nextItem(_:)):
-            return model.page(stepping: 1) != nil
+            MenuState(enabled: model.page(stepping: 1) != nil)
         case #selector(goToPage(_:)):
-            return model.pageCount > 1
+            MenuState(enabled: model.pageCount > 1)
         case #selector(goBack(_:)):
-            return model.canGoBack
+            MenuState(enabled: model.canGoBack)
         case #selector(goForward(_:)):
-            return model.canGoForward
+            MenuState(enabled: model.canGoForward)
         default:
-            return nil
+            nil
         }
-        return true
     }
 
     private func _step(_ step: Int) {

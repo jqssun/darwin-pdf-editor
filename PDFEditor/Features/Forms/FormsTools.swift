@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import Vision
 
@@ -103,8 +102,12 @@ final class MarkTool: PageTool {
         self.mark = mark
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -162,8 +165,12 @@ final class MarkTool: PageTool {
 
 @MainActor
 final class ImageTool: PageTool {
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -173,8 +180,11 @@ final class ImageTool: PageTool {
     func drag(_ hit: PageHit, editor: DocumentEditor) {}
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
-        guard let image = ImagePicker.image(message: String(localized: "Choose an image to insert in a page."))?.cgImage else { return }
-        Self.place(image, at: hit.point, page: hit.index, editor: editor)
+        Task {
+            guard let image = await ImagePicker.image(message: String(localized: "Choose an image to insert in a page."))?.bitmap
+            else { return }
+            Self.place(image, at: hit.point, page: hit.index, editor: editor)
+        }
     }
 
     static func place(_ image: CGImage, at point: CGPoint, page index: Int, editor: DocumentEditor) {

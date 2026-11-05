@@ -1,22 +1,38 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
-final class InkCanvas: NSView {
+final class InkCanvas: PlatformView {
     static let zoom: CGFloat = 3
 
-    var color = NSColor.black {
+    var color = PlatformColor.black {
         didSet { needsDisplay = true }
     }
 
     var onChange: (() -> Void)?
-    var onTrackpadEnd: (() -> Void)?
     private(set) var strokes: [[InkPoint]] = []
     private var pressure = InkPressure()
+    #if os(macOS)
+    var onTrackpadEnd: (() -> Void)?
     private var lastPressure: NSEvent?
     private var trackpad = false
+    #else
+    private weak var touch: UITouch?
 
-    override var acceptsFirstResponder: Bool {
-        true
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        nil
+    }
+    #endif
 
     var isEmpty: Bool {
         strokes.isEmpty
@@ -41,6 +57,32 @@ final class InkCanvas: NSView {
         return InkSignature(strokes: scaled, color: color)
     }
 
+    private func _begin(_ point: CGPoint, factor: CGFloat) {
+        pressure = InkPressure()
+        strokes.append([])
+        _add(point, factor: factor)
+    }
+
+    private func _add(_ point: CGPoint, factor: CGFloat) {
+        guard !strokes.isEmpty else { return }
+        strokes[strokes.count - 1].append(InkPoint(
+            point: point,
+            width: pressure.width(SignatureDefaults.width * Self.zoom, factor: factor)
+        ))
+        needsDisplay = true
+    }
+
+    private func _finish() {
+        guard !strokes.isEmpty else { return }
+        needsDisplay = true
+        onChange?()
+    }
+
+    #if os(macOS)
+    override var acceptsFirstResponder: Bool {
+        true
+    }
+
     func setTrackpad(_ on: Bool) {
         guard on != trackpad else { return }
         trackpad = on
@@ -60,19 +102,14 @@ final class InkCanvas: NSView {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        InkSignature.stroke(strokes, color: color, in: context)
-    }
-
     override func mouseDown(with event: NSEvent) {
         guard !trackpad else { return }
-        _begin(convert(event.locationInWindow, from: nil), factor: InkPressure.factor(event, pressure: lastPressure))
+        _begin(convert(event.locationInWindow, from: nil), factor: _factor(event))
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard !trackpad else { return }
-        _add(convert(event.locationInWindow, from: nil), factor: InkPressure.factor(event, pressure: lastPressure))
+        _add(convert(event.locationInWindow, from: nil), factor: _factor(event))
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -82,6 +119,10 @@ final class InkCanvas: NSView {
 
     override func pressureChange(with event: NSEvent) {
         lastPressure = event
+    }
+
+    private func _factor(_ event: NSEvent) -> CGFloat {
+        InkPressure.factor(PointerEvent(event, at: .zero), pressure: lastPressure.map { PointerEvent($0, at: .zero) })
     }
 
     override func touchesBegan(with event: NSEvent) {
@@ -112,25 +153,51 @@ final class InkCanvas: NSView {
         guard trackpad, let touch = event.touches(matching: .touching, in: self).first else { return nil }
         return CGPoint(x: touch.normalizedPosition.x * bounds.width, y: touch.normalizedPosition.y * bounds.height)
     }
+    #else
 
-    private func _begin(_ point: CGPoint, factor: CGFloat) {
-        pressure = InkPressure()
-        strokes.append([])
-        _add(point, factor: factor)
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        recognizer.view === self
     }
 
-    private func _add(_ point: CGPoint, factor: CGFloat) {
-        guard !strokes.isEmpty else { return }
-        strokes[strokes.count - 1].append(InkPoint(
-            point: point,
-            width: pressure.width(SignatureDefaults.width * Self.zoom, factor: factor)
-        ))
-        needsDisplay = true
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard touch == nil, let first = touches.first else { return }
+        touch = first
+        _begin(_point(first), factor: _factor(first))
     }
 
-    private func _finish() {
-        guard !strokes.isEmpty else { return }
-        needsDisplay = true
-        onChange?()
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch, touches.contains(touch) else { return }
+        for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+            _add(_point(sample), factor: _factor(sample))
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch, touches.contains(touch) else { return }
+        self.touch = nil
+        _finish()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchesEnded(touches, with: event)
+    }
+
+    private func _point(_ touch: UITouch) -> CGPoint {
+        let point = touch.preciseLocation(in: self)
+        return CGPoint(x: point.x, y: bounds.height - point.y)
+    }
+
+    private func _factor(_ touch: UITouch) -> CGFloat {
+        InkPressure.factor(PointerEvent(touch, in: self, event: nil), pressure: nil)
+    }
+    #endif
+
+    override func draw(_ dirtyRect: CGRect) {
+        guard let context = CGContext.current else { return }
+        #if os(iOS)
+        context.translateBy(x: 0, y: bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        #endif
+        InkSignature.stroke(strokes, color: color, in: context)
     }
 }

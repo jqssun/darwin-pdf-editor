@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 struct ContentTextLine {
     var glyphs: [ContentGlyph]
@@ -58,7 +62,7 @@ struct ContentTextBlock {
 
     func attributed() -> NSAttributedString {
         let out = NSMutableAttributedString()
-        var fonts: [ObjectIdentifier: NSFont] = [:]
+        var fonts: [ObjectIdentifier: PlatformFont] = [:]
         let breaks = alignment == .center || alignment == .right
         let back = toPage.inverted()
         for (index, line) in lines.enumerated() {
@@ -81,7 +85,7 @@ struct ContentTextBlock {
                     text: glyph.text
                 )
                 fonts[key] = font
-                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(cgColor: glyph.color) ?? .black]
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: glyph.color.ns]
                 if offset > 0 {
                     let previous = line.glyphs[offset - 1]
                     let gap = glyph.frame(back).minX - previous.frame(back).maxX
@@ -129,12 +133,12 @@ enum ContentTextLayout {
         }
     }
 
-    static func font(for font: ContentFont, size: CGFloat, text: String) -> NSFont {
+    static func font(for font: ContentFont, size: CGFloat, text: String) -> PlatformFont {
         if let found = FontResolver.font(named: font.name, size: size, rollback: false), FontResolver.canDisplay(text, with: found) {
             return found
         }
         if let program = font.program, let descriptor = CTFontManagerCreateFontDescriptorFromData(program as CFData) {
-            let embedded = CTFontCreateWithFontDescriptor(descriptor, size, nil) as NSFont
+            let embedded = CTFontCreateWithFontDescriptor(descriptor, size, nil) as PlatformFont
             if FontResolver.canDisplay(text, with: embedded) { return embedded }
         }
         return FontResolver.font(named: font.name, size: size) ?? .systemFont(ofSize: size)

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 protocol Art {
     func draw(in rect: CGRect, context: CGContext)
@@ -22,14 +26,10 @@ extension Signature {
         return CGAffineTransform(translationX: fit.minX, y: fit.minY).scaledBy(x: fit.width / size.width, y: fit.height / size.height)
     }
 
-    func thumbnail(height: CGFloat) -> NSImage {
+    func thumbnail(height: CGFloat) -> PlatformImage {
         let ratio = size.height > 0 ? size.width / size.height : 1
         let box = CGSize(width: max(1, height * ratio), height: height)
-        return NSImage(size: box, flipped: false) { rect in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            self.draw(in: rect, context: context)
-            return true
-        }
+        return .drawn(box) { self.draw(in: $1, context: $0) }
     }
 }
 
@@ -50,17 +50,17 @@ final class InkSignature: NSObject, Signature {
 
     let paths: [[InkPoint]]
     let size: CGSize
-    let color: NSColor
+    let color: PlatformColor
     let uid: String
 
-    init(paths: [[InkPoint]], size: CGSize, color: NSColor, uid: String = UUID().uuidString) {
+    init(paths: [[InkPoint]], size: CGSize, color: PlatformColor, uid: String = UUID().uuidString) {
         self.paths = paths
         self.size = size
         self.color = color
         self.uid = uid
     }
 
-    convenience init?(strokes: [[InkPoint]], color: NSColor) {
+    convenience init?(strokes: [[InkPoint]], color: PlatformColor) {
         let points = strokes.flatMap(\.self)
         guard let pad = points.map(\.width).max().map({ $0 / 2 + 1 }) else { return nil }
         let box = CGRect(bounding: points.map(\.point)).insetBy(dx: -pad, dy: -pad)
@@ -71,10 +71,14 @@ final class InkSignature: NSObject, Signature {
     required init?(coder: NSCoder) {
         guard let raw = coder
             .decodeObject(of: [NSArray.self, NSDictionary.self, NSString.self, NSNumber.self], forKey: "paths") as? [[[String: Double]]],
-            let color = coder.decodeObject(of: NSColor.self, forKey: "color"),
+            let color = coder.decodeObject(of: PlatformColor.self, forKey: "color"),
             let uid = coder.decodeObject(of: NSString.self, forKey: "uid") as String? else { return nil }
         paths = raw.map { $0.map { InkPoint(x: $0["x"] ?? 0, y: $0["y"] ?? 0, width: $0["width"] ?? SignatureDefaults.width) } }
+        #if os(macOS)
         size = coder.decodeSize(forKey: "size")
+        #else
+        size = coder.decodeCGSize(forKey: "size")
+        #endif
         self.color = color
         self.uid = uid
     }
@@ -96,7 +100,7 @@ final class InkSignature: NSObject, Signature {
         )
     }
 
-    static func stroke(_ strokes: [[InkPoint]], color: NSColor, in context: CGContext) {
+    static func stroke(_ strokes: [[InkPoint]], color: PlatformColor, in context: CGContext) {
         context.saveGState()
         context.setStrokeColor(color.cgColor)
         context.setFillColor(color.cgColor)
@@ -136,10 +140,10 @@ final class TextSignature: NSObject, Signature {
 
     let name: String
     let fontName: String
-    let color: NSColor
+    let color: PlatformColor
     let uid: String
 
-    init(name: String, fontName: String, color: NSColor, uid: String = UUID().uuidString) {
+    init(name: String, fontName: String, color: PlatformColor, uid: String = UUID().uuidString) {
         self.name = name
         self.fontName = fontName
         self.color = color
@@ -149,7 +153,7 @@ final class TextSignature: NSObject, Signature {
     required init?(coder: NSCoder) {
         guard let name = coder.decodeObject(of: NSString.self, forKey: "name") as String?,
               let font = coder.decodeObject(of: NSString.self, forKey: "fontName") as String?,
-              let color = coder.decodeObject(of: NSColor.self, forKey: "color"),
+              let color = coder.decodeObject(of: PlatformColor.self, forKey: "color"),
               let uid = coder.decodeObject(of: NSString.self, forKey: "uid") as String? else { return nil }
         self.name = name
         fontName = font
@@ -183,8 +187,7 @@ final class TextSignature: NSObject, Signature {
     }
 
     private func _line(size: CGFloat) -> CTLine {
-        let font = NSFont(name: fontName, size: size) ?? .systemFont(ofSize: size)
-        return CTLineCreateWithAttributedString(NSAttributedString(string: name, attributes: [.font: font, .foregroundColor: color]))
+        FreeTextLayout.line(name, font: PlatformFont(name: fontName, size: size) ?? .systemFont(ofSize: size), color: color)
     }
 }
 
@@ -237,7 +240,7 @@ enum Mark: String, Art, CaseIterable {
             dy: side * 0.15
         )
         context.saveGState()
-        context.setStrokeColor(NSColor.black.cgColor)
+        context.setStrokeColor(PlatformColor.black.cgColor)
         context.setLineWidth(max(1, side * 0.12))
         context.setLineCap(.round)
         context.setLineJoin(.round)

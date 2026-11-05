@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 import CoreGraphics
 import SwiftUI
@@ -166,7 +165,7 @@ final class ReaderModel: ObservableObject {
             var opened = await loader(data, "")
             var password = ""
             while let locked = opened, locked.isLocked {
-                guard let entered = await PasswordPrompt.ask(name, in: nil) else {
+                guard let entered = await PasswordPrompt.ask(name, sheet: false) else {
                     self.lastError = String(localized: "This PDF is password protected.")
                     return
                 }

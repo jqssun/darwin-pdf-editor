@@ -1,5 +1,5 @@
-import AppKit
-import UniformTypeIdentifiers
+import CoreGraphics
+import Foundation
 
 @MainActor
 final class ContentImageTool: PageTool, ImageCropDelegate {
@@ -27,8 +27,12 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         self.session = session
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .arrow
+    }
+
+    var creates: Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -72,41 +76,42 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
             _commit(selected.page, index: selected.index, name: drag.name) { try ContentEditing.transform(selected.image, to: ctm, in: $0) }
         case let .add(start, end):
             let rect = CGRect(corners: start, end)
-            guard let picked = Self._choose(String(localized: "Choose an image to insert in a page.")) else { return }
-            insert(picked, in: rect.width > 8 && rect.height > 8 ? rect : nil, at: start, index: gesturePage)
+            let index = gesturePage
+            Task {
+                guard let picked = await Self._choose(String(localized: "Choose an image to insert in a page.")) else { return }
+                insert(picked, in: rect.width > 8 && rect.height > 8 ? rect : nil, at: start, index: index)
+            }
         case nil:
             break
         }
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        if let crop { return crop.command(selector, editor: editor) }
-        switch selector {
-        case #selector(NSResponder.cancelOperation(_:)): deselect()
-        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)): delete()
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        if let crop { return crop.command(key, editor: editor) }
+        switch key {
+        case .cancel: deselect()
+        case .deleteBackward, .deleteForward: delete()
         default: return false
         }
         return true
     }
 
-    func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu? {
-        guard crop == nil else { return nil }
-        let menu = NSMenu()
+    func menu(for hit: PageHit, editor: DocumentEditor) -> [MenuNode] {
+        guard crop == nil else { return [] }
         if let image = _image(at: hit) {
             select(image, on: hit.page, index: hit.index)
-            menu.items = [
-                ActionItem(String(localized: "Replace")) { [weak self] in self?.replace() },
-                .separator(),
-                ActionItem(String(localized: "Cut")) { [weak self] in self?.perform(.cut, editor: editor) },
-                ActionItem(String(localized: "Copy")) { [weak self] in self?.perform(.copy, editor: editor) },
-                ActionItem(String(localized: "Delete")) { [weak self] in self?.delete() },
-                .separator(),
-                ActionItem(String(localized: "Export…")) { [weak self] in self?.export() }
+            return [
+                .action(String(localized: "Replace")) { [weak self] in Task { await self?.replace() } },
+                .divider,
+                .action(String(localized: "Cut")) { [weak self] in self?.perform(.cut, editor: editor) },
+                .action(String(localized: "Copy")) { [weak self] in self?.perform(.copy, editor: editor) },
+                .action(String(localized: "Delete")) { [weak self] in self?.delete() },
+                .divider,
+                .action(String(localized: "Export…")) { [weak self] in self?.export() }
             ]
         } else {
-            menu.items = session.pasteItems(on: hit.index, at: hit.point)
+            return session.pasteItems(on: hit.index, at: hit.point)
         }
-        return menu.items.isEmpty ? nil : menu
     }
 
     func can(_ command: PageCommand, editor: DocumentEditor) -> Bool {
@@ -191,7 +196,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
 
     func copy() {
         guard let selected, let content = session.content(of: selected.page) else { return }
-        ContentClipboard.write(selected.image, in: content, to: session.pasteboard)
+        ContentClipboard.write(selected.image, in: content)
     }
 
     func duplicate() {
@@ -206,8 +211,9 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         )
     }
 
-    func replace() {
-        guard let selected, let picked = Self._choose(String(localized: "Choose an image to replace the selected one.")) else { return }
+    func replace() async {
+        guard selected != nil, let picked = await Self._choose(String(localized: "Choose an image to replace the selected one.")),
+              let selected else { return }
         let target = _oriented(picked.size, on: selected.page).fitted(in: selected.image.frame)
         _commit(selected.page, index: selected.index, name: String(localized: "Replace Image")) {
             try ContentEditing.place(picked.image, frame: target, replacing: selected.image, in: $0)
@@ -295,7 +301,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         }
     }
 
-    private static func _choose(_ message: String) -> (image: CGImage, size: CGSize)? {
-        ImagePicker.image(message: message, prompt: String(localized: "Insert")).flatMap(ContentClipboard.picture)
+    private static func _choose(_ message: String) async -> (image: CGImage, size: CGSize)? {
+        await ImagePicker.image(message: message, prompt: String(localized: "Insert")).flatMap(ContentClipboard.picture)
     }
 }

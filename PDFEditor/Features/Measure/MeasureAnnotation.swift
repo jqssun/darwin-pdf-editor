@@ -1,4 +1,9 @@
+import CoreText
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 enum MeasureKind: CaseIterable {
     case distance, area, perimeter
@@ -192,7 +197,7 @@ struct MeasureCaption {
     let ascent: CGFloat
     let descent: CGFloat
 
-    init?(_ text: String?, color: NSColor) {
+    init?(_ text: String?, color: PlatformColor) {
         guard let text, !text.isEmpty else { return nil }
         line = FreeTextLayout.line(text, font: .standard, color: color)
         var ascent: CGFloat = 0

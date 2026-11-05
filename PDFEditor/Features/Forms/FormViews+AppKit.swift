@@ -1,7 +1,8 @@
+#if os(macOS)
 import AppKit
 
 final class FocusRing: NSView {
-    var onCommand: ((Selector) -> Bool)?
+    var onCommand: ((KeyCommand) -> Bool)?
 
     override var acceptsFirstResponder: Bool {
         true
@@ -21,9 +22,9 @@ final class FocusRing: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard let onCommand else { return super.keyDown(with: event) }
-        let press = #selector(NSControl.performClick(_:))
-        if !KeyBindings.claim(event, command: onCommand, text: { $0 == " " && onCommand(press) }) {
+        if !KeyBindings.claim(event, command: onCommand, text: { $0 == " " && onCommand(.press) }) {
             super.keyDown(with: event)
         }
     }
 }
+#endif

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 struct TextPlacement {
     var left: CGFloat
@@ -192,7 +196,7 @@ enum ContentEditing {
             string.addAttribute(.verticalGlyphForm, value: true, range: whole)
             string.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
                 guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle, style.minimumLineHeight > 0,
-                      let font = string.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
+                      let font = string.attribute(.font, at: range.location, effectiveRange: nil) as? PlatformFont else { return }
                 style.minimumLineHeight = max(1, style.minimumLineHeight - font.leading)
                 style.maximumLineHeight = max(1, style.maximumLineHeight - font.leading)
                 string.addAttribute(.paragraphStyle, value: style, range: range)

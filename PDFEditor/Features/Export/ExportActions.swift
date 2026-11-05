@@ -1,24 +1,23 @@
-import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 @MainActor
 struct ExportActions {
     let editor: DocumentEditor?
     let name: String
-    let window = NSApp.mainWindow
+    #if os(macOS)
+    var window = NSApp.mainWindow
+    #endif
 
     func export(_ format: ExportFormat) {
         guard let editor else { return }
-        let panel = NSSavePanel()
-        let choice = FormatChoice(format: format, panel: panel, pages: editor.doc.pageCount)
-        let picker = NSHostingView(rootView: FormatPicker(choice: choice))
-        picker.frame.size = picker.fittingSize
-        panel.accessoryView = picker
+        let choice = FormatChoice(format: format, pages: editor.doc.pageCount)
         Task {
-            guard let url = await _destination(panel, name: name) else { return }
-            let format = choice.format
-            let done = await _perform("Exporting…") {
+            let done = await _save(name, choice: choice, progress: "Exporting…") { url in
+                let format = choice.format
                 if format.isImage {
                     try await Exporter.writeImages(PageDrawing(editor: editor), as: format, to: url)
                 } else {
@@ -27,94 +26,77 @@ struct ExportActions {
                     try await Task.detached { try Exporter.write(data, password: password, as: format, to: url) }.value
                 }
             }
-            if done { UserDefaults.standard.set(format.rawValue, forKey: ExportFormat.lastKey) }
+            if done { UserDefaults.standard.set(choice.format.rawValue, forKey: ExportFormat.lastKey) }
         }
     }
 
     func saveFlattened() {
         guard let editor, let copy = _copy(editor) else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
         Task {
-            guard let url = await _destination(panel, name: name) else { return }
-            await _perform("Flattening Document…") {
+            await _save(name, types: [.pdf], progress: "Flattening Document…") { url in
                 let data = Flattener.flatten(copy)
                 try await Task.detached { try data.write(to: url, options: .atomic) }.value
             }
         }
     }
 
-    func reduceFileSize() {
-        guard let editor, let copy = _copy(editor), DigitalSigning.confirmBreaking(editor.doc) else { return }
-        var sheet: NSWindow?
+    #if os(macOS)
+    func reduceFileSize() async {
+        guard let editor, let copy = _copy(editor), await DigitalSigning.confirmBreaking(editor.doc) else { return }
+        var sheet: SheetHandle?
         let view = ReduceSizeView(model: ReduceModel(source: copy.store.data(), password: editor.doc.password)) { reduced in
-            sheet.map(Sheet.close)
+            sheet?.close()
             guard let reduced else { return }
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
             Task {
-                guard let url = await _destination(panel, name: name + String(localized: " (optimized)")) else { return }
-                await _perform("Exporting…") { try reduced.write(to: url, options: .atomic) }
+                await _save(name + String(localized: " (optimized)"), types: [.pdf], progress: "Exporting…") { url in
+                    try reduced.write(to: url, options: .atomic)
+                }
             }
         }
-        sheet = Sheet.show(view, on: window)
+        sheet = _sheet(view)
     }
+    #endif
 
-    func editPermissions() {
-        guard let editor, let copy = _copy(editor), DigitalSigning.confirmBreaking(editor.doc) else { return }
-        var sheet: NSWindow?
+    func editPermissions() async {
+        guard let editor, let copy = _copy(editor), await DigitalSigning.confirmBreaking(editor.doc) else { return }
+        var sheet: SheetHandle?
         let view = PermissionsSheet(permissions: editor.doc.permissions) { protection in
-            sheet.map(Sheet.close)
+            sheet?.close()
             guard let protection else { return }
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
+            let data = copy.store.data()
+            let current = editor.doc.password
             Task {
-                guard let url = await _destination(panel, name: name) else { return }
-                let data = copy.store.data()
-                let current = editor.doc.password
-                await _perform("Exporting…") {
+                await _save(name, types: [.pdf], progress: "Exporting…") { url in
                     try await Task.detached {
                         try Exporter.protected(data, protection, current: current).write(to: url, options: .atomic)
                     }.value
                 }
             }
         }
-        sheet = Sheet.show(view, on: window)
+        sheet = _sheet(view)
     }
 
     func exportSummary(_ format: AnnotationSummary.Format) {
         guard let editor else { return }
         guard let summary = AnnotationSummary(editor: editor, name: name) else { return _fail(ExportError.noSummary) }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [format.type]
         Task {
-            guard let url = await _destination(panel, name: name) else { return }
-            let text = summary.render(format)
-            await _perform("Exporting Annotation Summary…") { try Data(text.utf8).write(to: url, options: .atomic) }
-        }
-    }
-
-    func print() {
-        guard let editor else { return }
-        let operation = PrintSettings.operation(for: editor, name: name)
-        if let window {
-            operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
-        } else {
-            operation.run()
+            await _save(name, types: [format.type], progress: "Exporting Annotation Summary…") { url in
+                try Data(summary.render(format).utf8).write(to: url, options: .atomic)
+            }
         }
     }
 
     func mergeFiles() {
-        let open = NSOpenPanel()
-        open.allowedContentTypes = [.pdf]
-        open.allowsMultipleSelection = true
-        open.message = String(localized: "To merge files, press and hold ⌘ and select the files.")
-        open.prompt = String(localized: "Merge")
         Task {
-            guard await _run(open) == .OK, let first = open.urls.first else { return }
+            let urls = await _pick(
+                multiple: true,
+                message: String(localized: "To merge files, press and hold ⌘ and select the files."),
+                prompt: String(localized: "Merge")
+            )
+            guard let first = urls.first else { return }
             var sources: [(data: Data, password: String)] = []
             var signed: Doc?
-            for url in open.urls {
+            for url in urls {
                 guard let data = try? Data(contentsOf: url) else { return _fail(ExportError.mergeFailed) }
                 do {
                     let (doc, password) = try await _unlock(data, name: url.lastPathComponent)
@@ -124,36 +106,21 @@ struct ExportActions {
                     return _fail(error)
                 }
             }
-            if let signed, !DigitalSigning.confirmBreaking(signed) { return }
+            if let signed, await !DigitalSigning.confirmBreaking(signed) { return }
             let merging = sources
             guard let data = try? await Task.detached(operation: { try Exporter.merged(merging) }).value
             else { return _fail(ExportError.mergeFailed) }
-            let save = NSSavePanel()
-            save.allowedContentTypes = [.pdf]
-            guard let url = await _destination(save, name: Exporter.mergedName(first.deletingPathExtension().lastPathComponent))
-            else { return }
-            await _perform("Exporting…") { try data.write(to: url, options: .atomic) }
+            let name = Exporter.mergedName(first.deletingPathExtension().lastPathComponent)
+            await _save(name, types: [.pdf], progress: "Exporting…") { try data.write(to: $0, options: .atomic) }
         }
     }
 
     func extract(_ data: Data, name: String) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        Task {
-            guard let url = await _destination(panel, name: name) else { return }
-            do {
-                try data.write(to: url, options: .atomic)
-            } catch {
-                _fail(error)
-            }
-        }
+        Task { await _save(name, types: [.pdf]) { try data.write(to: $0, options: .atomic) } }
     }
 
     func pickDocument() async -> Doc? {
-        let open = NSOpenPanel()
-        open.allowedContentTypes = [.pdf]
-        open.prompt = String(localized: "Add")
-        guard await _run(open) == .OK, let url = open.url else { return nil }
+        guard let url = await _pick(multiple: false, prompt: String(localized: "Add")).first else { return nil }
         do {
             guard let data = try? Data(contentsOf: url) else { throw ExportError.mergeFailed }
             return try await _unlock(data, name: url.lastPathComponent).0
@@ -167,7 +134,7 @@ struct ExportActions {
         do {
             return try (Doc(data: data), "")
         } catch is PDFFileReader.Locked {
-            guard let password = await PasswordPrompt.ask(name, in: window), let doc = try? Doc(data: data, password: password)
+            guard let password = await PasswordPrompt.ask(name), let doc = try? Doc(data: data, password: password)
             else { throw ExportError.incorrectPassword }
             return (doc, password)
         } catch {
@@ -189,40 +156,17 @@ struct ExportActions {
         return copy
     }
 
-    private func _destination(_ panel: NSSavePanel, name: String) async -> URL? {
-        panel.nameFieldStringValue = name
-        panel.canCreateDirectories = true
-        return await _run(panel) == .OK ? panel.url : nil
-    }
-
-    private func _run(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
-        guard let window else { return panel.runModal() }
-        return await panel.beginSheetModal(for: window)
-    }
-
-    @discardableResult
-    private func _perform(_ title: LocalizedStringKey, _ work: () async throws -> Void) async -> Bool {
-        let sheet = Sheet.show(ProgressView(title).padding(24), on: window)
-        let failure: Error?
+    func _write(_ url: URL, progress: LocalizedStringKey?, _ work: (URL) async throws -> Void) async -> Bool {
+        let sheet = progress.map { _sheet(ProgressView($0).padding(24)) }
+        var failure: Error?
         do {
-            try await work()
-            failure = nil
+            try await work(url)
         } catch {
             failure = error
         }
-        Sheet.close(sheet)
-        guard let failure else { return true }
-        _fail(failure)
-        return false
-    }
-
-    private func _fail(_ error: Error) {
-        let alert = NSAlert(error: error)
-        if let window {
-            alert.beginSheetModal(for: window)
-        } else {
-            alert.runModal()
-        }
+        await sheet?.close()
+        failure.map(_fail)
+        return failure == nil
     }
 }
 
@@ -232,18 +176,27 @@ final class FormatChoice: ObservableObject {
         didSet { _apply() }
     }
 
-    private weak var panel: NSSavePanel?
+    #if os(macOS)
+    weak var panel: NSSavePanel? {
+        didSet { _apply() }
+    }
+    #endif
+
     private let pages: Int
 
-    init(format: ExportFormat, panel: NSSavePanel, pages: Int) {
+    init(format: ExportFormat, pages: Int) {
         self.format = format
-        self.panel = panel
         self.pages = pages
-        _apply()
+    }
+
+    var types: [UTType] {
+        format.isImage && pages > 1 ? [] : [format.type]
     }
 
     private func _apply() {
-        panel?.allowedContentTypes = format.isImage && pages > 1 ? [] : [format.type]
+        #if os(macOS)
+        panel?.allowedContentTypes = types
+        #endif
     }
 }
 
@@ -254,7 +207,5 @@ struct FormatPicker: View {
         Picker("File Format:", selection: $choice.format) {
             ForEach(choice.format.choices) { Text($0.title).tag($0) }
         }
-        .fixedSize()
-        .padding(12)
     }
 }

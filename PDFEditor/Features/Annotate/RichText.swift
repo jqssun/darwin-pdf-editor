@@ -1,6 +1,10 @@
-import AppKit
 import CoreText
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 enum RichText {
     static func xhtml(_ text: NSAttributedString) -> String {
@@ -48,12 +52,11 @@ enum RichText {
             flag(attrs[.strikethroughStyle]) ? "line-through" : nil
         ].compactMap(\.self)
         if !decorations.isEmpty { parts.append("text-decoration:" + decorations.joined(separator: " ")) }
-        if let color = attrs[.foregroundColor] as? NSColor { parts.append("color:" + RGBA(color).hex) }
-        let font = attrs[.font] as? NSFont ?? NSFont.standard
-        let traits = font.fontDescriptor.symbolicTraits
-        parts.append("font-weight:" + (traits.contains(.bold) ? "bold" : "normal"))
-        parts.append("font-style:" + (traits.contains(.italic) ? "italic" : "normal"))
-        parts.append("font-family:" + (font.familyName ?? font.fontName))
+        if let color = attrs[.foregroundColor] as? PlatformColor { parts.append("color:" + RGBA(color).hex) }
+        let font = attrs[.font] as? PlatformFont ?? PlatformFont.standard
+        parts.append("font-weight:" + (font.isBold ? "bold" : "normal"))
+        parts.append("font-style:" + (font.isItalic ? "italic" : "normal"))
+        parts.append("font-family:" + font.family)
         parts.append("font-size:" + points(font.pointSize))
         return parts.joined(separator: ";")
     }
@@ -73,7 +76,7 @@ enum RichText {
     }
 
     static func apply(_ css: String, to attrs: inout TextAttributes) {
-        var font = attrs[.font] as? NSFont ?? NSFont.standard
+        var font = attrs[.font] as? PlatformFont ?? PlatformFont.standard
         for part in css.split(separator: ";") {
             let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard pair.count == 2, !pair[1].isEmpty else { continue }
@@ -81,7 +84,7 @@ enum RichText {
             switch pair[0].lowercased() {
             case "font": font = _shorthand(value, font)
             case "font-family": font = _family(value, font)
-            case "font-size": font = _size(value).map { NSFontManager.shared.convert(font, toSize: $0) } ?? font
+            case "font-size": font = _size(value).map { font.converted(toSize: $0) } ?? font
             case "font-weight": font = font.with(.boldFontMask, ["bold", "bolder"].contains(value.lowercased()) || (Int(value) ?? 0) >= 600)
             case "font-style": font = font.with(.italicFontMask, ["italic", "oblique"].contains(value.lowercased()))
             case "color": attrs[.foregroundColor] = _color(value) ?? attrs[.foregroundColor]
@@ -106,13 +109,12 @@ enum RichText {
 
     private static let _generic = ["sans-serif": "Helvetica", "serif": "Times", "monospace": "Courier"]
 
-    private static func _family(_ value: String, _ font: NSFont) -> NSFont {
-        let manager = NSFontManager.shared
+    private static func _family(_ value: String, _ font: PlatformFont) -> PlatformFont {
         for item in value.split(separator: ",") {
             let name = item.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ").union(.whitespaces))
             let family = _generic[name.lowercased()] ?? name
-            if manager.availableMembers(ofFontFamily: family) != nil { return manager.convert(font, toFamily: family) }
-            if let named = NSFont(name: name, size: font.pointSize) { return named }
+            if PlatformFont.hasFamily(family) { return font.converted(toFamily: family) }
+            if let named = PlatformFont(name: name, size: font.pointSize) { return named }
         }
         return font
     }
@@ -122,7 +124,7 @@ enum RichText {
         return Double(number).flatMap { $0 > 0 ? CGFloat($0) : nil }
     }
 
-    private static func _shorthand(_ value: String, _ font: NSFont) -> NSFont {
+    private static func _shorthand(_ value: String, _ font: PlatformFont) -> PlatformFont {
         var font = font
         var family: [Substring] = []
         for token in value.split(separator: " ") {
@@ -135,7 +137,7 @@ enum RichText {
             } else if lower == "normal" || weight != nil {
                 continue
             } else if let size = _size(lower) {
-                font = NSFontManager.shared.convert(font, toSize: size)
+                font = font.converted(toSize: size)
             } else {
                 family.append(token)
             }
@@ -143,7 +145,7 @@ enum RichText {
         return family.isEmpty ? font : _family(family.joined(separator: " "), font)
     }
 
-    private static func _color(_ value: String) -> NSColor? {
+    private static func _color(_ value: String) -> PlatformColor? {
         let text = value.lowercased().filter { !$0.isWhitespace }
         if text.hasPrefix("rgb("), text.hasSuffix(")") {
             let parts = text.dropFirst(4).dropLast().split(separator: ",").compactMap { Double($0) }
@@ -174,7 +176,7 @@ enum RichText {
         ) {
             var attrs = stack[stack.count - 1]
             if elementName == "b" || elementName == "i" {
-                let font = attrs[.font] as? NSFont ?? NSFont.standard
+                let font = attrs[.font] as? PlatformFont ?? PlatformFont.standard
                 attrs[.font] = font.with(elementName == "b" ? .boldFontMask : .italicFontMask, true)
             }
             if let style = attributes["style"] {
@@ -211,24 +213,22 @@ extension ToolParams {
 
     init(_ attrs: TextAttributes, base: ToolParams) {
         self = base
-        let face = attrs[.font] as? NSFont ?? base.nsFont
-        let traits = face.fontDescriptor.symbolicTraits
-        font = face.familyName ?? face.fontName
+        let face = attrs[.font] as? PlatformFont ?? base.nsFont
+        font = face.family
         fontSize = face.pointSize
-        bold = traits.contains(.bold)
-        italic = traits.contains(.italic)
-        color = (attrs[.foregroundColor] as? NSColor).map(RGBA.init) ?? base.color
+        bold = face.isBold
+        italic = face.isItalic
+        color = (attrs[.foregroundColor] as? PlatformColor).map(RGBA.init) ?? base.color
         underline = RichText.flag(attrs[.underlineStyle])
         strike = RichText.flag(attrs[.strikethroughStyle])
         alignment = TextAlign((attrs[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .left)
     }
 
     func restyle(_ attrs: TextAttributes, from old: ToolParams) -> TextAttributes {
-        let manager = NSFontManager.shared
         var out = attrs
-        var face = attrs[.font] as? NSFont ?? nsFont
-        if font != old.font { face = manager.convert(face, toFamily: font) }
-        if fontSize != old.fontSize { face = manager.convert(face, toSize: fontSize) }
+        var face = attrs[.font] as? PlatformFont ?? nsFont
+        if font != old.font { face = face.converted(toFamily: font) }
+        if fontSize != old.fontSize { face = face.converted(toSize: fontSize) }
         if bold != old.bold { face = face.with(.boldFontMask, bold) }
         if italic != old.italic { face = face.with(.italicFontMask, italic) }
         out[.font] = face
@@ -269,8 +269,8 @@ extension Annot {
         }
         nonmutating set {
             let attrs = newValue.length > 0 ? newValue.attributes(at: 0, effectiveRange: nil) : textAttributes
-            let font = attrs[.font] as? NSFont ?? .standard
-            let color = (attrs[.foregroundColor] as? NSColor).map(RGBA.init) ?? .black
+            let font = attrs[.font] as? PlatformFont ?? .standard
+            let color = (attrs[.foregroundColor] as? PlatformColor).map(RGBA.init) ?? .black
             let align = TextAlign((attrs[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .left)
             contents = newValue.string
             doc.addFont("Helv")
@@ -286,7 +286,7 @@ extension DefaultAppearance {
     func attributes(alignment: Int, resources: PDFValue?, in store: PDFObjects) -> TextAttributes {
         [
             .font: font(size: size > 0 ? size : 12, resources: resources, in: store),
-            .foregroundColor: NSColor(cgColor: color) ?? .black,
+            .foregroundColor: color.ns,
             .paragraphStyle: RichText.paragraph(FreeTextLayout.quadding[min(max(alignment, 0), 2)], in: [:])
         ]
     }
@@ -335,7 +335,7 @@ enum FreeTextLayout {
 
     static func fit(_ text: NSAttributedString, typing: TextAttributes, topLeft: CGPoint, maxWidth: CGFloat) -> CGRect {
         let sample = text.length > 0 ? text : NSAttributedString(string: " ", attributes: typing)
-        let font = sample.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 12)
+        let font = sample.attribute(.font, at: 0, effectiveRange: nil) as? PlatformFont ?? .systemFont(ofSize: 12)
         let pad = inset * 2
         let fitted = size(of: sample, maxWidth: max(maxWidth - pad, font.pointSize))
         let width = max(fitted.width, font.pointSize) + pad
@@ -343,11 +343,11 @@ enum FreeTextLayout {
         return CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height)
     }
 
-    static func style(font: NSFont, color: RGBA) -> String {
-        "font-family: \(font.familyName ?? font.fontName); font-size: \(RichText.points(font.pointSize)); color: \(color.hex)"
+    static func style(font: PlatformFont, color: RGBA) -> String {
+        "font-family: \(font.family); font-size: \(RichText.points(font.pointSize)); color: \(color.hex)"
     }
 
-    static func line(_ text: String, font: NSFont, color: NSColor) -> CTLine {
+    static func line(_ text: String, font: PlatformFont, color: PlatformColor) -> CTLine {
         CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
             .font: font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor

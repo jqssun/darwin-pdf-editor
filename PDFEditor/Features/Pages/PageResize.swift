@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 @MainActor
@@ -66,7 +65,7 @@ private struct PageResizeSheet: View {
             }
             GroupBox("New page size") {
                 VStack(alignment: .leading) {
-                    Picker("Page Size", selection: $paper) {
+                    MenuPicker("Page Size", selection: $paper) {
                         ForEach(PaperSize.presets) { Text($0.title).tag($0) }
                         Divider()
                         Text("Custom Size").tag(PaperSize.custom)
@@ -75,7 +74,7 @@ private struct PageResizeSheet: View {
                     if paper == .custom {
                         HStack(spacing: 4) {
                             PaperFields(size: $custom, unit: unit)
-                            Picker("Units", selection: $unit) {
+                            MenuPicker("Units", selection: $unit) {
                                 Text("Inches").tag(UnitLength.inches)
                                 Text("Millimeter").tag(UnitLength.millimeters)
                                 Text("Centimeter").tag(UnitLength.centimeters)
@@ -107,7 +106,7 @@ private struct PageResizeSheet: View {
             .disabled(working)
         }
         .padding(20)
-        .frame(width: 380)
+        .sheetWidth(380)
     }
 
     private var _pages: [Int] {
@@ -128,13 +127,18 @@ private struct PageResizeSheet: View {
                 done = true
             } catch {
                 done = false
-                NSSound.beep()
+                Platform.beep()
             }
             close()
+            #if os(macOS)
             guard done, let window = NSApp.mainWindow else { return }
             let alert = NSAlert()
             alert.messageText = String(localized: "The page size in the document is updated")
             alert.beginSheetModal(for: window)
+            #else
+            guard done else { return }
+            Task { _ = await Alert.show(String(localized: "The page size in the document is updated")) }
+            #endif
         }
     }
 }

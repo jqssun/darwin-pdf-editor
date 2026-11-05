@@ -1,14 +1,20 @@
+import QuartzCore
+#if os(macOS)
 import AppKit
 import CoreVideo
+#else
+import UIKit
+#endif
 
 @MainActor
 final class FrameLink: NSObject {
     private let tick: () -> Void
     private var stop: (() -> Void)?
 
-    init(_ view: NSView, tick: @escaping () -> Void) {
+    init(_ view: PlatformView, tick: @escaping () -> Void) {
         self.tick = tick
         super.init()
+        #if os(macOS)
         if #available(macOS 14, *) {
             let link = view.displayLink(target: self, selector: #selector(_fire(_:)))
             link.add(to: .main, forMode: .common)
@@ -16,6 +22,11 @@ final class FrameLink: NSObject {
         } else {
             stop = _start(on: view.window?.screen)
         }
+        #else
+        let link = CADisplayLink(target: self, selector: #selector(_fire(_:)))
+        link.add(to: .main, forMode: .common)
+        stop = link.invalidate
+        #endif
     }
 
     func invalidate() {
@@ -27,6 +38,7 @@ final class FrameLink: NSObject {
         tick()
     }
 
+    #if os(macOS)
     private func _start(on screen: NSScreen?) -> () -> Void {
         var link: CVDisplayLink?
         CVDisplayLinkCreateWithCGDisplay(screen?.displayID ?? CGMainDisplayID(), &link)
@@ -44,4 +56,5 @@ final class FrameLink: NSObject {
             frames.cancel()
         }
     }
+    #endif
 }

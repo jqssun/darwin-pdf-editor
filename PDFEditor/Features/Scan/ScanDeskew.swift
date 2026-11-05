@@ -1,5 +1,8 @@
 import CoreImage
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 enum ScanDeskew {
     static func straighten(_ bitmap: ScanBitmap) -> ScanBitmap {
@@ -156,8 +159,12 @@ enum ScanDeskew {
 
     private static func _rotate(_ image: CGImage, by angle: Double) -> CGImage? {
         let input = CIImage(cgImage: image)
+        #if os(macOS)
         let transform = NSAffineTransform()
         transform.rotate(byRadians: angle)
+        #else
+        let transform = NSValue(cgAffineTransform: CGAffineTransform(rotationAngle: angle))
+        #endif
         guard let turn = CIFilter(name: "CIAffineTransform") else { return nil }
         turn.setValue(input, forKey: kCIInputImageKey)
         turn.setValue(transform, forKey: kCIInputTransformKey)

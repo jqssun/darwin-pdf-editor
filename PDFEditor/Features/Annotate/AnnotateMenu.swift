@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 @MainActor
 enum AnnotateMenu {
@@ -6,8 +6,8 @@ enum AnnotateMenu {
         AnnotateGroup.allCases.enumerated().flatMap { index, group in
             (index > 0 ? [.divider] : []) + group.tools.map { tool in
                 tool == .shapes
-                    ? .submenu(tool.title, validate: #selector(ReaderWindowController.shape(_:)), _shapes)
-                    : .command(tool.title, #selector(ReaderWindowController.annotate(_:)), key: _key(tool.key), tag: tool.tag)
+                    ? .submenu(tool.title, validate: #selector(ReaderController.shape(_:)), _shapes)
+                    : .command(tool.title, #selector(ReaderController.annotate(_:)), key: _key(tool.key), tag: tool.tag)
             }
         }
     }
@@ -15,7 +15,7 @@ enum AnnotateMenu {
     private static var _shapes: [MenuNode] {
         ShapeKind.allCases.map { .command(
             $0.title,
-            #selector(ReaderWindowController.shape(_:)),
+            #selector(ReaderController.shape(_:)),
             key: _key($0.key),
             tag: $0.tag,
             symbol: $0.symbol
@@ -24,7 +24,7 @@ enum AnnotateMenu {
 
     static var arrange: MenuNode {
         .feed(String(localized: "Arrange")) {
-            guard let editor = ReaderWindowController.main?.model.editor else { return [] }
+            guard let editor = ReaderController.main?.model.editor else { return [] }
             return Arrange.items(for: editor.tool === editor.pointer ? editor.pointer.selection : [], editor: editor)
         }
     }
@@ -34,12 +34,12 @@ enum AnnotateMenu {
     }
 }
 
-extension ReaderWindowController {
-    @objc func annotate(_ sender: NSMenuItem) {
-        if let editor = model.editor { Annotate.select(AnnotateTool(tag: sender.tag), editor: editor) }
+extension ReaderController {
+    @objc func annotate(_ sender: Any?) {
+        if let editor = model.editor { Annotate.select(AnnotateTool(tag: MenuSender.tag(of: sender)), editor: editor) }
     }
 
-    @objc func shape(_ sender: NSMenuItem) {
-        if let editor = model.editor { Annotate.select(ShapeKind(tag: sender.tag), editor: editor) }
+    @objc func shape(_ sender: Any?) {
+        if let editor = model.editor { Annotate.select(ShapeKind(tag: MenuSender.tag(of: sender)), editor: editor) }
     }
 }

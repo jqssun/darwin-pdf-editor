@@ -1,6 +1,10 @@
-import AppKit
 import PDFKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 enum AnnotateTool: String, CaseIterable {
     case highlight, underline, strikethrough
@@ -27,7 +31,7 @@ enum AnnotateTool: String, CaseIterable {
         case .underline: "underline"
         case .strikethrough: "strikethrough"
         case .pen: "pencil.tip"
-        case .eraser: "eraser"
+        case .eraser: if #available(iOS 16, *) { "eraser" } else { "pencil.slash" }
         case .text: "character.textbox"
         case .shapes: "square.on.circle"
         case .note: "note.text"
@@ -192,23 +196,20 @@ enum NoteIcon: String, CaseIterable {
         }
     }
 
-    static func drawer(_ name: String?, in rect: CGRect, color: NSColor) -> (CGContext) -> Void {
+    static func drawer(_ name: String?, in rect: CGRect, color: PlatformColor) -> (CGContext) -> Void {
         let note = PDFAnnotation(bounds: rect, forType: .text, withProperties: nil)
         note.iconType = (name.flatMap(Self.init) ?? .note)._kit
         note.color = color
         return { note.draw(with: .mediaBox, in: $0) }
     }
 
-    func swatch(_ color: RGBA) -> NSImage {
-        NSImage(size: CGSize(width: 16, height: 16), flipped: false) { rect in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            Self.drawer(rawValue, in: rect, color: color.ns)(context)
-            return true
-        }
+    func swatch(_ color: RGBA) -> PlatformImage {
+        .drawn(CGSize(width: 16, height: 16)) { Self.drawer(rawValue, in: $1, color: color.ns)($0) }
     }
 }
 
 extension RGBA {
+    #if os(macOS)
     init(_ color: NSColor) {
         let rgb = color.usingColorSpace(.deviceRGB) ?? .black
         self.init(rgb.redComponent * 255, rgb.greenComponent * 255, rgb.blueComponent * 255, rgb.alphaComponent * 255)
@@ -217,6 +218,17 @@ extension RGBA {
     var ns: NSColor {
         NSColor(deviceRed: r, green: g, blue: b, alpha: a)
     }
+    #else
+    init(_ color: UIColor) {
+        let rgb = color.cgColor.converted(to: CGColorSpaceCreateDeviceRGB(), intent: .defaultIntent, options: nil)
+        let c = rgb?.components ?? [0, 0, 0, 1]
+        self.init(c[0] * 255, c[1] * 255, c[2] * 255, c[3] * 255)
+    }
+
+    var ns: UIColor {
+        UIColor(red: r, green: g, blue: b, alpha: a)
+    }
+    #endif
 }
 
 enum ToolKind: String, CaseIterable {
@@ -307,10 +319,9 @@ struct ToolParams: Codable, Equatable {
     static let widths: [Double] = [1, 3, 6, 9, 12, 15, 18]
     static let opacities: [Double] = [0.25, 0.5, 0.75, 1]
 
-    var nsFont: NSFont {
-        let traits: NSFontTraitMask = [bold ? .boldFontMask : [], italic ? .italicFontMask : []]
-        return NSFontManager.shared.font(withFamily: font, traits: traits, weight: 5, size: fontSize)
-            ?? NSFont(name: font, size: fontSize) ?? .systemFont(ofSize: fontSize)
+    var nsFont: PlatformFont {
+        PlatformFont.member(of: font, size: fontSize, bold: bold, italic: italic)
+            ?? PlatformFont(name: font, size: fontSize) ?? .systemFont(ofSize: fontSize)
     }
 
     var cloud: Double? {

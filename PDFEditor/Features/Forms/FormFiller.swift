@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import SwiftUI
+#endif
 
 extension DocumentEditor {
     func fill(_ name: String = String(localized: "Fill Form"), _ body: () -> Void) {
@@ -17,7 +21,7 @@ final class FormFiller {
     let signing: DigitalSigning
     let notice: XFAForm.Notice?
     private var editing: (inline: InlineEditor, widget: Annot)?
-    private var ring: (view: NSView, widget: Annot)?
+    private var ring: (view: PlatformView, widget: Annot)?
     private var secrets: [Field: String] = [:]
 
     init(doc: Doc) {
@@ -212,6 +216,9 @@ final class FormFiller {
             case .commit, .cancel: break
             }
         }
+        #if os(iOS)
+        inline.accessory = _bar(editor) { [weak inline] in _ = inline?.command($0, multiline: false) }
+        #endif
         editing = (inline, widget)
         inline.show(in: host)
     }
@@ -248,7 +255,10 @@ final class FormFiller {
         inline.show(in: host)
     }
 
-    private static func _comboFrame(_ widget: CGRect, font: NSFont) -> CGRect {
+    private static func _comboFrame(_ widget: CGRect, font: PlatformFont) -> CGRect {
+        #if os(iOS)
+        return widget
+        #else
         let probe = NSComboBox(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
         probe.font = font
         probe.controlSize = .regular
@@ -261,6 +271,7 @@ final class FormFiller {
             width: widget.width + 100 - title.width,
             height: widget.height + 22 - title.height
         )
+        #endif
     }
 
     private func _focus(_ widget: Annot, editor: DocumentEditor) {
@@ -268,9 +279,12 @@ final class FormFiller {
         guard let host = editor.host, let index = widget.page?.index else { return }
         let view = FocusRing()
         view.onCommand = _commands(widget, editor: editor)
+        #if os(iOS)
+        view.accessory = _bar(editor) { [weak view] in _ = view?.claim($0) }
+        #endif
         ring = (view, widget)
         host.host(view, over: widget.rect, page: index)
-        view.window?.makeFirstResponder(view)
+        view.takeFocus()
         view.scrollToVisible(view.bounds)
         scripts?.focus(widget, editor: editor)
     }
@@ -285,40 +299,52 @@ final class FormFiller {
             set(field, selection: [row], editor: editor)
         }
         picker.onCommand = _commands(widget, editor: editor)
+        #if os(iOS)
+        picker.accessory = _bar(editor) { [weak picker] in _ = picker?.claim($0) }
+        #endif
         let box = ScaledBox(content: picker, base: widget.rect.size, font: font)
         ring = (box, widget)
         host.host(box, over: widget.rect, page: index)
-        box.window?.makeFirstResponder(picker.table)
+        picker.responder.takeFocus()
     }
 
-    private func _commands(_ widget: Annot, editor: DocumentEditor) -> (Selector) -> Bool {
-        { [weak self, weak editor] selector in
+    private func _commands(_ widget: Annot, editor: DocumentEditor) -> (KeyCommand) -> Bool {
+        { [weak self, weak editor] key in
             guard let self, let editor else { return false }
-            return _command(selector, widget: widget, editor: editor)
+            return _command(key, widget: widget, editor: editor)
         }
     }
 
-    private func _command(_ selector: Selector, widget: Annot, editor: DocumentEditor) -> Bool {
-        switch selector {
-        case #selector(NSResponder.insertTab(_:)):
+    private func _command(_ key: KeyCommand, widget: Annot, editor: DocumentEditor) -> Bool {
+        switch key {
+        case .tab:
             move(1, from: widget, editor: editor)
-        case #selector(NSResponder.insertBacktab(_:)):
+        case .backtab:
             move(-1, from: widget, editor: editor)
-        case #selector(NSResponder.cancelOperation(_:)):
+        case .cancel:
             end(editor: editor)
-        case #selector(NSResponder.insertNewline(_:)) where widget.field.kind == .list:
+        case .newline where widget.field.kind == .list:
             end(editor: editor)
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSControl.performClick(_:)):
+        case .newline, .press:
             activate(widget, editor: editor)
-        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveUp(_:)):
+        case .move(.left, extend: false), .move(.up, extend: false):
             return _cycle(-1, from: widget, editor: editor)
-        case #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveDown(_:)):
+        case .move(.right, extend: false), .move(.down, extend: false):
             return _cycle(1, from: widget, editor: editor)
         default:
             return false
         }
         return true
     }
+
+    #if os(iOS)
+    private func _bar(_ editor: DocumentEditor, send: @escaping (KeyCommand) -> Void) -> UIView {
+        UIToolbar.fields(send: send) { [weak self, weak editor] in
+            guard let self, let editor else { return }
+            end(editor: editor)
+        }
+    }
+    #endif
 
     private func _cycle(_ delta: Int, from widget: Annot, editor: DocumentEditor) -> Bool {
         let field = widget.field
@@ -335,14 +361,20 @@ final class FormFiller {
         guard let check = signing.check(for: widget) else {
             return SignatureList.present(into: widget, editor: editor)
         }
-        let menu = NSMenu()
-        DigitalSigning.items(for: check).forEach(menu.addItem)
-        _popUp(menu)
-    }
-
-    private func _popUp(_ menu: NSMenu) {
         guard let view = ring?.view, view.window != nil else { return }
+        let lines = DigitalSigning.lines(for: check)
+        #if os(macOS)
+        let menu = NSMenu()
+        lines.forEach { menu.addItem(withTitle: $0, action: nil, keyEquivalent: "") }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY : 0), in: view)
+        #else
+        Popover.show { _ in
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines, id: \.self) { Text($0) }
+            }
+            .padding()
+        }
+        #endif
     }
 
     private func _push(_ widget: Annot, editor: DocumentEditor) {

@@ -1,5 +1,5 @@
-import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct StampPicker: View {
     private enum Tab {
@@ -50,7 +50,7 @@ struct StampPicker: View {
         LazyVGrid(columns: columns, spacing: 8) {
             ForEach(tab == .standard ? StampStyle.standard : settings.customStamps, id: \.self) { stamp in
                 Button { _pick(.text(stamp)) } label: {
-                    Image(nsImage: stamp.image(height: 26))
+                    Image(platformImage: stamp.image(height: 26))
                         .frame(maxWidth: .infinity, minHeight: 34)
                 }
                 .buttonStyle(.plain)
@@ -79,26 +79,23 @@ struct StampPicker: View {
                     .contextMenu {
                         Button("Delete") { images.remove(stamp) }
                     }
-                    .draggable(stamp.id)
-                    .dropDestination(for: String.self) { ids, _ in
-                        guard let source = ids.first.flatMap(images.stamp) else { return false }
-                        images.move(source, to: stamp)
-                        return true
-                    }
+                    .reorders(stamp, in: images)
                 }
             }
             HStack {
                 Button("Add Image…") {
-                    if let picture = ImagePicker.image(message: String(localized: "Choose an image for a new stamp.")) {
-                        images.add(picture)
+                    Task {
+                        if let picture = await ImagePicker.image(message: String(localized: "Choose an image for a new stamp.")) {
+                            images.add(picture)
+                        }
                     }
                 }
                 Button("Paste") {
-                    if let picture = NSImage(pasteboard: .general) {
+                    if let picture = Clipboard.general.image {
                         images.add(picture)
                     }
                 }
-                .disabled(!NSImage.canInit(with: .general))
+                .disabled(!Clipboard.general.hasImage)
             }
         }
     }
@@ -111,21 +108,22 @@ struct StampPicker: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Create new stamp").font(.headline)
             TextField("Stamp Text", text: $text)
+            #if os(iOS)
+                .textFieldStyle(.roundedBorder)
+            #endif
+            #if os(macOS)
             HStack {
-                Toggle("Date", isOn: $date)
-                Toggle("Time", isOn: $time)
+                _dateToggle
+                _timeToggle
                 Spacer()
-                Picker("Style", selection: $preset) {
-                    ForEach(StampStyle.presets.indices, id: \.self) { index in
-                        Image(nsImage: StampStyle.custom("A", preset: StampStyle.presets[index], date: false, time: false)
-                            .image(height: 18)).tag(index)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                _presets
             }
-            Image(nsImage: _draft.image(height: 30))
+            #else
+            _dateToggle
+            _timeToggle
+            _presets
+            #endif
+            Image(platformImage: _draft.image(height: 30))
                 .frame(maxWidth: .infinity)
             Button("Create") {
                 settings.customStamps.append(_draft)
@@ -133,6 +131,26 @@ struct StampPicker: View {
             }
             .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
         }
+    }
+
+    private var _dateToggle: some View {
+        Toggle("Date", isOn: $date)
+    }
+
+    private var _timeToggle: some View {
+        Toggle("Time", isOn: $time)
+    }
+
+    private var _presets: some View {
+        Picker("Style", selection: $preset) {
+            ForEach(StampStyle.presets.indices, id: \.self) { index in
+                Image(platformImage: StampStyle.custom("A", preset: StampStyle.presets[index], date: false, time: false)
+                    .image(height: 18)).tag(index)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 
     static func present(editor: DocumentEditor, settings: AnnotateSettings = .shared) {
@@ -143,5 +161,25 @@ struct StampPicker: View {
         settings.stamp = stamp
         Annotate.select(.stamp, editor: editor, settings: settings)
         done()
+    }
+}
+
+private extension View {
+    @ViewBuilder func reorders(_ stamp: ImageStamp, in images: ImageStamps) -> some View {
+        if #available(iOS 16, *) {
+            draggable(stamp.id).dropDestination(for: String.self) { ids, _ in
+                guard let source = ids.first.flatMap(images.stamp) else { return false }
+                images.move(source, to: stamp)
+                return true
+            }
+        } else {
+            onDrag { NSItemProvider(object: stamp.id as NSString) }.onDrop(of: [.utf8PlainText], isTargeted: nil) { providers in
+                providers.first?.loadObject(ofClass: NSString.self) { id, _ in
+                    guard let id = id as? String else { return }
+                    Task { @MainActor in images.stamp(id).map { images.move($0, to: stamp) } }
+                }
+                return true
+            }
+        }
     }
 }

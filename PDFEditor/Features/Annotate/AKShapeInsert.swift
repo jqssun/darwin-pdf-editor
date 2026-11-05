@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 
 @MainActor
 extension AKShapes {

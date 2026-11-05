@@ -1,4 +1,5 @@
-import AppKit
+import CoreGraphics
+import Foundation
 
 struct PrintLayout {
     let rotated: Bool
@@ -21,6 +22,27 @@ struct PrintLayout {
 enum PrintSettings {
     static let customKey = "PDFEditor.export.customPrintScale"
     static let scaleKey = "PDFEditor.export.printScale"
+    static let fallback = 100.0
+    static let percentSign = "%"
+
+    static let formatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.minimum = 1
+        formatter.maximum = 1000
+        return formatter
+    }()
+
+    static var title: String {
+        String(localized: "Scale")
+    }
+
+    static var fitTitle: String {
+        String(localized: "Scale to Fit")
+    }
+
+    static var scaleTitle: String {
+        String(localized: "Scale:")
+    }
 
     static var custom: Bool {
         get { UserDefaults.standard.bool(forKey: customKey) }
@@ -28,112 +50,23 @@ enum PrintSettings {
     }
 
     static var percent: Double {
-        get { (UserDefaults.standard.object(forKey: scaleKey) as? Double) ?? 100 }
+        get { (UserDefaults.standard.object(forKey: scaleKey) as? Double) ?? fallback }
         set { UserDefaults.standard.set(newValue, forKey: scaleKey) }
     }
 
-    @MainActor
-    static func operation(for editor: DocumentEditor, name: String) -> NSPrintOperation {
-        let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo()
-        info.topMargin = 0
-        info.bottomMargin = 0
-        info.leftMargin = 0
-        info.rightMargin = 0
-        info.isHorizontallyCentered = false
-        info.isVerticallyCentered = false
-        let operation = NSPrintOperation(view: PrintView(drawing: PageDrawing(editor: editor)), printInfo: info)
-        operation.jobTitle = name
-        operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsPreview])
-        operation.printPanel.addAccessoryController(PrintScaleController())
-        return operation
-    }
-}
-
-final class PrintView: NSView {
-    private let drawing: PageDrawing
-    private var index = 0
-
-    init(drawing: PageDrawing) {
-        self.drawing = drawing
-        super.init(frame: .zero)
+    static var scale: CGFloat? {
+        custom ? percent / 100 : nil
     }
 
-    required init?(coder: NSCoder) {
-        nil
+    static func summary(_ percent: Double?) -> String {
+        percent.map { $0.formatted(.number) + percentSign } ?? fitTitle
     }
 
-    override func knowsPageRange(_ range: NSRangePointer) -> Bool {
-        setFrameSize(NSPrintOperation.current?.printInfo.paperSize ?? .zero)
-        range.pointee = NSRange(location: 1, length: drawing.doc.pageCount)
-        return true
-    }
-
-    override func rectForPage(_ page: Int) -> NSRect {
-        index = page - 1
-        return bounds
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let page = drawing.doc.page(at: index), let context = NSGraphicsContext.current?.cgContext else { return }
-        let area = NSPrintOperation.current?.printInfo.imageablePageBounds ?? bounds
-        let layout = PrintLayout(page: page.displaySize, area: area, scale: PrintSettings.custom ? PrintSettings.percent / 100 : nil)
+    static func place(_ size: CGSize, in area: CGRect, context: CGContext, draw: () -> Void) {
+        let layout = PrintLayout(page: size, area: area, scale: scale)
         context.saveGState()
         context.concatenate(layout.transform)
-        drawing.draw(page, printing: true, in: context)
+        draw()
         context.restoreGState()
-    }
-}
-
-final class PrintScaleController: NSViewController, NSPrintPanelAccessorizing {
-    @objc dynamic var custom = PrintSettings.custom {
-        didSet {
-            PrintSettings.custom = custom
-            field.isEnabled = custom
-        }
-    }
-
-    @objc dynamic var percent = PrintSettings.percent {
-        didSet { PrintSettings.percent = percent }
-    }
-
-    private let field = NSTextField()
-
-    override func loadView() {
-        let fit = NSButton(radioButtonWithTitle: String(localized: "Scale to Fit"), target: self, action: #selector(_choose))
-        let scale = NSButton(radioButtonWithTitle: String(localized: "Scale:"), target: self, action: #selector(_choose))
-        scale.tag = 1
-        (custom ? scale : fit).state = .on
-        let formatter = NumberFormatter()
-        formatter.minimum = 1
-        formatter.maximum = 1000
-        field.formatter = formatter
-        field.doubleValue = percent
-        field.isEnabled = custom
-        field.target = self
-        field.action = #selector(_edit)
-        field.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        let row = NSStackView(views: [scale, field, NSTextField(labelWithString: "%")])
-        let stack = NSStackView(views: [fit, row])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 20, bottom: 12, right: 20)
-        view = stack
-    }
-
-    func localizedSummaryItems() -> [[NSPrintPanel.AccessorySummaryKey: String]] {
-        let value = custom ? percent.formatted(.number) + "%" : String(localized: "Scale to Fit")
-        return [[.itemName: String(localized: "Scale"), .itemDescription: value]]
-    }
-
-    func keyPathsForValuesAffectingPreview() -> Set<String> {
-        [#keyPath(custom), #keyPath(percent)]
-    }
-
-    @objc private func _choose(_ sender: NSButton) {
-        custom = sender.tag == 1
-    }
-
-    @objc private func _edit(_ sender: NSTextField) {
-        percent = sender.doubleValue
     }
 }

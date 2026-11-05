@@ -26,7 +26,7 @@ enum ScanEnhance {
     static func enhance(_ data: Data, settings: EnhanceSettings) -> EnhancedScan? {
         guard settings.isValid, let content = try? PageContent(data: data), let page = PageRaster.open(data) else { return nil }
         let picture = content.scan(masks: false).flatMap { _picture($0, in: content, settings: settings) }
-        let box = settings.size.map { box($0, on: page) }
+        let box = settings.size.map { Self.box($0, on: page) }
         guard picture != nil || box != nil else { return nil }
         return EnhancedScan(picture: picture, box: box)
     }

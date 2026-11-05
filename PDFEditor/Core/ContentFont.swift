@@ -1,4 +1,4 @@
-import AppKit
+import CoreText
 import Foundation
 
 final class ContentFont {
@@ -12,8 +12,11 @@ final class ContentFont {
     let subtype: String
     let ascent: Double
     let descent: Double
+    let extent: Extent
     let vertical: Bool
-    let program: Data?
+    private(set) lazy var program: Data? = file.flatMap { try? store.decoded($0) }
+    private let file: PDFValue?
+    private let store: PDFObjects
     private let widths: [UInt32: Double]
     private let defaultWidth: Double
     private let verticals: [UInt32: [Double]]
@@ -24,7 +27,7 @@ final class ContentFont {
     private let encoding: [UInt32: String]
     private let codespace: [(lo: [UInt8], hi: [UInt8])]
     private let cids: [UInt32: UInt32]
-    private let system: NSFont?
+    private let system: PlatformFont?
 
     init(_ dict: [String: PDFValue], store: PDFObjects) throws {
         let raw = store.resolve(dict["BaseFont"]).name ?? ""
@@ -44,8 +47,8 @@ final class ContentFont {
             ascent = top > 0 ? top : 800
             descent = bottom < 0 ? bottom : -200
         }
-        let file = descriptor["FontFile2"] ?? descriptor["FontFile3"]
-        program = file.flatMap { try? store.decoded($0) }
+        file = descriptor["FontFile2"] ?? descriptor["FontFile3"]
+        self.store = store
         var unicodes: [UInt32: String] = [:]
         var codespace: [(lo: [UInt8], hi: [UInt8])] = []
         if let map = try? store.decoded(dict["ToUnicode"]) {
@@ -93,6 +96,7 @@ final class ContentFont {
         let defaults = store.resolve(descendant["DW2"]).numbers ?? []
         defaultVertical = defaults.count == 2 ? defaults : [880, -1000]
         system = widths.isEmpty ? FontResolver.font(named: name, size: 1000) : nil
+        extent = Self._extent(dict, base: raw, descendant: isType0 ? descendant : nil, widths: widths, store: store)
     }
 
     func codes(_ data: Data) -> [Code] {
@@ -159,6 +163,110 @@ final class ContentFont {
     }()
 
     private static let identity: [(lo: [UInt8], hi: [UInt8])] = [([0, 0], [0xFF, 0xFF])]
+
+    struct Extent {
+        let ascent: Double
+        let descent: Double
+        let scale: Double
+    }
+
+    private static func _extent(
+        _ dict: [String: PDFValue],
+        base: String,
+        descendant: [String: PDFValue]?,
+        widths: [UInt32: Double],
+        store: PDFObjects
+    ) -> Extent {
+        let builtin = descendant == nil ? Self.builtins[Self.substitutions[base.replacingOccurrences(of: " ", with: "")] ?? base] : nil
+        var ascent = descendant == nil ? builtin.map { $0.ascent / 1000 } ?? 0.95 : 0
+        var descent = descendant == nil ? builtin.map { $0.descent / 1000 } ?? -0.35 : 0
+        var embedded = false
+        if let descriptor = store.resolve((descendant ?? dict)["FontDescriptor"]).dict {
+            if let value = store.resolve(descriptor["Ascent"]).number, value != 0 { ascent = value / 1000 }
+            if let value = store.resolve(descriptor["Descent"]).number {
+                if value != 0 { descent = value / 1000 }
+                if descent > 0 { descent = -descent }
+            }
+            let box = store.resolve(descriptor["FontBBox"]).rect ?? .zero
+            let (low, high) = (Double(box.minY) / 1000, Double(box.maxY) / 1000)
+            if (ascent - descent > high - low || ascent == 0 && descent == 0) && high - low > 0 { (ascent, descent) = (high, low) }
+            embedded = ["FontFile", "FontFile2", "FontFile3"].contains { descriptor[$0] != nil }
+        }
+        if let builtin, !embedded { (ascent, descent) = (builtin.ascent / 1000, builtin.descent / 1000) }
+        let subtype = store.resolve(dict["Subtype"]).name
+        return Extent(ascent: ascent, descent: descent, scale: subtype == "Type3" ? _type3(dict, widths: widths, store: store) : 1)
+    }
+
+    private static func _type3(_ dict: [String: PDFValue], widths: [UInt32: Double], store: PDFObjects) -> Double {
+        let numbers = store.resolve(dict["FontMatrix"]).numbers ?? []
+        let matrix = numbers.count >= 6 ? numbers : [1, 0, 0, 1, 0, 0]
+        let missing = store.resolve(store.dict(dict["FontDescriptor"])["MissingWidth"]).number ?? 0
+        let width = { (code: UInt32) in widths[code].map { $0 * matrix[0] } ?? missing / 1000 }
+        let letters = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+        var names = Dictionary(uniqueKeysWithValues: (32 ... 126).map { code in
+            let text = String(UnicodeScalar(UInt8(code)))
+            return (UInt32(code), letters.contains(Character(text)) ? text : ".")
+        })
+        var code: UInt32 = 0
+        for item in store.resolve(store.resolve(dict["Encoding"])["Differences"]).array ?? [] {
+            if let number = store.resolve(item).int {
+                code = UInt32(max(0, number))
+            } else if let name = store.resolve(item).name {
+                if code <= 255 { names[code] = name }
+                code += 1
+            }
+        }
+        var (m, alpha, first): (UInt32?, UInt32?, UInt32?) = (nil, nil, nil)
+        for code in names.keys.sorted() {
+            let name = names[code] ?? ""
+            if name == "m" { m = code }
+            if alpha == nil, name.count == 1, letters.contains(name.first ?? " ") { alpha = code }
+            if first == nil, width(code) > 0 { first = code }
+        }
+        var factor = 1.0
+        if let m, width(m) > 0 {
+            factor = width(m) / 0.6
+        } else if let code = [alpha, first].compactMap(\.self).first(where: { width($0) > 0 }) {
+            factor = 2 * width(code)
+        }
+        return matrix[0] != 0 ? factor * abs(matrix[3] / matrix[0]) : factor
+    }
+
+    private static let builtins: [String: (ascent: Double, descent: Double)] = [
+        "Courier": (629, -157), "Courier-Bold": (629, -157), "Courier-BoldOblique": (629, -157), "Courier-Oblique": (629, -157),
+        "Helvetica": (718, -207), "Helvetica-Bold": (718, -207), "Helvetica-BoldOblique": (718, -207), "Helvetica-Oblique": (718, -207),
+        "Symbol": (1010, -293), "Times-Bold": (683, -217), "Times-BoldItalic": (683, -217), "Times-Italic": (683, -217),
+        "Times-Roman": (683, -217), "ZapfDingbats": (820, -143)
+    ]
+
+    private static let substitutions: [String: String] = {
+        let groups: [String: [String]] = [
+            "Helvetica": ["Arial", "ArialMT"],
+            "Helvetica-Bold": ["Arial,Bold", "Arial-Bold", "Arial-BoldMT", "Helvetica,Bold"],
+            "Helvetica-BoldOblique": [
+                "Arial,BoldItalic", "Arial-BoldItalic", "Arial-BoldItalicMT", "Helvetica,BoldItalic", "Helvetica-BoldItalic"
+            ],
+            "Helvetica-Oblique": ["Arial,Italic", "Arial-Italic", "Arial-ItalicMT", "Helvetica,Italic", "Helvetica-Italic"],
+            "Courier": ["CourierNew", "CourierNewPSMT"],
+            "Courier-Bold": ["Courier,Bold", "CourierNew,Bold", "CourierNew-Bold", "CourierNewPS-BoldMT"],
+            "Courier-BoldOblique": ["Courier,BoldItalic", "CourierNew,BoldItalic", "CourierNew-BoldItalic", "CourierNewPS-BoldItalicMT"],
+            "Courier-Oblique": ["Courier,Italic", "CourierNew,Italic", "CourierNew-Italic", "CourierNewPS-ItalicMT"],
+            "Symbol": ["Symbol,Bold", "Symbol,BoldItalic", "Symbol,Italic"],
+            "Times-Roman": ["TimesNewRoman", "TimesNewRomanPS", "TimesNewRomanPSMT"],
+            "Times-Bold": [
+                "TimesNewRoman,Bold", "TimesNewRoman-Bold", "TimesNewRomanPS-Bold", "TimesNewRomanPS-BoldMT", "TimesNewRomanPSMT,Bold"
+            ],
+            "Times-BoldItalic": [
+                "TimesNewRoman,BoldItalic", "TimesNewRoman-BoldItalic", "TimesNewRomanPS-BoldItalic", "TimesNewRomanPS-BoldItalicMT",
+                "TimesNewRomanPSMT,BoldItalic"
+            ],
+            "Times-Italic": [
+                "TimesNewRoman,Italic", "TimesNewRoman-Italic", "TimesNewRomanPS-Italic", "TimesNewRomanPS-ItalicMT",
+                "TimesNewRomanPSMT,Italic"
+            ]
+        ]
+        return Dictionary(uniqueKeysWithValues: groups.flatMap { target, sources in sources.map { ($0, target) } })
+    }()
 
     struct CMap {
         var unicodes: [UInt32: String] = [:]

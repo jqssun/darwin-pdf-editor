@@ -1,5 +1,9 @@
-import AppKit
 import ImageIO
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 struct ImageStamp: Codable, Hashable, Identifiable {
     static let intent = "StampImage"
@@ -45,7 +49,9 @@ struct ImageStamp: Codable, Hashable, Identifiable {
 @MainActor
 final class ImageStamps: ObservableObject {
     static let shared = ImageStamps(
-        directory: URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? "PDFEditor").appending(path: "Stamps")
+        directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "PDFEditor", isDirectory: false)
+            .appendingPathComponent("Stamps", isDirectory: false)
     )
 
     let directory: URL
@@ -64,23 +70,23 @@ final class ImageStamps: ObservableObject {
 
     func image(_ id: String) -> CGImage? {
         if let cached = images[id] { return cached }
-        let image = CGImageSourceCreateWithURL(directory.appending(path: id) as CFURL, nil)
+        let image = CGImageSourceCreateWithURL(_file(id) as CFURL, nil)
             .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         images[id] = image
         return image
     }
 
     @discardableResult
-    func add(_ picture: NSImage) -> ImageStamp? {
-        guard let image = picture.cgImage,
+    func add(_ picture: PlatformImage) -> ImageStamp? {
+        guard let image = picture.bitmap,
               let png = image.data(as: .png) else { return nil }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var number = UInt(max(0, Date.timeIntervalSinceReferenceDate)) + 1
-        while FileManager.default.fileExists(atPath: directory.appending(path: "\(number).png").path) {
+        while FileManager.default.fileExists(atPath: _file("\(number).png").path) {
             number += 1
         }
         let stamp = ImageStamp(id: "\(number).png", scale: ImageStamp.scale(for: picture.size))
-        guard FileManager.default.createFile(atPath: directory.appending(path: stamp.id).path, contents: png) else { return nil }
+        guard FileManager.default.createFile(atPath: _file(stamp.id).path, contents: png) else { return nil }
         images[stamp.id] = image
         stamps.append(stamp)
         _save()
@@ -88,7 +94,7 @@ final class ImageStamps: ObservableObject {
     }
 
     func remove(_ stamp: ImageStamp) {
-        try? FileManager.default.removeItem(at: directory.appending(path: stamp.id))
+        try? FileManager.default.removeItem(at: _file(stamp.id))
         images[stamp.id] = nil
         stamps.removeAll { $0.id == stamp.id }
         _save()
@@ -118,7 +124,11 @@ final class ImageStamps: ObservableObject {
     }
 
     private var _index: URL {
-        directory.appending(path: "stamps.json")
+        _file("stamps.json")
+    }
+
+    private func _file(_ name: String) -> URL {
+        directory.appendingPathComponent(name, isDirectory: false)
     }
 
     private func _sync() {

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class PenTool: AnnotatingTool {
@@ -15,7 +19,7 @@ final class PenTool: AnnotatingTool {
     private var page: Page?
     private var start: TimeInterval = 0
     private var last: Last?
-    private var lastPressure: NSEvent?
+    private var lastPressure: PointerEvent?
     private var smoother = InkPressure()
 
     init(settings: AnnotateSettings) {
@@ -30,11 +34,11 @@ final class PenTool: AnnotatingTool {
         .pen
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
     }
 
-    func pressure(_ event: NSEvent) {
+    func pressure(_ event: PointerEvent) {
         lastPressure = event
     }
 
@@ -114,7 +118,7 @@ final class EraserTool: AnnotatingTool {
         .eraser
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
     }
 
@@ -148,7 +152,7 @@ final class EraserTool: AnnotatingTool {
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, let brush else { return }
-        context.setStrokeColor(NSColor.secondaryLabelColor.cgColor)
+        context.setStrokeColor(PlatformColor.secondaryLabel.cgColor)
         context.setLineWidth(1 / zoom)
         context.strokeEllipse(in: CGRect(x: brush.x - radius, y: brush.y - radius, width: radius * 2, height: radius * 2))
     }

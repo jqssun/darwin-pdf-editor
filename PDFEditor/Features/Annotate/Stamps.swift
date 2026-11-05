@@ -1,5 +1,9 @@
-import AppKit
 import CoreText
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 struct StampStyle: Codable, Hashable {
     enum Shape: String, Codable {
@@ -132,20 +136,18 @@ struct StampStyle: Codable, Hashable {
         context.restoreGState()
     }
 
-    func image(height: CGFloat) -> NSImage {
+    func image(height: CGFloat) -> PlatformImage {
         let size = size(at: Date())
         let scale = height / size.height
-        return NSImage(size: CGSize(width: size.width * scale, height: height), flipped: false) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+        return .drawn(CGSize(width: size.width * scale, height: height)) { context, _ in
             context.scaleBy(x: scale, y: scale)
             draw(in: CGRect(origin: .zero, size: size), context: context, date: Date())
-            return true
         }
     }
 
-    private func _fonts(height: CGFloat) -> [NSFont] {
+    private func _fonts(height: CGFloat) -> [PlatformFont] {
         let sizes: [CGFloat] = date || time ? [0.36, 0.2] : [0.5]
-        return sizes.map { NSFont(name: "Helvetica-Bold", size: height * $0) ?? .boldSystemFont(ofSize: height * $0) }
+        return sizes.map { PlatformFont(name: "Helvetica-Bold", size: height * $0) ?? .boldSystemFont(ofSize: height * $0) }
     }
 
     private func _path(_ rect: CGRect) -> CGPath {
@@ -325,8 +327,12 @@ final class StampTool: AnnotatingTool {
         nil
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {}

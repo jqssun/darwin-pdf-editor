@@ -1,4 +1,5 @@
-import AppKit
+import CoreText
+import Foundation
 
 enum FontResource {
     static let standard: Set = [
@@ -46,14 +47,14 @@ enum FontResource {
         }
     }
 
-    private static func _advance(_ text: String?, in font: NSFont) -> Double {
+    private static func _advance(_ text: String?, in font: PlatformFont) -> Double {
         guard let units = text.map({ Array($0.utf16) }), !units.isEmpty else { return 0 }
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
         guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count) else { return 0 }
         return CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, nil, glyphs.count)
     }
 
-    private static func _descriptor(_ font: NSFont, name: String, symbolic: Bool) -> [String: PDFValue] {
+    private static func _descriptor(_ font: PlatformFont, name: String, symbolic: Bool) -> [String: PDFValue] {
         let traits = CTFontGetSymbolicTraits(font)
         let style = traits.rawValue & CTFontSymbolicTraits.traitClassMask.rawValue
         let serifs: [CTFontStylisticClass] = [

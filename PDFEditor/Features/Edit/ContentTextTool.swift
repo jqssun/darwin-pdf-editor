@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class ContentTextTool: NSObject, PageTool {
@@ -26,8 +30,12 @@ final class ContentTextTool: NSObject, PageTool {
         self.session = session
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .iBeam
+    }
+
+    var creates: Bool {
+        false
     }
 
     var undo: UndoManager? {
@@ -42,7 +50,7 @@ final class ContentTextTool: NSObject, PageTool {
         editing?.place.vertical ?? false
     }
 
-    func hover(_ hit: PageHit?, editor: DocumentEditor) -> NSCursor? {
+    func hover(_ hit: PageHit?, editor: DocumentEditor) -> Cursor? {
         if let gesture { return _cursor(for: gesture) }
         _highlight(hit)
         guard let hit else { return nil }
@@ -52,6 +60,11 @@ final class ContentTextTool: NSObject, PageTool {
             if editing.outer.contains(editing.local(hit.point)) { return editing.focused ? .openHand : .arrow }
         }
         return _block(at: hit) == nil && _near(hit) != nil ? .arrow : nil
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        guard let editing else { return true }
+        return editing.page == hit.page && editing.owns(hit.point) || _block(at: hit) != nil || _near(hit) != nil
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -136,16 +149,16 @@ final class ContentTextTool: NSObject, PageTool {
         }
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
         guard let editing, !editing.focused else { return false }
-        if let step = KeyBindings.nudges[selector] {
+        if let step = KeyCommand.nudges[key] {
             _nudge(step)
             return true
         }
-        switch selector {
-        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)): _delete(String(localized: "Delete"))
-        case #selector(NSResponder.cancelOperation(_:)): commit()
-        case #selector(NSResponder.insertNewline(_:)): _focus(editing.view.string.utf16.count)
+        switch key {
+        case .deleteBackward, .deleteForward: _delete(String(localized: "Delete"))
+        case .cancel: commit()
+        case .newline: _focus(editing.string.utf16.count)
         default: return false
         }
         return true
@@ -181,36 +194,34 @@ final class ContentTextTool: NSObject, PageTool {
         cover?.draw(over: block.glyphs.reduce(CGRect.null) { $0.union($1.bounds) }.insetBy(dx: -margin, dy: -margin), in: context)
     }
 
-    func menu(for hit: PageHit, editor: DocumentEditor) -> NSMenu? {
+    func menu(for hit: PageHit, editor: DocumentEditor) -> [MenuNode] {
         if editing.map({ $0.page != hit.page || !$0.owns(hit.point) }) ?? true {
             commit()
             if let block = _block(at: hit) ?? _near(hit) { _open(block, hit: hit, focus: false) }
         }
-        let menu = NSMenu()
         if let editing {
-            let index = editing.frame.contains(editing.local(hit.point)) ? editing.index(at: hit.point) : editing.view.string.utf16.count
+            let index = editing.frame.contains(editing.local(hit.point)) ? editing.index(at: hit.point) : editing.string.utf16.count
             let vertical = editing.place.vertical
-            menu.items = [
-                ActionItem(String(localized: "Edit")) { [weak self] in self?._focus(index) },
-                .separator(),
-                ActionItem(String(localized: "Rotate Left")) { [weak self] in self?.rotate(left: true) },
-                ActionItem(String(localized: "Rotate Right")) { [weak self] in self?.rotate(left: false) },
-                ActionItem(String(localized: "Vertical Text"), checked: vertical) { [weak self] in self?.orient(vertical: !vertical) },
-                .separator(),
-                ActionItem(String(localized: "Cut")) { [weak self] in self?.perform(.cut, editor: editor) },
-                ActionItem(String(localized: "Copy")) { [weak self] in self?._copy() },
-                ActionItem(String(localized: "Delete")) { [weak self] in self?._delete(String(localized: "Delete")) }
+            return [
+                .action(String(localized: "Edit")) { [weak self] in self?._focus(index) },
+                .divider,
+                .action(String(localized: "Rotate Left")) { [weak self] in self?.rotate(left: true) },
+                .action(String(localized: "Rotate Right")) { [weak self] in self?.rotate(left: false) },
+                .action(String(localized: "Vertical Text"), checked: vertical) { [weak self] in self?.orient(vertical: !vertical) },
+                .divider,
+                .action(String(localized: "Cut")) { [weak self] in self?.perform(.cut, editor: editor) },
+                .action(String(localized: "Copy")) { [weak self] in self?._copy() },
+                .action(String(localized: "Delete")) { [weak self] in self?._delete(String(localized: "Delete")) }
             ]
         } else {
-            menu.items = session.pasteItems(on: hit.index, at: hit.point)
+            return session.pasteItems(on: hit.index, at: hit.point)
         }
-        return menu.items.isEmpty ? nil : menu
     }
 
     func can(_ command: PageCommand, editor: DocumentEditor) -> Bool {
         switch command {
         case .paste, .pasteAndMatchStyle: !isEditing && session.canPaste(matchingStyle: command == .pasteAndMatchStyle)
-        case .duplicate: editing?.view.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        case .duplicate: editing?.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         case .cut, .copy, .delete: editing?.focused == false
         case .selectAll: false
         }
@@ -291,7 +302,7 @@ final class ContentTextTool: NSObject, PageTool {
         }
     }
 
-    private func _cursor(for gesture: Gesture) -> NSCursor {
+    private func _cursor(for gesture: Gesture) -> Cursor {
         switch gesture {
         case .add, .turn: .crosshair
         case let .frame(drag, _, _, _): drag.handle == nil ? .closedHand : editing?.resizeCursor ?? .arrow
@@ -369,12 +380,12 @@ final class ContentTextTool: NSObject, PageTool {
 
     private func _refocus() {
         guard let editing, editing.focused else { return }
-        editing.view.window?.makeFirstResponder(editing.view)
+        editing.view.takeFocus()
     }
 
     private func _copy() {
         guard let editing else { return }
-        ContentClipboard.write(editing.text, width: editing.place.width, to: session.pasteboard)
+        ContentClipboard.write(editing.text, width: editing.place.width)
     }
 
     private func _delete(_ name: String) {
@@ -422,7 +433,7 @@ final class ContentTextTool: NSObject, PageTool {
         cover = block.flatMap { block in PageCover(hit.page) { try ContentEditing.without(block.glyphs, in: content) } }
         let box = ContentTextBox(block, hit: hit, place: place, content: content, typing: session.typing.attributes)
         host.host(box.canvas, over: hit.page.cropBox, page: hit.index)
-        box.view.delegate = self
+        _attach(box)
         box.canvas.onDetach = { [weak self] in self?.commit() }
         let geometry = PageGeometry(page: hit.page, zoom: hit.zoom)
         box.canvas.passes = { [weak self] in
@@ -445,12 +456,28 @@ final class ContentTextTool: NSObject, PageTool {
         guard let editing, editing.layout() else { return }
         session.editor.redraw(page: editing.index)
     }
-}
 
-extension ContentTextTool: NSTextViewDelegate {
-    func textDidChange(_ notification: Notification) {
+    private func _typed() {
         dirty = true
         _layout()
+    }
+
+    private func _substitute(_ text: String?, for font: Any?) -> PlatformFont? {
+        guard let text, !text.isEmpty, let font = font as? PlatformFont, !FontResolver.canDisplay(text, with: font) else { return nil }
+        let named = FontResolver.font(named: font.fontName, size: font.pointSize)
+        return named.flatMap { FontResolver.canDisplay(text, with: $0) ? $0 : nil }
+            ?? PlatformFont(name: EditSettings.defaultFontName, size: font.pointSize)
+    }
+}
+
+#if os(macOS)
+extension ContentTextTool: NSTextViewDelegate {
+    private func _attach(_ box: ContentTextBox) {
+        box.view.delegate = self
+    }
+
+    func textDidChange(_ notification: Notification) {
+        _typed()
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -458,20 +485,12 @@ extension ContentTextTool: NSTextViewDelegate {
     }
 
     func textView(_ view: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
-        guard let text, !text.isEmpty, let font = view.typingAttributes[.font] as? NSFont,
-              !FontResolver.canDisplay(text, with: font) else { return true }
-        let named = FontResolver.font(named: font.fontName, size: font.pointSize)
-        if let substitute = named.flatMap({ FontResolver.canDisplay(text, with: $0) ? $0 : nil }) ?? NSFont(
-            name: EditSettings.defaultFontName,
-            size: font.pointSize
-        ) {
-            view.typingAttributes[.font] = substitute
-        }
+        if let font = _substitute(text, for: view.typingAttributes[.font]) { view.typingAttributes[.font] = font }
         return true
     }
 
     func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        guard KeyCommand(selector) == .cancel else { return false }
         commit()
         return true
     }
@@ -480,3 +499,24 @@ extension ContentTextTool: NSTextViewDelegate {
         editing?.undo
     }
 }
+#else
+extension ContentTextTool: UITextViewDelegate {
+    private func _attach(_ box: ContentTextBox) {
+        box.view.delegate = self
+        box.view.onCancel = { [weak self] in self?.commit() }
+    }
+
+    func textViewDidChange(_ view: UITextView) {
+        _typed()
+    }
+
+    func textViewDidChangeSelection(_ view: UITextView) {
+        _sync()
+    }
+
+    func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        if let font = _substitute(text, for: view.typingAttributes[.font]) { view.typingAttributes[.font] = font }
+        return true
+    }
+}
+#endif

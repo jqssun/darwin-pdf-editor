@@ -1,4 +1,9 @@
+import QuartzCore
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class Magnifier {
@@ -8,7 +13,11 @@ final class Magnifier {
     private static let reach: CGFloat = 20
 
     private unowned let view: DocumentView
+    #if os(macOS)
     private var panel: NSPanel?
+    #else
+    private var lens: LensView?
+    #endif
     private var spot = CGPoint.zero
     private var center = CGPoint.zero
     private var size = area
@@ -23,33 +32,17 @@ final class Magnifier {
     }
 
     var isShown: Bool {
-        panel != nil
+        _lens != nil
     }
 
     func show(_ shown: Bool) {
         guard shown != isShown else { return }
         if shown { _open() } else { _close() }
-        view.window?.invalidateCursorRects(for: view)
+        view.cursorChanged()
     }
 
     func refresh() {
         if isShown { _update() }
-    }
-
-    func press(_ event: NSEvent) -> Bool {
-        guard isShown, let point = _point(event), _frame.contains(point) else { return false }
-        grab = CGVector(dx: spot.x - point.x, dy: spot.y - point.y)
-        return true
-    }
-
-    func drag(_ event: NSEvent) -> Bool {
-        guard let grab, let point = _point(event) else { return false }
-        spot = CGPoint(x: point.x + grab.dx, y: point.y + grab.dy)
-        _update()
-        if link == nil, _overhang != .zero {
-            link = FrameLink(view) { [weak self] in self?._autoscroll() }
-        }
-        return true
     }
 
     func release() -> Bool {
@@ -59,11 +52,10 @@ final class Magnifier {
         return true
     }
 
-    func key(_ event: NSEvent) -> Bool {
-        guard isShown, event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-              let model = view.model else { return false }
+    func key(_ characters: String, modifiers: KeyModifiers) -> Bool {
+        guard isShown, modifiers.isDisjoint(with: [.command, .control, .option]), let model = view.model else { return false }
         let step: CGFloat
-        switch event.charactersIgnoringModifiers ?? "" {
+        switch characters {
         case "\u{1b}":
             model.magnifies = false
             return true
@@ -75,26 +67,28 @@ final class Magnifier {
         return true
     }
 
-    func magnify(_ event: NSEvent) -> Bool {
-        guard isShown, let model = view.model else { return false }
-        if event.phase == .began {
-            guard let point = _point(event), _frame.contains(point) else { return false }
-            pinch = (model.magnifierLevel, 0)
-            return true
-        }
-        guard var pinch else { return false }
-        pinch.sum += event.magnification
-        self.pinch = event.phase.contains(.ended) || event.phase.contains(.cancelled) ? nil : pinch
-        _setLevel(pinch.level * (pinch.sum >= 0 ? 1 + pinch.sum : 1 / (1 - pinch.sum)))
-        return true
+    private var _lens: LensView? {
+        #if os(macOS)
+        return panel?.contentView as? LensView
+        #else
+        return lens
+        #endif
     }
 
-    private var _scroll: NSScrollView? {
-        view.enclosingScrollView
+    private var _space: PlatformView? {
+        #if os(macOS)
+        return view.scroller
+        #else
+        return view.window
+        #endif
     }
 
     private var _clip: CGRect? {
-        _scroll?.contentView.frame
+        #if os(macOS)
+        return view.scroller?.contentView.frame
+        #else
+        return view.scroller.map { $0.convert($0.bounds, to: nil) }
+        #endif
     }
 
     private var _level: CGFloat {
@@ -117,41 +111,32 @@ final class Magnifier {
         return CGVector(dx: spot.x - inside.x, dy: spot.y - inside.y)
     }
 
-    private func _point(_ event: NSEvent) -> CGPoint? {
-        _scroll?.convert(event.locationInWindow, from: nil)
+    private func _press(at point: CGPoint) -> Bool {
+        guard isShown, _frame.contains(point) else { return false }
+        grab = CGVector(dx: spot.x - point.x, dy: spot.y - point.y)
+        return true
     }
 
-    private func _open() {
-        guard let window = view.window, let clip = _clip else { return }
-        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.ignoresMouseEvents = true
-        panel.animationBehavior = .none
-        panel.contentView = LensView()
-        self.panel = panel
+    private func _drag(to point: CGPoint) -> Bool {
+        guard let grab else { return false }
+        spot = CGPoint(x: point.x + grab.dx, y: point.y + grab.dy)
+        _update()
+        if link == nil, _overhang != .zero {
+            link = FrameLink(view) { [weak self] in self?._autoscroll() }
+        }
+        return true
+    }
+
+    private func _start(in clip: CGRect) {
         spot = CGPoint(x: clip.midX, y: clip.midY)
         size = Self.area
         _update(animated: false)
-        window.addChildWindow(panel, ordered: .above)
     }
 
-    private func _close() {
-        guard let panel else { return }
-        self.panel = nil
+    private func _closed() {
         grab = nil
         pinch = nil
         _stopScroll()
-        Task {
-            await NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.25
-                panel.animator().alphaValue = 0
-            }
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
-        }
     }
 
     private func _setLevel(_ level: CGFloat) {
@@ -160,27 +145,18 @@ final class Magnifier {
     }
 
     private func _update(animated: Bool = true) {
-        guard let panel, let scroll = _scroll, let clip = _clip, let window = view.window else { return }
+        guard isShown, let space = _space, let clip = _clip, view.window != nil else { return }
         spot = spot.clamped(in: clip.insetBy(dx: -Self.reach, dy: -Self.reach))
-        let (x, next) = _fit(in: scroll)
+        let (x, next) = _fit(in: space)
         let resized = next != size
         center = CGPoint(x: x, y: spot.y)
         size = next
-        let frame = window.convertToScreen(scroll.convert(_frame, to: nil))
-        if animated, resized {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.1
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(frame, display: true)
-            }
-        } else {
-            panel.setFrame(frame, display: true)
-        }
+        _place(animated: animated && resized)
         _render()
     }
 
-    private func _fit(in scroll: NSScrollView) -> (CGFloat, CGSize) {
-        let point = view.convert(spot, from: scroll)
+    private func _fit(in space: PlatformView) -> (CGFloat, CGSize) {
+        let point = view.convert(spot, from: space)
         guard let editor = view.model?.editor, let index = PageLayout.frameIndex(at: point, frames: view.frames) else {
             return (spot.x, Self.area)
         }
@@ -195,7 +171,7 @@ final class Magnifier {
         else {
             return (spot.x, size.width < 0.0001 || size.height < 0.0001 ? Self.area : size)
         }
-        let region = scroll.convert(geometry.viewRect(bounds).offsetBy(dx: frame.rect.minX, dy: frame.rect.minY), from: view)
+        let region = space.convert(geometry.viewRect(bounds).offsetBy(dx: frame.rect.minX, dy: frame.rect.minY), from: view)
         let width = CGSize(width: max(region.width + 20, 50), height: Self.area.height)
         let half = region.width / 2
         let dx = spot.x - region.midX
@@ -208,15 +184,17 @@ final class Magnifier {
     }
 
     private func _autoscroll() {
-        guard let scroll = _scroll else { return _stopScroll() }
+        guard let scroll = view.scroller else { return _stopScroll() }
         let overhang = _overhang
         guard overhang != .zero else { return _stopScroll() }
         let step = { (value: CGFloat) in min(max(value / 7, -40), 40) }
-        let clip = scroll.contentView
-        let origin = clip.bounds.origin
-        let target = CGPoint(x: origin.x + step(overhang.dx), y: origin.y + step(clip.isFlipped ? -overhang.dy : overhang.dy))
-        clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: target, size: clip.bounds.size)).origin)
-        scroll.reflectScrolledClipView(clip)
+        let origin = scroll.clip.origin
+        #if os(macOS)
+        let dy = scroll.contentView.isFlipped ? -overhang.dy : overhang.dy
+        #else
+        let dy = overhang.dy
+        #endif
+        scroll.scrollClip(to: CGPoint(x: origin.x + step(overhang.dx), y: origin.y + step(dy)))
     }
 
     private func _stopScroll() {
@@ -225,15 +203,14 @@ final class Magnifier {
     }
 
     private func _render() {
-        guard let lens = panel?.contentView as? LensView, let scroll = _scroll, let model = view.model, let file = model.file,
-              let window = view.window else { return }
+        guard let lens = _lens, let space = _space, let model = view.model, let file = model.file, view.window != nil else { return }
         guard !rendering else {
             stale = true
             return
         }
         let level = _level
-        let scale = window.backingScaleFactor
-        let middle = view.convert(center, from: scroll)
+        let scale = view.backingScale
+        let middle = view.convert(center, from: space)
         let area = CGRect(
             x: (middle.x - size.width / 2).rounded(),
             y: (middle.y - size.height / 2).rounded(),
@@ -260,7 +237,9 @@ final class Magnifier {
             guard let self else { return }
             rendering = false
             lens.show(_compose(pieces, images: images, area: area, level: level, scale: scale))
+            #if os(macOS)
             panel?.invalidateShadow()
+            #endif
             if stale {
                 stale = false
                 _render()
@@ -305,19 +284,161 @@ final class Magnifier {
     }
 }
 
-private final class LensView: NSView {
+#if os(macOS)
+extension Magnifier {
+    func press(_ event: NSEvent) -> Bool {
+        _point(event).map(_press) ?? false
+    }
+
+    func drag(_ event: NSEvent) -> Bool {
+        _point(event).map(_drag) ?? false
+    }
+
+    func key(_ event: NSEvent) -> Bool {
+        key(event.charactersIgnoringModifiers ?? "", modifiers: KeyModifiers(event.modifierFlags))
+    }
+
+    func magnify(_ event: NSEvent) -> Bool {
+        guard isShown, let model = view.model else { return false }
+        if event.phase == .began {
+            guard let point = _point(event), _frame.contains(point) else { return false }
+            pinch = (model.magnifierLevel, 0)
+            return true
+        }
+        guard var pinch else { return false }
+        pinch.sum += event.magnification
+        self.pinch = event.phase.contains(.ended) || event.phase.contains(.cancelled) ? nil : pinch
+        _setLevel(pinch.level * (pinch.sum >= 0 ? 1 + pinch.sum : 1 / (1 - pinch.sum)))
+        return true
+    }
+
+    private func _point(_ event: NSEvent) -> CGPoint? {
+        _space?.convert(event.locationInWindow, from: nil)
+    }
+
+    private func _open() {
+        guard let window = view.window, let clip = _clip else { return }
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.animationBehavior = .none
+        panel.contentView = LensView()
+        self.panel = panel
+        _start(in: clip)
+        window.addChildWindow(panel, ordered: .above)
+    }
+
+    private func _close() {
+        guard let panel else { return }
+        self.panel = nil
+        _closed()
+        Task {
+            await NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                panel.animator().alphaValue = 0
+            }
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+    }
+
+    private func _place(animated: Bool) {
+        guard let panel, let space = _space, let window = view.window else { return }
+        let frame = window.convertToScreen(space.convert(_frame, to: nil))
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.1
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        } else {
+            panel.setFrame(frame, display: true)
+        }
+    }
+}
+#else
+extension Magnifier {
+    fileprivate func pan(_ gesture: UIPanGestureRecognizer) {
+        guard let space = _space else { return }
+        let point = gesture.location(in: space)
+        switch gesture.state {
+        case .began: _ = _press(at: point)
+        case .changed: _ = _drag(to: point)
+        default: _ = release()
+        }
+    }
+
+    fileprivate func pinch(_ gesture: UIPinchGestureRecognizer) {
+        guard let model = view.model else { return }
+        switch gesture.state {
+        case .began:
+            pinch = (model.magnifierLevel, 0)
+        case .changed:
+            if let pinch { _setLevel(pinch.level * gesture.scale) }
+        default:
+            pinch = nil
+        }
+    }
+
+    private func _open() {
+        guard let space = _space, let clip = _clip else { return }
+        let lens = LensView()
+        lens.owner = self
+        space.addSubview(lens)
+        self.lens = lens
+        _start(in: clip)
+    }
+
+    private func _close() {
+        guard let lens else { return }
+        self.lens = nil
+        _closed()
+        UIView.animate(withDuration: 0.25, animations: { lens.alpha = 0 }, completion: { _ in lens.removeFromSuperview() })
+    }
+
+    private func _place(animated: Bool) {
+        guard let lens else { return }
+        let frame = _frame
+        guard animated else { return lens.frame = frame }
+        UIView.animate(withDuration: 0.1, delay: 0, options: .curveEaseOut) { lens.frame = frame }
+    }
+}
+#endif
+
+private final class LensView: PlatformView {
     private let content = BitmapView()
     private let ring = LensRing()
+    #if os(iOS)
+    private let clip = UIView()
+    weak var owner: Magnifier?
+    #endif
 
-    override init(frame frameRect: NSRect) {
+    override init(frame frameRect: CGRect) {
         super.init(frame: frameRect)
+        #if os(macOS)
         wantsLayer = true
         layer?.cornerRadius = 7.5
         layer?.masksToBounds = true
+        let host: NSView = self
+        #else
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.3
+        layer.shadowRadius = 8
+        layer.shadowOffset = CGSize(width: 0, height: 3)
+        clip.layer.cornerRadius = 7.5
+        clip.layer.masksToBounds = true
+        fill(clip)
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(_pan(_:))))
+        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(_pinch(_:))))
+        let host: UIView = clip
+        #endif
         content.gravity = .center
         for view in [content, ring] {
             view.autoresizingMask = [.width, .height]
-            addSubview(view)
+            host.addSubview(view)
         }
     }
 
@@ -325,6 +446,7 @@ private final class LensView: NSView {
         nil
     }
 
+    #if os(macOS)
     override var wantsUpdateLayer: Bool {
         true
     }
@@ -332,29 +454,63 @@ private final class LensView: NSView {
     override func updateLayer() {
         layer?.backgroundColor = Theme.current.gap.cgColor
     }
+    #else
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 7.5, cornerHeight: 7.5, transform: nil)
+    }
+
+    @objc private func _pan(_ gesture: UIPanGestureRecognizer) {
+        owner?.pan(gesture)
+    }
+
+    @objc private func _pinch(_ gesture: UIPinchGestureRecognizer) {
+        owner?.pinch(gesture)
+    }
+    #endif
 
     func show(_ image: CGImage?) {
+        #if os(macOS)
         content.contentFilters = Theme.current.filters
+        #else
+        content.theme = Theme.current
+        clip.backgroundColor = Theme.current.gap
+        #endif
         content.image = image
         needsDisplay = true
     }
 }
 
-private final class LensRing: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 2.5, dy: 2.5), xRadius: 5, yRadius: 5)
-        NSColor.black.setStroke()
+private final class LensRing: PlatformView {
+    #if os(iOS)
+    override init(frame frameRect: CGRect) {
+        super.init(frame: frameRect)
+        isOpaque = false
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+    #endif
+
+    override func draw(_ dirtyRect: CGRect) {
+        let path = PlatformBezierPath(roundedRect: bounds.insetBy(dx: 2.5, dy: 2.5), xRadius: 5, yRadius: 5)
+        PlatformColor.black.setStroke()
         path.lineWidth = 5
         path.stroke()
-        NSColor(srgbRed: 238 / 255, green: 237 / 255, blue: 242 / 255, alpha: 1).setStroke()
+        PlatformColor(srgbRed: 238 / 255, green: 237 / 255, blue: 242 / 255, alpha: 1).setStroke()
         path.lineWidth = 3
         path.stroke()
     }
 }
 
+#if os(macOS)
 extension NSCursor {
     @MainActor static let invisible = NSCursor(
         image: NSImage(size: NSSize(width: 1, height: 1), flipped: false) { _ in true },
         hotSpot: .zero
     )
 }
+#endif

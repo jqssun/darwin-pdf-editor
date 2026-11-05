@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 
 enum FrameHandle: CaseIterable {
     case minXMinY, midXMinY, maxXMinY, maxXMidY, maxXMaxY, midXMaxY, minXMaxY, minXMidY
@@ -26,8 +26,8 @@ enum FrameHandle: CaseIterable {
     }
 
     private static func _style(_ zoom: CGFloat, _ context: CGContext) {
-        context.setStrokeColor(NSColor.controlAccentColor.cgColor)
-        context.setFillColor(NSColor.white.cgColor)
+        context.setStrokeColor(PlatformColor.accent.cgColor)
+        context.setFillColor(PlatformColor.white.cgColor)
         context.setLineWidth(1 / zoom)
     }
 
@@ -135,7 +135,7 @@ struct FrameDrag {
         return CGRect(origin: rect.origin, size: CGSize(width: max(rect.width, 1), height: max(rect.height, 1)))
     }
 
-    func resize(_ aspect: (locked: Bool, ratio: CGFloat?), to point: CGPoint, flags: NSEvent.ModifierFlags) -> CGRect {
+    func resize(_ aspect: (locked: Bool, ratio: CGFloat?), to point: CGPoint, flags: KeyModifiers) -> CGRect {
         let natural = aspect.ratio ?? original.width / max(original.height, 1)
         return resize(to: point, ratio: flags.contains(.shift) != aspect.locked ? natural : nil, centered: flags.contains(.option))
     }
@@ -195,7 +195,7 @@ struct FrameSnap {
     static func draw(_ guides: [(CGPoint, CGPoint)], zoom: CGFloat, in context: CGContext) {
         guard !guides.isEmpty else { return }
         context.saveGState()
-        context.setStrokeColor(NSColor.systemRed.cgColor)
+        context.setStrokeColor(PlatformColor.systemRed.cgColor)
         context.setLineWidth(1 / zoom)
         context.strokeLineSegments(between: guides.flatMap { [$0.0, $0.1] })
         context.restoreGState()
@@ -230,7 +230,7 @@ private extension CGRect {
 
 extension FrameHandle {
     @MainActor
-    func cursor(on page: Page) -> NSCursor {
+    func cursor(on page: Page) -> Cursor {
         let spot = point(on: CGRect(x: -1, y: -1, width: 2, height: 2))
         let geometry = PageGeometry(page: page, zoom: 1)
         let tip = geometry.viewPoint(spot)
@@ -239,9 +239,18 @@ extension FrameHandle {
     }
 }
 
+extension CGVector {
+    var sector: Int {
+        (Int((atan2(dy, dx) / (.pi / 4)).rounded()) % 4 + 4) % 4
+    }
+}
+
+#if os(macOS)
+import AppKit
+
 extension NSCursor {
-    static func resize(along axis: CGVector) -> NSCursor {
-        let sector = (Int((atan2(axis.dy, axis.dx) / (.pi / 4)).rounded()) % 4 + 4) % 4
+    static func resize(along axis: CGVector) -> Cursor {
+        let sector = axis.sector
         if #available(macOS 15, *) {
             let positions: [FrameResizePosition] = [.right, .bottomRight, .bottom, .topRight]
             return .frameResize(position: positions[sector], directions: .all)
@@ -249,3 +258,4 @@ extension NSCursor {
         return sector == 2 ? .resizeUpDown : .resizeLeftRight
     }
 }
+#endif

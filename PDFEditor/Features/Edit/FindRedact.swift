@@ -1,11 +1,17 @@
-import AppKit
 import PDFKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 @MainActor
 enum FindRedact {
     static func present(_ editor: DocumentEditor) {
+        #if os(macOS)
         let name = (NSApp.keyWindow ?? NSApp.mainWindow)?.title ?? ""
+        #else
+        let name = ReaderController.main?.model.fileName ?? ""
+        #endif
         Sheet.present { FindRedactView(editor: editor, name: name, close: $0) }
     }
 
@@ -47,14 +53,19 @@ private struct FindRedactView: View {
             .disabled(working)
         }
         .padding(20)
-        .frame(width: 420)
+        .sheetWidth(420)
+        #if os(iOS)
+        .textFieldStyle(.roundedBorder)
+        #endif
     }
 
     private func _run(_ style: RedactStyle) {
         if matches.isEmpty { matches = FindRedact.matches(query, in: editor.text) }
-        guard !matches.isEmpty else { return NSSound.beep() }
+        guard !matches.isEmpty else { return Platform.beep() }
         working = true
-        editor.session(EditSession.self).redact(matches, text: true, style: style)
-        close()
+        Task {
+            await editor.session(EditSession.self).redact(matches, text: true, style: style)
+            close()
+        }
     }
 }

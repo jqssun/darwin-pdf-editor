@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 struct SignatureList: View {
@@ -17,8 +16,8 @@ struct SignatureList: View {
     private static func _present(extra: [MenuNode] = [], pick: @escaping (any Signature) -> Void) {
         Popover.show { close in
             let closing = extra.map { node -> MenuNode in
-                guard case let .action(title, enabled, run) = node else { return node }
-                return .action(title, enabled: enabled) {
+                guard case let .action(title, enabled, checked, run) = node else { return node }
+                return .action(title, enabled: enabled, checked: checked) {
                     close()
                     run()
                 }
@@ -57,7 +56,7 @@ struct SignatureList: View {
                 Button {
                     pick(signature)
                 } label: {
-                    Image(nsImage: signature.thumbnail(height: 44))
+                    Image(platformImage: signature.thumbnail(height: 44))
                         .frame(maxWidth: .infinity, minHeight: 52)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
                 }
@@ -79,7 +78,7 @@ struct SignatureList: View {
     }
 
     private func _create(saving: Bool) {
-        SignatureEditorPanel.run(in: NSApp.mainWindow) { signature in
+        SignatureEditorPanel.run { signature in
             if saving {
                 store.add(signature)
             }
@@ -88,7 +87,7 @@ struct SignatureList: View {
     }
 
     private func _edit(_ signature: any Signature) {
-        SignatureEditorPanel.run(in: NSApp.mainWindow, editing: signature) { edited in
+        SignatureEditorPanel.run(editing: signature) { edited in
             store.replace(signature, with: edited)
         }
     }

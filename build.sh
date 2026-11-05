@@ -17,3 +17,20 @@ xcodebuild \
 
 codesign --force --sign - "$DERIVED/Build/Products/Release/$APP"
 echo "Built $DERIVED/Build/Products/Release/$APP"
+
+xcodebuild \
+  -project "$PROJECT.xcodeproj" \
+  -scheme "$PROJECT" \
+  -configuration Release \
+  -destination "generic/platform=iOS" \
+  -derivedDataPath "$DERIVED" \
+  CODE_SIGNING_ALLOWED=NO \
+  build | xcbeautify
+
+PAYLOAD=".build/Payload"
+rm -rf "$PAYLOAD" ".build/$PROJECT.ipa"
+mkdir -p "$PAYLOAD"
+cp -R "$DERIVED/Build/Products/Release-iphoneos/$APP" "$PAYLOAD/"
+(cd .build && zip -qry "$PROJECT.ipa" Payload)
+rm -rf "$PAYLOAD"
+echo "Built .build/$PROJECT.ipa"

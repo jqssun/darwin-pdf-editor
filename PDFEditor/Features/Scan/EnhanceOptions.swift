@@ -4,7 +4,7 @@ struct EnhanceOptions: View {
     @ObservedObject var session: ScanSession
 
     var body: some View {
-        Picker("Color Filter", selection: $session.enhance.filter) {
+        MenuPicker("Color Filter", selection: $session.enhance.filter) {
             ForEach(ColorFilter.allCases) { filter in
                 Text(filter.title).tag(filter)
             }
@@ -16,7 +16,7 @@ struct EnhanceOptions: View {
             .help("Distortion - visual artifacts in scanned image like shadows or bends")
         HStack {
             Toggle("Set Page Size", isOn: $session.sizing)
-            Picker("Page Size", selection: $session.paper) {
+            MenuPicker("Page Size", selection: $session.paper) {
                 ForEach(Array(PaperSize.groups.enumerated()), id: \.offset) { index, group in
                     if index > 0 { Divider() }
                     ForEach(group) { paper in

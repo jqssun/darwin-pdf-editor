@@ -1,4 +1,5 @@
-import AppKit
+import CoreGraphics
+import Foundation
 
 enum AKExtras {
     static let key = "AAPL:AKExtras"

@@ -1,4 +1,5 @@
-import AppKit
+import CoreGraphics
+import Foundation
 
 struct AKAnnotation: Equatable {
     enum Field: Equatable {
@@ -85,10 +86,16 @@ struct AKAnnotation: Equatable {
     var name: String
     var fields: [String: Field]
 
+    #if os(macOS)
+    private static let _platform = 1
+    #else
+    private static let _platform = 2
+    #endif
+
     init(_ kind: Kind) {
         name = kind.rawValue
         fields = [
-            "akVers": .int(2), "akPlat": .int(1), "UUID": .text(UUID().uuidString), "AKIsFormFieldKey": .bool(false),
+            "akVers": .int(2), "akPlat": .int(Self._platform), "UUID": .text(UUID().uuidString), "AKIsFormFieldKey": .bool(false),
             "editsDisableAppearanceOverride": .bool(true), "formContentType": .int(0), "hasShadow": .bool(false),
             "originalExifOrientation": .int(0), "originalModelBaseScaleFactor": .real(1), "shouldUsePlaceholderText": .bool(true),
             "textIsClipped": .bool(false), "textIsFixedWidth": .bool(kind.fixesText), "textIsFixedHeight": .bool(kind.fixesText)

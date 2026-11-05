@@ -1,5 +1,4 @@
 import Foundation
-import os
 import PDFKit
 
 struct SearchHit {
@@ -28,19 +27,19 @@ private final class _Job: Sendable {
         var done: [Int: [SearchHit]] = [:]
         var emitted = 0
         var ready: [SearchHit] = []
-        var sent: ContinuousClock.Instant?
+        var sent: TimeInterval?
         var cancelled = false
     }
 
     private static let chunk = 4
     private static let renew = 32
-    private static let interval = Duration.milliseconds(200)
+    private static let interval: TimeInterval = 0.2
 
     private let data: Data
     private let password: String
     private let terms: [String]
     private let sink: AsyncStream<[SearchHit]>.Continuation
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = _Locked(State())
 
     init(data: Data, password: String, terms: [String], sink: AsyncStream<[SearchHit]>.Continuation) {
         self.data = data
@@ -88,10 +87,10 @@ private final class _Job: Sendable {
     }
 
     private func _take(_ chunks: Int) -> Int? {
-        state.withLock {
-            guard !$0.cancelled, $0.next < chunks else { return nil }
-            defer { $0.next += 1 }
-            return $0.next
+        state.withLock { state in
+            guard !state.cancelled, state.next < chunks else { return nil }
+            defer { state.next += 1 }
+            return state.next
         }
     }
 
@@ -103,7 +102,7 @@ private final class _Job: Sendable {
     }
 
     private func _done(_ chunk: Int, _ hits: [SearchHit]) {
-        let now = ContinuousClock.now
+        let now = ProcessInfo.processInfo.systemUptime
         state.withLock { [sink] state in
             state.done[chunk] = hits
             while let next = state.done.removeValue(forKey: state.emitted) {
@@ -115,6 +114,21 @@ private final class _Job: Sendable {
             state.ready = []
             state.sent = now
         }
+    }
+}
+
+private final class _Locked<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
     }
 }
 

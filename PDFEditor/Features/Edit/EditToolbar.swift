@@ -38,6 +38,7 @@ private struct TextControls: View {
         }
         .pickerStyle(.segmented)
         .help("Hold Option to switch")
+        .formLabel("Edit By")
         TextStyleControls(style: TextStyle(
             family: Binding(get: { session.typing.font.familyName ?? "" }, set: { session.apply(.family($0)) }),
             size: Binding(get: { Double(session.typing.font.pointSize) }, set: { session.apply(.size(CGFloat(max(1, $0)))) }),
@@ -77,7 +78,7 @@ private struct ImageControls: View {
         } else {
             RotateControls { tool.rotate(left: $0) }
             Button { tool.startCrop() } label: { Label("Crop", systemImage: "crop") }
-            Button { tool.replace() } label: { Label("Replace", systemImage: "photo.badge.arrow.down") }
+            Button { Task { await tool.replace() } } label: { Label("Replace", systemImage: "photo.on.rectangle.angled") }
             Button { tool.delete() } label: { Label("Delete", systemImage: "trash") }
         }
     }
@@ -109,12 +110,15 @@ private struct LinkControls: View {
                 Text("Web").tag(true)
             }
             .pickerStyle(.segmented)
+            .formLabel("Link to")
             if web {
                 TextField("Web URL", text: $url)
                     .onSubmit { tool.link(to: url) }
+                    .formLabel("Web URL")
             } else {
                 TextField("Landing Page", value: $page, format: .number)
                     .onSubmit { tool.link(toPage: page - 1) }
+                    .formLabel("Landing Page")
                 Button(tool.picking ? "Select destination area" : "Select Destination") { tool.pickDestination() }
                     .help("Navigate through the PDF for the target page and select the destination area.")
                 Text(_summary).foregroundStyle(.secondary)
@@ -139,6 +143,7 @@ private struct RedactControls: View {
             Text("Blackout").help("Replaces selected sensitive content with black boxes").tag(RedactStyle.blackout)
         }
         .pickerStyle(.segmented)
+        .formLabel("Redact")
         Button("Find and Redact…") { FindRedact.present(session.editor) }
     }
 }

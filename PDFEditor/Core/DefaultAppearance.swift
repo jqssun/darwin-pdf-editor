@@ -1,4 +1,5 @@
-import AppKit
+import CoreGraphics
+import Foundation
 
 struct DefaultAppearance {
     static let standard = ["Helv": "Helvetica", "TiRo": "Times-Roman", "Cour": "Courier", "Symb": "Symbol", "ZaDb": "ZapfDingbats"]
@@ -49,7 +50,7 @@ struct DefaultAppearance {
         components = [color.r, color.g, color.b]
     }
 
-    func font(size: CGFloat, resources: PDFValue?, in store: PDFObjects) -> NSFont {
+    func font(size: CGFloat, resources: PDFValue?, in store: PDFObjects) -> PlatformFont {
         let base = store.lookup(resources, "Font", font, "BaseFont").name ?? Self.standard[font] ?? font
         return FontResolver.font(named: base, size: size) ?? .systemFont(ofSize: size)
     }

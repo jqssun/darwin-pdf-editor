@@ -1,61 +1,85 @@
+#if os(macOS)
 import AppKit
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
 enum SignatureEditorPanel {
-    static func run(
-        in window: NSWindow?,
-        editing: (any Signature)? = nil,
-        completion: @escaping (any Signature) -> Void
-    ) {
-        var sheet: NSWindow?
-        sheet = Sheet.show(SignatureEditor(editing: editing) { result in
-            sheet.map(Sheet.close)
+    static func run(editing: (any Signature)? = nil, completion: @escaping (any Signature) -> Void) {
+        var sheet: SheetHandle?
+        let view = SignatureEditor(editing: editing) { result in
+            sheet?.close()
             result.map(completion)
-        }, on: window)
+        }
+        #if os(macOS)
+        sheet = Sheet.show(view, on: NSApp.mainWindow)
+        #else
+        sheet = Sheet.show(view)
+        #endif
     }
 }
 
 enum SignatureFonts {
     static let names = ["SnellRoundhand", "BradleyHandITCTT-Bold", "SavoyeLetPlain", "Apple-Chancery", "Noteworthy-Light", "Zapfino"]
+        .filter { PlatformFont(name: $0, size: 13) != nil }
+
+    static func title(_ name: String) -> String {
+        #if os(macOS)
+        NSFont(name: name, size: 13)?.displayName ?? name
+        #else
+        CTFontCopyDisplayName(CTFontCreateWithName(name as CFString, 13, nil)) as String
+        #endif
+    }
 }
 
 @MainActor
 final class InkDraft: ObservableObject {
     let canvas = InkCanvas()
     @Published var isEmpty = true
+    #if os(macOS)
     @Published var tracking = false
+    #endif
 
     init() {
         canvas.onChange = { [weak self] in
             guard let self else { return }
             isEmpty = canvas.isEmpty
         }
+        #if os(macOS)
         canvas.onTrackpadEnd = { [weak self] in
             self?.tracking = false
         }
+        #endif
     }
 }
 
-struct InkCanvasView: NSViewRepresentable {
+struct InkCanvasView: PlatformViewRepresentable {
     let draft: InkDraft
 
+    #if os(macOS)
     func makeNSView(context: Context) -> InkCanvas {
         draft.canvas
     }
 
     func updateNSView(_ view: InkCanvas, context: Context) {}
+    #else
+    func makeUIView(context: Context) -> InkCanvas {
+        draft.canvas
+    }
+
+    func updateUIView(_ view: InkCanvas, context: Context) {}
+    #endif
 }
 
 struct SignatureEditor: View {
     enum Input: Hashable {
-        case keyboard, trackpad, mouse
+        case keyboard, trackpad, draw
     }
 
     let editing: (any Signature)?
     let finish: ((any Signature)?) -> Void
-    @State private var input = Input.mouse
+    @State private var input = Input.draw
     @State private var name = ""
     @State private var font = SignatureFonts.names[0]
     @State private var color = RGBA.black
@@ -68,17 +92,22 @@ struct SignatureEditor: View {
                 .font(.headline)
             Picker("Input", selection: $input) {
                 Text("Keyboard").tag(Input.keyboard)
+                #if os(macOS)
                 Text("Trackpad").tag(Input.trackpad)
-                Text("Mouse").tag(Input.mouse)
+                Text("Mouse").tag(Input.draw)
+                #else
+                Text("Draw").tag(Input.draw)
+                #endif
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .disabled(image != nil)
             pad
-                .frame(width: 480, height: 180)
+                .sheetWidth(480)
+                .frame(height: 180)
                 .background(Color.white)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Self._edge))
                 .onDrop(of: [.image, .fileURL], isTargeted: nil, perform: _drop)
             if image == nil, input != .keyboard, draft.isEmpty {
                 VStack(spacing: 4) {
@@ -97,9 +126,9 @@ struct SignatureEditor: View {
                     .help("Color")
                 }
                 if input == .keyboard, image == nil {
-                    Picker("Font", selection: $font) {
+                    MenuPicker("Font", selection: $font) {
                         ForEach(SignatureFonts.names, id: \.self) { name in
-                            Text(NSFont(name: name, size: 13)?.displayName ?? name).tag(name)
+                            Text(SignatureFonts.title(name)).tag(name)
                         }
                     }
                     .frame(width: 200)
@@ -115,15 +144,25 @@ struct SignatureEditor: View {
         }
         .padding(20)
         .onAppear(perform: _load)
-        .onChange(of: input) { next in
-            draft.tracking = next == .trackpad
-        }
-        .onChange(of: draft.tracking) { on in
-            draft.canvas.setTrackpad(on)
-            if !on, input == .trackpad {
-                input = .mouse
+        #if os(macOS)
+            .onChange(of: input) { next in
+                draft.tracking = next == .trackpad
             }
-        }
+            .onChange(of: draft.tracking) { on in
+                draft.canvas.setTrackpad(on)
+                if !on, input == .trackpad {
+                    input = .draw
+                }
+            }
+        #endif
+    }
+
+    private static var _edge: some ShapeStyle {
+        #if os(macOS)
+        .separator
+        #else
+        Color.separator
+        #endif
     }
 
     @ViewBuilder private var pad: some View {
@@ -136,7 +175,7 @@ struct SignatureEditor: View {
             TextField("Type your name", text: $name)
                 .textFieldStyle(.plain)
                 .font(.custom(font, size: 36))
-                .foregroundStyle(Color(nsColor: color.ns))
+                .foregroundStyle(Color(cgColor: color.cg))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
         } else {
@@ -192,13 +231,13 @@ struct SignatureEditor: View {
     }
 
     private func _openImage() {
-        image = ImagePicker.image()?.cgImage
+        Task { image = await ImagePicker.image()?.bitmap }
     }
 
     private func _drop(_ providers: [NSItemProvider]) -> Bool {
         guard let provider = providers.first else { return false }
-        _ = provider.loadDataRepresentation(for: .image) { data, _ in
-            guard let data, let picture = NSImage(data: data)?.cgImage else { return }
+        _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+            guard let data, let picture = PlatformImage(data: data)?.bitmap else { return }
             DispatchQueue.main.async {
                 image = picture
             }

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 class InlineTool: ObservableObject {
@@ -10,13 +14,17 @@ class InlineTool: ObservableObject {
         self.settings = settings
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .iBeam
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         if finish(hit) { return }
-        guard hit.event.timestamp == 0 || hit.event.timestamp != endedAt else { return }
+        guard hit.event.timestamp == 0 || endedAt.map({ hit.event.timestamp > $0 }) != false else { return }
         open(hit, editor: editor)
     }
 
@@ -41,7 +49,11 @@ class InlineTool: ObservableObject {
         inline.onEnd = { [weak self, unowned inline] _ in
             inline.close()
             self?.field = nil
+            #if os(macOS)
             self?.endedAt = NSApp.currentEvent?.timestamp
+            #else
+            self?.endedAt = ProcessInfo.processInfo.systemUptime
+            #endif
             commit(inline)
         }
         inline.onSelect = { [weak self] in self?.objectWillChange.send() }
@@ -68,7 +80,7 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         kind
     }
 
-    override var cursor: NSCursor {
+    override var cursor: Cursor {
         kind == .date ? .crosshair : .iBeam
     }
 
@@ -181,7 +193,7 @@ final class NoteTool: InlineTool, AnnotatingTool {
         .note
     }
 
-    override var cursor: NSCursor {
+    override var cursor: Cursor {
         .crosshair
     }
 
@@ -240,7 +252,7 @@ final class NoteTool: InlineTool, AnnotatingTool {
 }
 
 extension InlineEditor.Look {
-    static func freeText(color: NSColor, background: NSColor?) -> Self {
+    static func freeText(color: PlatformColor, background: PlatformColor?) -> Self {
         Self(color: color, background: background, inset: CGSize(width: FreeTextLayout.inset, height: FreeTextLayout.inset))
     }
 }

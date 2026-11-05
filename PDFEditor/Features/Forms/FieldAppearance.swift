@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 enum FieldAppearance {
@@ -43,14 +47,14 @@ enum FieldAppearance {
         }
     }
 
-    static func font(for widget: Annot, text: String) -> NSFont {
+    static func font(for widget: Annot, text: String) -> PlatformFont {
         let field = widget.field
         let style = Style(widget, field: field, showing: [text])
         let size = field.kind == .list ? style.listSize : field.flags.contains(.multiline) ? style.linesSize(text) : style.lineSize(text)
         return style.face.system(size)
     }
 
-    static func declaredFont(for widget: Annot) -> NSFont {
+    static func declaredFont(for widget: Annot) -> PlatformFont {
         let style = Style(widget, field: widget.field, showing: [])
         return style.face.system(style.appearance.size > 0 ? style.appearance.size : 12)
     }
@@ -191,7 +195,7 @@ enum FieldAppearance {
         let ref: PDFValue?
         let font: ContentFont?
         let codes: [Character: UInt8]
-        let base: NSFont
+        let base: PlatformFont
 
         init(_ appearance: DefaultAppearance, field: Field, showing texts: [String]) {
             let store = field.store
@@ -236,8 +240,8 @@ enum FieldAppearance {
             Data(text.compactMap { codes[$0] })
         }
 
-        func system(_ size: CGFloat) -> NSFont {
-            NSFont(descriptor: base.fontDescriptor, size: size) ?? base
+        func system(_ size: CGFloat) -> PlatformFont {
+            base.resized(size)
         }
     }
 
@@ -371,7 +375,7 @@ enum FieldAppearance {
 
         func draw(_ runs: [Run], size: CGFloat, in context: CGContext) {
             let font = face.system(size)
-            let color = NSColor(cgColor: appearance.color) ?? .black
+            let color = appearance.color.ns
             context.textMatrix = .identity
             for run in runs {
                 context.textPosition = run.at
@@ -384,14 +388,14 @@ enum FieldAppearance {
             let code = caption ?? (round ? "l" : "4")
             let glyph = code.utf8.count == 1 ? code.utf8.first.flatMap { FontResource.text($0, base: "ZapfDingbats") } ?? code : code
             let base = FontResolver.font(named: "ZapfDingbats", size: 12) ?? face.base
-            let color = NSColor(cgColor: appearance.color) ?? .black
+            let color = appearance.color.ns
             let bounds = CTLineGetBoundsWithOptions(FreeTextLayout.line(glyph, font: base, color: color), .useGlyphPathBounds)
             guard bounds.width > 0, bounds.height > 0 else { return }
             let size = appearance.size > 0 ? appearance.size : 12 * min(inner.width / bounds.width, inner.height / bounds.height) * 0.8
             let scale = size / 12
             context.textMatrix = .identity
             context.textPosition = CGPoint(x: inner.midX - bounds.midX * scale, y: inner.midY - bounds.midY * scale)
-            CTLineDraw(FreeTextLayout.line(glyph, font: NSFont(descriptor: base.fontDescriptor, size: size) ?? base, color: color), context)
+            CTLineDraw(FreeTextLayout.line(glyph, font: base.resized(size), color: color), context)
         }
 
         private func _middle(_ inner: CGRect, size: CGFloat) -> CGFloat {

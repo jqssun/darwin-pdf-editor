@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 
 struct AnnotationShape {
     let bounds: CGRect
@@ -102,7 +102,7 @@ struct AnnotationShape {
         annot.inner = reframe(CGRect(x: moved.x - width / 2, y: moved.y - height / 2, width: width, height: height).turned(turn))
     }
 
-    func moving(atStart: Bool, to point: CGPoint, flags: NSEvent.ModifierFlags) -> (start: CGPoint, end: CGPoint)? {
+    func moving(atStart: Bool, to point: CGPoint, flags: KeyModifiers) -> (start: CGPoint, end: CGPoint)? {
         guard let line else { return nil }
         let center = CGPoint(x: (line.start.x + line.end.x) / 2, y: (line.start.y + line.end.y) / 2)
         let anchor = flags.contains(.option) ? center : atStart ? line.end : line.start

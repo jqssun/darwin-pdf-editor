@@ -1,3 +1,4 @@
+#if os(macOS)
 import PDFKit
 import Quartz
 import SwiftUI
@@ -57,3 +58,4 @@ enum FileSizeReducer {
         ])
     }
 }
+#endif

@@ -1,22 +1,20 @@
-import AppKit
-
-extension NSPasteboard.PasteboardType {
-    static let annotations = Self("app.mlop.pdfeditor.annotations")
-}
+import Foundation
 
 @MainActor
 enum AnnotationClipboard {
+    static let type = "app.mlop.pdfeditor.annotations"
+
     private static let _copyable: Set = ["Square", "Circle", "Line", "PolyLine", "Polygon", "FreeText", "Ink", "Stamp"]
 
     static func canCopy(_ annots: [Annot]) -> Bool {
         !annots.isEmpty && annots.allSatisfy { _copyable.contains($0.subtype) }
     }
 
-    static func canPaste(_ pasteboard: NSPasteboard = .general) -> Bool {
-        pasteboard.availableType(from: [.annotations]) != nil
+    static func canPaste() -> Bool {
+        Clipboard.general.contains([type])
     }
 
-    static func write(_ annots: [Annot], to pasteboard: NSPasteboard = .general) {
+    static func write(_ annots: [Annot]) {
         guard let page = annots.first?.page else { return }
         let target = PDFStore.blank()
         var map: [Int: Int] = [:]
@@ -27,12 +25,11 @@ enum AnnotationClipboard {
         for (annot, copy) in zip(annots, copied) {
             copy.ref.map { AKExtras.rebase(Annot(num: $0, doc: doc), from: annot) }
         }
-        pasteboard.clearContents()
-        pasteboard.setData(target.rewritten(.none), forType: .annotations)
+        Clipboard.general.write([[(type, target.rewritten(.none))]])
     }
 
-    static func paste(from pasteboard: NSPasteboard = .general, at point: CGPoint, on page: Page, editor: DocumentEditor) {
-        guard let data = pasteboard.data(forType: .annotations), let source = try? PDFStore(data: data),
+    static func paste(at point: CGPoint, on page: Page, editor: DocumentEditor) {
+        guard let data = Clipboard.general.data(type), let source = try? PDFStore(data: data),
               let clip = Doc(store: source).page(at: 0) else { return }
         let pasted = _clone(clip.annots, from: source, into: editor)
         guard !pasted.isEmpty else { return }

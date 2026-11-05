@@ -1,4 +1,3 @@
-import AppKit
 import PDFKit
 
 @MainActor
@@ -8,12 +7,13 @@ final class TextSelectTool: PageTool {
     }
 
     private(set) var selection: PDFSelection?
+    private var layouts: [ObjectIdentifier: TextLayout] = [:]
     private var anchor: (index: Int, point: CGPoint)?
     private var unit = Unit.character
     private var base: PDFSelection?
     private lazy var box = MarqueeBox()
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .iBeam
     }
 
@@ -47,40 +47,65 @@ final class TextSelectTool: PageTool {
     }
 
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
-        guard let selection, let index = page.index else { return }
-        context.setFillColor((active ? NSColor.selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor).light)
-        context.fill(selection.lineRects(at: index))
+        #if os(macOS)
+        guard selection != nil else { return }
+        context.setFillColor((active ? PlatformColor.selectedTextBackground : .unemphasizedSelectedTextBackgroundColor).light)
+        context.fill(rects(on: page))
+        #endif
+    }
+
+    func rects(on page: Page) -> [CGRect] {
+        guard let selection, let index = page.index else { return [] }
+        #if os(macOS)
+        return selection.lineRects(at: index)
+        #else
+        guard let text = selection.pages.first(where: { $0.document?.index(for: $0) == index }) else { return [] }
+        let layout = layout(text, page: page)
+        return selection.spans[index, default: []].flatMap(layout.rects).map(TextLayout.flip)
+        #endif
+    }
+
+    func layout(_ text: PDFPage, page: Page) -> TextLayout {
+        if let found = layouts[ObjectIdentifier(text)], found.page === text { return found }
+        let made = TextLayout(text, content: try? PageContent(page: page))
+        layouts[ObjectIdentifier(text)] = made
+        return made
     }
 
     func deactivate(editor: DocumentEditor) {
-        _select(nil, editor: editor)
+        select(nil, editor: editor)
     }
 
     func contains(_ hit: PageHit) -> Bool {
-        selection?.lineRects(at: hit.index).contains { $0.contains(hit.point) } == true
+        rects(on: hit.page).contains { $0.contains(hit.point) }
+    }
+
+    func word(at hit: PageHit, editor: DocumentEditor) -> PDFSelection? {
+        guard let text = editor.textPage(at: hit.index), let range = layout(text, page: hit.page).word(at: TextLayout.flip(hit.point)) else { return nil }
+        return text.selection(for: range)
     }
 
     func selectWord(_ hit: PageHit, editor: DocumentEditor) {
-        _select(editor.textPage(at: hit.index)?.selectionForWord(at: hit.point), editor: editor)
+        select(editor.textPage(at: hit.index)?.selectionForWord(at: hit.point), editor: editor)
     }
 
     func selectAll(editor: DocumentEditor) {
-        _select(editor.text.selectionForEntireDocument, editor: editor)
+        select(editor.text.selectionForEntireDocument, editor: editor)
     }
 
     func copy() {
-        if let text = selection?.string { NSPasteboard.general.write(text) }
+        if let text = selection?.string { Clipboard.general.write(text) }
     }
 
     private func _track(_ hit: PageHit, editor: DocumentEditor) {
         guard let anchor, let from = editor.textPage(at: anchor.index) else { return }
         if unit == .box {
-            _select(_box(hit, editor: editor).flatMap(from.selection(for:)), editor: editor)
+            select(_box(hit, editor: editor).flatMap(from.selection(for:)), editor: editor)
         } else if let to = editor.textPage(at: hit.index) {
             let range = _range(from: from, at: anchor.point, to: to, at: hit.point, in: editor.text)
             let found = [range, base].compactMap(\.self)
             found.dropFirst().forEach { found[0].add($0) }
-            _select(found.first, editor: editor)
+            select(found.first, editor: editor)
         }
     }
 
@@ -90,7 +115,7 @@ final class TextSelectTool: PageTool {
     }
 
     private func _range(from: PDFPage, at start: CGPoint, to: PDFPage, at end: CGPoint, in document: PDFDocument) -> PDFSelection? {
-        if #available(macOS 15, *) {
+        if #available(macOS 15, iOS 18, *) {
             let granularity: PDFSelectionGranularity = switch unit {
             case .word: .word
             case .line: .line
@@ -109,31 +134,25 @@ final class TextSelectTool: PageTool {
         return found.first
     }
 
-    private func _select(_ next: PDFSelection?, editor: DocumentEditor) {
+    func select(_ next: PDFSelection?, editor: DocumentEditor) {
+        let next = next.flatMap { $0.string?.isEmpty == false ? $0 : nil }
+        guard next?.spans != selection?.spans else { return }
         let touched = Set((selection?.indices ?? []) + (next?.indices ?? []))
-        selection = next.flatMap { $0.string?.isEmpty == false ? $0 : nil }
-        touched.forEach(editor.redraw(page:))
-    }
-}
-
-extension NSColor {
-    var light: CGColor {
-        var color = cgColor
-        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance { color = cgColor }
-        return color
-    }
-}
-
-extension NSPasteboard {
-    func write(_ string: String) {
-        clearContents()
-        setString(string, forType: .string)
+        selection = next
+        if editor.tool.drawsTextSelection { touched.forEach(editor.redraw(page:)) }
+        editor.host?.textSelectionChanged(on: touched)
     }
 }
 
 extension PDFSelection {
     var indices: [Int] {
         pages.compactMap { page in page.document?.index(for: page) }
+    }
+
+    var spans: [Int: [NSRange]] {
+        Dictionary(pages.compactMap { page in
+            page.document.map { ($0.index(for: page), (0 ..< numberOfTextRanges(on: page)).map { range(at: $0, on: page) }) }
+        }, uniquingKeysWith: +)
     }
 
     var start: (index: Int, point: CGPoint)? {
@@ -153,14 +172,15 @@ extension PDFSelection {
     }
 }
 
-final class MarqueeBox: NSView {
-    override init(frame frameRect: NSRect) {
+final class MarqueeBox: PlatformView {
+    override init(frame frameRect: CGRect) {
         super.init(frame: frameRect)
+        #if os(macOS)
         wantsLayer = true
-        layer?.borderColor = NSColor.black.cgColor
-        layer?.borderWidth = 1.5
-        layer?.cornerRadius = 1.5
-        layer?.zPosition = 800
+        #else
+        isUserInteractionEnabled = false
+        #endif
+        _outline(layer)
     }
 
     @available(*, unavailable)
@@ -168,7 +188,16 @@ final class MarqueeBox: NSView {
         nil
     }
 
+    #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+    #endif
+
+    private func _outline(_ layer: CALayer?) {
+        layer?.borderColor = PlatformColor.black.cgColor
+        layer?.borderWidth = 1.5
+        layer?.cornerRadius = 1.5
+        layer?.zPosition = 800
     }
 }

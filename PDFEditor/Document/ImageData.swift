@@ -1,7 +1,9 @@
-import AppKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 extension CGImage {
     func data(as type: UTType, quality: CGFloat? = nil, lzw: Bool = false) -> Data? {
@@ -31,17 +33,14 @@ extension CGImage {
 
     @MainActor
     func save(page index: Int) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
+        #if os(macOS)
         let file = NSApp.keyWindow?.representedURL?.deletingPathExtension().lastPathComponent
-        panel.nameFieldStringValue = String(localized: "Image from \(file ?? String(localized: "Untitled")), page \(index + 1)")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? data(as: .png)?.write(to: url)
-    }
-}
-
-extension NSImage {
-    var cgImage: CGImage? {
-        cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let actions = ExportActions(editor: nil, name: "", window: nil)
+        #else
+        let file = ReaderController.main?.model.fileName
+        let actions = ExportActions(editor: nil, name: "")
+        #endif
+        let name = String(localized: "Image from \(file ?? String(localized: "Untitled")), page \(index + 1)")
+        Task { await actions._save(name, types: [.png]) { try? self.data(as: .png)?.write(to: $0) } }
     }
 }

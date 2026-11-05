@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class SplitTool: PageTool {
@@ -9,8 +13,12 @@ final class SplitTool: PageTool {
         self.cuts = cuts
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .resizeLeftRight
+    }
+
+    var creates: Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -39,7 +47,7 @@ final class SplitTool: PageTool {
         guard let cut = cuts.value(page) else { return }
         let geometry = PageGeometry(page: page, zoom: 1)
         context.saveGState()
-        context.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        context.setStrokeColor(PlatformColor.accent.cgColor)
         context.setLineWidth(2 / zoom)
         context.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
         context.move(to: geometry.pagePoint(CGPoint(x: cut, y: 0)))

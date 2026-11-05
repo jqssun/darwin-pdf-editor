@@ -1,5 +1,9 @@
-import AppKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 struct PageCache<Value> {
     private var entries: [Page: (look: [PDFValue?], value: Value)] = [:]
@@ -71,7 +75,7 @@ final class ContentTool: PageTool {
 
     let style: Style
     let rects: PageAnalysis<CGRect>
-    var fill = NSColor.white.cgColor
+    var fill = PlatformColor.white.cgColor
     private var gesture: (page: Page, drag: FrameDrag)?
 
     init(_ style: Style, rects: PageAnalysis<CGRect>) {
@@ -79,8 +83,12 @@ final class ContentTool: PageTool {
         self.rects = rects
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    var creates: Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -112,7 +120,7 @@ final class ContentTool: PageTool {
         FrameHandle.draw(around: rect, zoom: zoom, in: context)
     }
 
-    static let dim = NSColor.black.withAlphaComponent(0.35).cgColor
+    static let dim = PlatformColor.black.withAlphaComponent(0.35).cgColor
 }
 
 @MainActor
@@ -176,10 +184,10 @@ final class RecognizeTool: PointerBacked {
         return found
     }
 
-    func accessory(for page: Page, current: NSView?) -> NSView? {
+    func accessory(for page: Page, current: PlatformView?) -> PlatformView? {
         guard let session, session.job == nil, !hasText(page) else { return nil }
         if let current { return current }
-        let panel = NSHostingView(rootView: RecognizePanel { [weak session] in
+        let panel = HostingView(rootView: RecognizePanel { [weak session] in
             session?.run(.recognize, pages: [page])
         })
         panel.translatesAutoresizingMaskIntoConstraints = false

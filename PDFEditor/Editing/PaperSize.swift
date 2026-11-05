@@ -117,13 +117,13 @@ enum PaperSize: String, CaseIterable, Identifiable {
 
     static var groups: [[PaperSize]] {
         let iso: [PaperSize] = [.a3, .a4, .a5, .b5], us: [PaperSize] = [.letter, .legal, .tabloid]
-        return (Locale.current.measurementSystem == .us ? [us, iso] : [iso, us]) + [[.custom]]
+        return (Locale.current.isUS ? [us, iso] : [iso, us]) + [[.custom]]
     }
 }
 
 extension UnitLength {
     static var paper: UnitLength {
-        Locale.current.measurementSystem == .us ? .inches : .millimeters
+        Locale.current.isUS ? .inches : .millimeters
     }
 }
 

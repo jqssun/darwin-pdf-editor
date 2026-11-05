@@ -25,6 +25,9 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 
 struct SidebarView: View {
     @ObservedObject var model: ReaderModel
+    #if os(iOS)
+    @State private var editing = EditMode.inactive
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,6 +38,9 @@ struct SidebarView: View {
             }
             .pickerStyle(.menu)
             .labelsHidden()
+            #if os(iOS)
+            .selecting($editing, shown: model.sidebarTab == .annotations || model.sidebarTab == .bookmarks)
+            #endif
             .padding(8)
             if let editor = model.editor {
                 switch model.sidebarTab {
@@ -47,6 +53,10 @@ struct SidebarView: View {
                 Spacer()
             }
         }
+        #if os(iOS)
+        .environment(\.editMode, $editing)
+        .onChange(of: model.sidebarTab) { _ in editing = .inactive }
+        #endif
     }
 }
 
@@ -63,11 +73,15 @@ private struct ThumbnailList: View {
                 PageThumbnail(index: index, label: labels?[index] ?? "\(index + 1)", size: ThumbnailFeed.size(index, in: model), feed: feed)
                     .frame(maxWidth: .infinity)
                     .padding(4)
+                    .tapSelects { model.go(to: index) }
+                    .rowMenu { MenuNodes(nodes: LabelCommand.nodes(at: index, editor: editor)) }
             }
             .listStyle(.sidebar)
+            #if os(macOS)
             .contextMenu(forSelectionType: Int.self) { picked in
                 if let page = picked.min() { MenuNodes(nodes: LabelCommand.nodes(at: page, editor: editor)) }
             }
+            #endif
             .task(id: model.currentPage) { proxy.scrollTo(model.currentPage) }
         }
         .task(id: model.documentGeneration) { feed.attach(model, scale: scale) }
@@ -98,7 +112,7 @@ private struct PageThumbnail: View {
                     }
                 }
                 .frame(maxHeight: 200)
-                .border(Color(nsColor: .separatorColor))
+                .border(Color.separator)
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -196,12 +210,15 @@ private struct OutlineList: View {
 
     var body: some View {
         let roots = Outline.items(in: editor.doc)
-        List(roots, children: \.branches, selection: $selection) { Text($0.title) }
-            .listStyle(.sidebar)
-            .onChange(of: selection) { id in
-                let item = roots.flatMap(\.flattened).first { $0.id == id }
-                if let page = item?.page(in: editor.doc) { model.go(to: page) }
-            }
+        List(roots, children: \.branches, selection: $selection) { item in
+            Text(item.title)
+                .tapSelects { selection = item.id }
+        }
+        .listStyle(.sidebar)
+        .onChange(of: selection) { id in
+            let item = roots.flatMap(\.flattened).first { $0.id == id }
+            if let page = item?.page(in: editor.doc) { model.go(to: page) }
+        }
     }
 }
 
@@ -212,13 +229,23 @@ private struct AnnotationList: View {
     var body: some View {
         let annots = editor.doc.pages.flatMap { $0.annots.filter(PointerTool.selectable) }
         ScrollViewReader { proxy in
-            List(annots, id: \.self, selection: _selection(annots)) { AnnotationRow(annot: $0, editor: editor) }
-                .listStyle(.sidebar)
-                .contextMenu(forSelectionType: Annot.self) { picked in
-                    MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
-                }
-                .onDeleteCommand { editor.pointer.delete(editor: editor) }
-                .task(id: editor.pointer.selection) { if let first = editor.pointer.selection.first { proxy.scrollTo(first) } }
+            let selection = _selection(annots)
+            List(annots, id: \.self, selection: selection) { annot in
+                AnnotationRow(annot: annot, editor: editor)
+                    .tapSelects { selection.wrappedValue = [annot] }
+                    .rowMenu {
+                        let picked = selection.wrappedValue.targets(annot)
+                        MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
+                    }
+            }
+            .listStyle(.sidebar)
+            #if os(macOS)
+            .contextMenu(forSelectionType: Annot.self) { picked in
+                MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
+            }
+            .onDeleteCommand { editor.pointer.delete(editor: editor) }
+            #endif
+            .task(id: editor.pointer.selection) { if let first = editor.pointer.selection.first { proxy.scrollTo(first) } }
         }
     }
 
@@ -243,7 +270,7 @@ private struct AnnotationRow: View {
         let kind = ToolKind(annot)
         HStack(alignment: .top, spacing: 6) {
             Capsule()
-                .fill((annot.stroke ?? annot.fill).map { Color(nsColor: $0.ns) } ?? .clear)
+                .fill((annot.stroke ?? annot.fill).map { Color(cgColor: $0.cg) } ?? .clear)
                 .frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
@@ -291,7 +318,8 @@ private struct BookmarkList: View {
         let marks = editor.doc.bookmarks
         let chosen = IndexSet(picked.filter(marks.contains))
         let allowed = editor.doc.canBookmark
-        List(selection: _selection(marks)) {
+        let selection = _selection(marks)
+        List(selection: selection) {
             Section("Bookmarks") {
                 ForEach(Array(marks), id: \.self) { index in
                     VStack(alignment: .leading, spacing: 2) {
@@ -304,8 +332,9 @@ private struct BookmarkList: View {
                             .lineLimit(3)
                     }
                     .padding(.vertical, 2)
+                    .tapSelects { selection.wrappedValue = [index] }
                     .contextMenu {
-                        Button("Delete") { _delete([index]) }
+                        Button("Delete") { _delete(_menuTargets(index, chosen)) }
                             .disabled(!allowed)
                     }
                     .swipeActions {
@@ -316,7 +345,17 @@ private struct BookmarkList: View {
             }
         }
         .listStyle(.sidebar)
+        #if os(macOS)
         .onDeleteCommand(perform: chosen.isEmpty || !allowed ? nil : { _delete(chosen) })
+        #endif
+    }
+
+    private func _menuTargets(_ index: Int, _ chosen: IndexSet) -> IndexSet {
+        #if os(iOS)
+        chosen.targets(index)
+        #else
+        [index]
+        #endif
     }
 
     private func _delete(_ gone: IndexSet) {
@@ -329,6 +368,36 @@ private struct BookmarkList: View {
             if let added = marks.first(where: { next.contains($0) && !picked.contains($0) }) { model.go(to: added) }
             picked = next
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func rowMenu(@ViewBuilder _ menu: () -> some View) -> some View {
+        #if os(iOS)
+        contextMenu { menu() }
+        #else
+        self
+        #endif
+    }
+
+    #if os(iOS)
+    func selecting(_ mode: Binding<EditMode>, shown: Bool) -> some View {
+        HStack {
+            self
+            Spacer()
+            if shown {
+                let title: LocalizedStringKey = mode.wrappedValue.isEditing ? "Done" : "Select"
+                Button(title) { withAnimation { mode.wrappedValue = mode.wrappedValue.isEditing ? .inactive : .active } }
+            }
+        }
+    }
+    #endif
+}
+
+private extension SetAlgebra {
+    func targets(_ item: Element) -> Self {
+        contains(item) ? self : Self([item])
     }
 }
 

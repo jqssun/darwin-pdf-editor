@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 enum AKShapeText {
@@ -6,7 +10,7 @@ enum AKShapeText {
         let text: NSAttributedString
         let bounds: CGRect
         let container: CGSize
-        let exclusion: NSBezierPath?
+        let exclusion: PlatformBezierPath?
         let clip: CGRect
         let clipped: Bool
 
@@ -17,10 +21,16 @@ enum AKShapeText {
                 context.clip(to: clip)
                 context.translateBy(x: 0, y: 2 * bounds.minY + container.height)
                 context.scaleBy(x: 1, y: -1)
+                #if os(macOS)
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
                 manager.drawGlyphs(forGlyphRange: range, at: bounds.origin)
                 NSGraphicsContext.restoreGraphicsState()
+                #else
+                UIGraphicsPushContext(context)
+                manager.drawGlyphs(forGlyphRange: range, at: bounds.origin)
+                UIGraphicsPopContext()
+                #endif
                 context.restoreGState()
             }
         }
@@ -29,11 +39,14 @@ enum AKShapeText {
     static var defaults: TextAttributes {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
-        return [
-            .font: NSFont.userFont(ofSize: 24) ?? .systemFont(ofSize: 24),
-            .foregroundColor: NSColor.systemRed.usingColorSpace(.sRGB) ?? .red,
-            .paragraphStyle: style
-        ]
+        #if os(macOS)
+        let font = NSFont.userFont(ofSize: 24) ?? .systemFont(ofSize: 24)
+        let color = NSColor.systemRed.usingColorSpace(.sRGB) ?? .red
+        #else
+        let font = UIFont.standard.withSize(24)
+        let color = UIColor.systemRed.resolvedColor(with: .current)
+        #endif
+        return [.font: font, .foregroundColor: color, .paragraphStyle: style]
     }
 
     private static let _manager: NSLayoutManager = {
@@ -48,13 +61,22 @@ enum AKShapeText {
 
     nonisolated static func text(of model: AKAnnotation) -> NSAttributedString? {
         guard model.int("akVers") >= 1, case let .data(rtf)? = model["annotationTextRTF"] else { return nil }
-        return NSAttributedString(rtf: rtf, documentAttributes: nil)
+        return _read(rtf)
     }
 
     static func typing(of model: AKAnnotation) -> TextAttributes {
-        guard case let .data(rtf)? = model["typingAttributesRTF"], let sample = NSAttributedString(rtf: rtf, documentAttributes: nil),
+        guard case let .data(rtf)? = model["typingAttributesRTF"], let sample = _read(rtf),
               sample.length > 0 else { return defaults }
         return sample.attributes(at: 0, effectiveRange: nil)
+    }
+
+    private nonisolated static func _read(_ rtf: Data) -> NSAttributedString? {
+        let standard = NSTextScalingType.standard.rawValue
+        return try? NSAttributedString(
+            data: rtf,
+            options: [.documentType: NSAttributedString.DocumentType.rtf, .sourceTextScaling: standard, .targetTextScaling: standard],
+            documentAttributes: nil
+        )
     }
 
     nonisolated static func rtf(_ text: NSAttributedString) -> Data? {
@@ -222,13 +244,19 @@ enum AKShapeText {
         }
     }
 
-    private static func _place(_ shape: CGPath, box: CGRect, at origin: CGPoint, height: CGFloat) -> NSBezierPath {
+    private static func _place(_ shape: CGPath, box: CGRect, at origin: CGPoint, height: CGFloat) -> PlatformBezierPath {
         let path = CGMutablePath()
         path.addPath(shape)
         path.addRect(box.insetBy(dx: -1000, dy: -1000))
         var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -origin.x, ty: origin.y + height)
-        let out = NSBezierPath(path: path.copy(using: &flip) ?? path)
+        let placed = path.copy(using: &flip) ?? path
+        #if os(macOS)
+        let out = NSBezierPath(path: placed)
         out.windingRule = .evenOdd
+        #else
+        let out = UIBezierPath(cgPath: placed)
+        out.usesEvenOddFillRule = true
+        #endif
         return out
     }
 
@@ -236,7 +264,7 @@ enum AKShapeText {
     private static func _typeset<T>(
         _ text: NSAttributedString,
         container size: CGSize,
-        exclusion: NSBezierPath?,
+        exclusion: PlatformBezierPath?,
         _ body: (NSLayoutManager, NSRange) -> T
     ) -> T {
         let storage = NSTextStorage(attributedString: text)
@@ -262,13 +290,14 @@ enum AKShapeText {
     }
 
     private static func _attributes(_ attrs: TextAttributes, by scale: CGFloat) -> TextAttributes {
-        guard scale > 0, abs(scale - 1) >= 0.0005, let font = attrs[.font] as? NSFont else { return attrs }
+        guard scale > 0, abs(scale - 1) >= 0.0005, let font = attrs[.font] as? PlatformFont else { return attrs }
         var out = attrs
-        out[.font] = NSFontManager.shared.convert(font, toSize: font.pointSize * scale)
+        out[.font] = font.converted(toSize: font.pointSize * scale)
         return out
     }
 }
 
+#if os(macOS)
 extension NSBezierPath {
     convenience init(path: CGPath) {
         if #available(macOS 14, *) {
@@ -302,6 +331,7 @@ extension NSBezierPath {
         }
     }
 }
+#endif
 
 @MainActor
 final class AKShapeTextTool: InlineTool {
@@ -323,11 +353,11 @@ final class AKShapeTextTool: InlineTool {
         let inline = InlineEditor(
             style: .multiline,
             text: text?.string ?? "",
-            font: attrs[.font] as? NSFont ?? .standard,
+            font: attrs[.font] as? PlatformFont ?? .standard,
             alignment: (attrs[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .natural,
             rect: place(text?.string ?? ""),
             page: index,
-            look: InlineEditor.Look(color: attrs[.foregroundColor] as? NSColor ?? .black, background: nil, inset: .zero)
+            look: InlineEditor.Look(color: attrs[.foregroundColor] as? PlatformColor ?? .black, background: nil, inset: .zero)
         )
         if annot.akKind == .arrow { inline.resize = { text, _ in place(text.string) } }
         editing = annot

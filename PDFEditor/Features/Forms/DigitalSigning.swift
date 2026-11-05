@@ -1,5 +1,9 @@
+#if os(macOS)
 import AppKit
 import SecurityInterface
+#else
+import UIKit
+#endif
 
 struct DigitalStamp: Art {
     let signer: String
@@ -10,7 +14,7 @@ struct DigitalStamp: Art {
         let box = rect.insetBy(dx: 2, dy: 2)
         let styled = { (size: CGFloat) in
             NSAttributedString(string: text, attributes: [
-                .font: NSFont.systemFont(ofSize: size), NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(
+                .font: PlatformFont.systemFont(ofSize: size), NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(
                     gray: 0,
                     alpha: 1
                 )
@@ -60,19 +64,17 @@ final class DigitalSigning {
     func accepts(_ widget: Annot) -> Bool {
         let field = widget.field.num
         guard _live.contains(where: { $0.field != field }) else { return true }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Signature pending")
-        alert.informativeText = String(localized: "Save to apply the pending signature before signing again.")
-        alert.runModal()
+        Self.notify(
+            String(localized: "Signature pending"),
+            info: String(localized: "Save to apply the pending signature before signing again.")
+        )
         return false
     }
 
     func place(_ identity: SecIdentity, into widget: Annot, editor: DocumentEditor) {
         let field = widget.field
         guard field.kind == .signature, accepts(widget) else { return }
-        var cert: SecCertificate?
-        SecIdentityCopyCertificate(identity, &cert)
-        let stamp = DigitalStamp(signer: cert.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? "", date: Date())
+        let stamp = DigitalStamp(signer: identity.certificate?.summary ?? "", date: Date())
         let marker = Data((0 ..< 16).map { _ in UInt8.random(in: 0 ... 255) })
         var sig = 0
         editor.fill(String(localized: "Add Signature")) {
@@ -112,7 +114,7 @@ final class DigitalSigning {
         return out
     }
 
-    static func items(for check: SignatureCheck) -> [NSMenuItem] {
+    static func lines(for check: SignatureCheck) -> [String] {
         var lines = [String(localized: "Signed by \(check.signer ?? String(localized: "unknown signer"))")]
         if let date = check.date {
             lines.append(date.formatted(date: .abbreviated, time: .standard))
@@ -124,33 +126,66 @@ final class DigitalSigning {
         if check.intact, !check.complete {
             lines.append(String(localized: "Document was changed after signing"))
         }
-        return lines.map { NSMenuItem(title: $0, action: nil, keyEquivalent: "") }
+        return lines
     }
 
     static func sign(_ widget: Annot, editor: DocumentEditor) {
-        guard editor.formFiller.signing.accepts(widget), let identity = _choose() else { return }
-        editor.formFiller.signing.place(identity, into: widget, editor: editor)
-        NSApp.sendAction(#selector(NSDocument.save(_:)), to: nil, from: nil)
+        guard editor.formFiller.signing.accepts(widget) else { return }
+        #if os(macOS)
+        guard let identity = _choose() else { return }
+        _sign(identity, into: widget, editor: editor)
+        #else
+        Sheet.present { close in
+            IdentityPicker { identity in
+                close()
+                if let identity { _sign(identity, into: widget, editor: editor) }
+            }
+        }
+        #endif
     }
 
-    static func confirmBreaking(_ doc: Doc) -> Bool {
+    static func confirmBreaking(_ doc: Doc) async -> Bool {
         guard doc.isSigned else { return true }
-        return Confirm.ask(
+        return await Confirm.ask(
             String(localized: "This file is protected with digital signature"),
             info: String(localized: "This operation will break all existing signatures. Would you like to continue?"),
             action: String(localized: "Continue")
         )
     }
 
+    static var identities: [SecIdentity] {
+        DigitalSignature.keychain(kSecClassIdentity)
+    }
+
+    private static func _sign(_ identity: SecIdentity, into widget: Annot, editor: DocumentEditor) {
+        editor.formFiller.signing.place(identity, into: widget, editor: editor)
+        #if os(macOS)
+        NSApp.sendAction(MainMenu.save, to: nil, from: nil)
+        #else
+        UIApplication.shared.sendAction(
+            MainMenu.save,
+            to: (editor.host as? UIView)?.target(forAction: MainMenu.save, withSender: nil),
+            from: nil,
+            for: nil
+        )
+        #endif
+    }
+
+    #if os(macOS)
+    static func notify(_ message: String, info: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = info
+        alert.runModal()
+    }
+
     private static func _choose() -> SecIdentity? {
-        var items: CFTypeRef?
-        let query = [kSecClass: kSecClassIdentity, kSecMatchLimit: kSecMatchLimitAll, kSecReturnRef: true] as CFDictionary
-        let identities = SecItemCopyMatching(query, &items) == errSecSuccess ? items as? [SecIdentity] ?? [] : []
+        let identities = Self.identities
         guard !identities.isEmpty else {
-            let alert = NSAlert()
-            alert.messageText = String(localized: "No signing certificates")
-            alert.informativeText = String(localized: "Add a certificate with its private key to your keychain to sign digitally.")
-            alert.runModal()
+            notify(
+                String(localized: "No signing certificates"),
+                info: String(localized: "Add a certificate with its private key to your keychain to sign digitally.")
+            )
             return nil
         }
         guard let panel = SFChooseIdentityPanel.shared() else { return nil }
@@ -159,4 +194,9 @@ final class DigitalSigning {
         guard response == NSApplication.ModalResponse.OK.rawValue else { return nil }
         return panel.identity()?.takeUnretainedValue()
     }
+    #else
+    static func notify(_ message: String, info: String) {
+        Task { _ = await Alert.show(message, info: info, buttons: [String(localized: "OK")]) }
+    }
+    #endif
 }

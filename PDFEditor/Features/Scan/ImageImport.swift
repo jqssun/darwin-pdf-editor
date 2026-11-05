@@ -1,6 +1,8 @@
-import AppKit
 import ImageIO
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 enum ImagePDF {
     static func make(_ sources: [CGImageSource]) -> Data? {
@@ -24,23 +26,45 @@ enum ImagePDF {
         make(urls.compactMap { CGImageSourceCreateWithURL($0 as CFURL, nil) })
     }
 
-    static func make(from pasteboard: NSPasteboard) -> Data? {
-        if let pdf = pasteboard.data(forType: .pdf), (try? PDFFileReader(data: pdf)) != nil {
+    static func make(pdf: Data?, files: () -> [URL], images: () -> [Data]) -> Data? {
+        if let pdf, (try? PDFFileReader(data: pdf)) != nil {
             return pdf
         }
-        let files = pasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]]
-        ) as? [URL] ?? []
+        let files = files()
         if !files.isEmpty {
             return make(urls: files)
         }
-        let types = NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) }
-        let images = (pasteboard.pasteboardItems ?? []).compactMap { item in
-            item.availableType(from: types).flatMap(item.data(forType:)).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
-        }
-        return make(images)
+        return make(images().compactMap { CGImageSourceCreateWithData($0 as CFData, nil) })
     }
+
+    #if os(macOS)
+    @MainActor
+    static var clipboard: Data? {
+        make(from: .general)
+    }
+
+    static func make(from pasteboard: NSPasteboard) -> Data? {
+        make(pdf: pasteboard.data(forType: .pdf)) {
+            pasteboard.readObjects(
+                forClasses: [NSURL.self],
+                options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]]
+            ) as? [URL] ?? []
+        } images: {
+            let types = NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) }
+            return (pasteboard.pasteboardItems ?? []).compactMap { item in item.availableType(from: types).flatMap(item.data(forType:)) }
+        }
+    }
+    #else
+    @MainActor
+    static var clipboard: Data? {
+        let board = Clipboard.general
+        return make(pdf: board.data(UTType.pdf.identifier)) {
+            board.imageFiles
+        } images: {
+            board.imageData
+        }
+    }
+    #endif
 
     private static func _orient(_ orientation: Int, _ size: CGSize) -> CGAffineTransform {
         let w = size.width, h = size.height
@@ -57,6 +81,7 @@ enum ImagePDF {
     }
 }
 
+#if os(macOS)
 @MainActor
 final class ContinuityCamera: NSObject {
     static let shared = ContinuityCamera()
@@ -113,3 +138,4 @@ final class ContinuityCamera: NSObject {
         }
     }
 }
+#endif

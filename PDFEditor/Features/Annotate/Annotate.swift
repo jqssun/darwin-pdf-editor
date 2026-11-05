@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 @MainActor
 protocol AnnotatingTool: PageTool {
@@ -7,12 +7,12 @@ protocol AnnotatingTool: PageTool {
 }
 
 extension AnnotatingTool {
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        leave(selector, editor: editor)
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        leave(key, editor: editor)
     }
 
-    func leave(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+    func leave(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        guard key == .cancel else { return false }
         editor.use(editor.pointer)
         return true
     }

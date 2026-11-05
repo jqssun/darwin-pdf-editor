@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 enum AnnotationAlignment: CaseIterable {
     case left, centerX, right, top, centerY, bottom

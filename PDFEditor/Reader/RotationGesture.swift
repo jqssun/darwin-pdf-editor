@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 
 @MainActor
@@ -97,3 +98,4 @@ final class RotationGesture: NSRotationGestureRecognizer, NSGestureRecognizerDel
         CATransaction.commit()
     }
 }
+#endif

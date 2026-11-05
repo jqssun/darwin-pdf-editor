@@ -1,4 +1,3 @@
-import AppKit
 import PDFKit
 
 @MainActor
@@ -17,8 +16,12 @@ final class RedactTool: PageTool {
         self.session = session
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    var drawsTextSelection: Bool {
+        true
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -50,13 +53,14 @@ final class RedactTool: PageTool {
         switch finished {
         case let .area(start, end):
             let rect = CGRect(corners: start, end)
-            if rect.width >= 2, rect.height >= 2 { session.redact([gesturePage: [rect]], text: false) }
+            let index = gesturePage
+            if rect.width >= 2, rect.height >= 2 { Task { await session.redact([index: [rect]], text: false) } }
         case .text:
             text.end(hit, editor: editor)
             let selection = text.selection
             text.deactivate(editor: editor)
-            guard let selection else { return }
-            session.redact(selection.lineRects, text: true)
+            guard let rects = selection?.lineRects else { return }
+            Task { await session.redact(rects, text: true) }
         case nil:
             break
         }
@@ -68,7 +72,8 @@ final class RedactTool: PageTool {
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
-        context.setFillColor(session.redactStyle == .blackout ? NSColor.black.cgColor : NSColor.white.withAlphaComponent(0.7).cgColor)
+        let fill = session.redactStyle == .blackout ? PlatformColor.black : PlatformColor.white.withAlphaComponent(0.7)
+        context.setFillColor(fill.cgColor)
         guard let index = page.index else { return }
         if case let .area(start, end) = gesture, index == gesturePage {
             context.fill(CGRect(corners: start, end))

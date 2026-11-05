@@ -1,4 +1,3 @@
-import AppKit
 import CoreText
 import SwiftUI
 
@@ -38,24 +37,6 @@ enum TextAlign: String, Codable, CaseIterable {
 
     var symbol: String {
         self == .justify ? "text.justify" : "text.align" + rawValue
-    }
-}
-
-extension NSFont {
-    static var standard: NSFont {
-        NSFont(name: "Helvetica", size: 12) ?? .systemFont(ofSize: 12)
-    }
-
-    var isBold: Bool {
-        fontDescriptor.symbolicTraits.contains(.bold)
-    }
-
-    var isItalic: Bool {
-        fontDescriptor.symbolicTraits.contains(.italic)
-    }
-
-    func with(_ trait: NSFontTraitMask, _ on: Bool) -> NSFont {
-        on ? NSFontManager.shared.convert(self, toHaveTrait: trait) : NSFontManager.shared.convert(self, toNotHaveTrait: trait)
     }
 }
 
@@ -113,7 +94,7 @@ struct FontControls: View {
     var body: some View {
         let name = family.wrappedValue
         let faces = Self._faces(name)
-        Picker("Font", selection: Binding(get: { name }, set: _pick)) {
+        MenuPicker("Font", selection: Binding(get: { name }, set: { _pick($0) })) {
             if !groups.joined().contains(name) {
                 Text(Self._name(name)).tag(name)
             }
@@ -143,9 +124,7 @@ struct FontControls: View {
 
     private func _pick(_ name: String) {
         family.wrappedValue = name
-        guard let recents = NSMutableFontCollection(name: .recentlyUsed) else { return }
-        recents.addQuery(for: [NSFontDescriptor(name: name, size: 0)])
-        try? NSFontCollection.show(recents, withName: .recentlyUsed, visibility: .user)
+        Self._remember(name)
         groups = Self._groups()
     }
 
@@ -162,8 +141,22 @@ struct FontControls: View {
     }()
 
     private static func _groups() -> [[String]] {
-        [Array(_families(.recentlyUsed, sorted: false).reversed().prefix(6))]
-            + [_families(.favorites, sorted: true), _families(.user, sorted: true)].filter { !$0.isEmpty }
+        [Array(_recents.reversed().prefix(6))] + _installed.filter { !$0.isEmpty }
+    }
+
+    #if os(macOS)
+    private static var _recents: [String] {
+        _families(.recentlyUsed, sorted: false)
+    }
+
+    private static var _installed: [[String]] {
+        [_families(.favorites, sorted: true), _families(.user, sorted: true)]
+    }
+
+    private static func _remember(_ name: String) {
+        guard let recents = NSMutableFontCollection(name: .recentlyUsed) else { return }
+        recents.addQuery(for: [NSFontDescriptor(name: name, size: 0)])
+        try? NSFontCollection.show(recents, withName: .recentlyUsed, visibility: .user)
     }
 
     private static func _name(_ family: String) -> String {
@@ -177,9 +170,40 @@ struct FontControls: View {
         return CTFontCollectionCopyFontAttribute(ct, kCTFontFamilyNameAttribute, options) as? [String] ?? []
     }
 
-    private static func _faces(_ family: String) -> NSFontTraitMask {
+    private static func _faces(_ family: String) -> FontTraits {
         (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []).reduce(into: []) { mask, member in
             if let traits = member[3] as? NSNumber { mask.formUnion(NSFontTraitMask(rawValue: traits.uintValue)) }
         }
     }
+    #else
+    private static let _recentsKey = "PDFEditor.font.recents"
+
+    private static var _recents: [String] {
+        UserDefaults.standard.stringArray(forKey: _recentsKey) ?? []
+    }
+
+    private static var _installed: [[String]] {
+        [UIFont.familyNames.sorted { $0.localizedStandardCompare($1) == .orderedAscending }]
+    }
+
+    private static func _remember(_ name: String) {
+        UserDefaults.standard.set(Array((_recents.filter { $0 != name } + [name]).suffix(6)), forKey: _recentsKey)
+    }
+
+    private static func _name(_ family: String) -> String {
+        let font = CTFontCreateWithFontDescriptor(
+            CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: family] as CFDictionary),
+            0,
+            nil
+        )
+        guard CTFontCopyFamilyName(font) as String == family else { return family }
+        return CTFontCopyLocalizedName(font, kCTFontFamilyNameKey, nil) as String? ?? family
+    }
+
+    private static func _faces(_ family: String) -> FontTraits {
+        UIFont.fontNames(forFamilyName: family).reduce(into: []) { mask, name in
+            if let font = UIFont(name: name, size: 12) { mask.formUnion(font.fontDescriptor.symbolicTraits) }
+        }
+    }
+    #endif
 }

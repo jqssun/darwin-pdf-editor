@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 @preconcurrency import JavaScriptCore
 import OSLog
 
@@ -28,7 +30,9 @@ final class FormScripts {
     private static let alertLimit = 5
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PDFEditor", category: "FormScripts")
 
+    #if os(macOS)
     var present: @MainActor (Alert) -> Int = FormScripts._present
+    #endif
     var println: @MainActor (String) -> Void = { FormScripts.logger.info("\($0, privacy: .public)") }
     var calculate = true
     let doc: Doc
@@ -43,6 +47,10 @@ final class FormScripts {
     private var source: String?
     private var current: String?
     private var alerts = 0
+    private var again: (() -> Void)?
+    private var answers: [Int] = []
+    private var used = 0
+    private var asked = false
 
     init?(doc: Doc) {
         let actions = FormActions(doc: doc)
@@ -50,18 +58,15 @@ final class FormScripts {
         self.doc = doc
         self.actions = actions
         self.context = context
+        #if os(macOS)
         Self._limit(context)
+        #endif
         context.exceptionHandler = { [weak self] _, error in
             let message = error?.toString() ?? ""
-            MainActor.assumeIsolated { self?.println(message) }
+            MainActor.assumeIsolated { if self?.asked == false { self?.println(message) } }
         }
         _install()
-        _entry(nil) {
-            for script in actions.document {
-                var event = Event(name: "Open", type: "Doc")
-                _run(script, &event)
-            }
-        }
+        _open()
     }
 
     var names: [String] {
@@ -99,14 +104,14 @@ final class FormScripts {
     }
 
     func commit(_ field: Field, value: String, editor: DocumentEditor) {
-        _entry(editor) {
+        _entry(editor, again: { [weak self] in self?.commit(field, value: value, editor: editor) }) {
             source = field.name
             if value != field.string { assign(field, value) }
         }
     }
 
     func check(_ field: Field, states: [Bool], editor: DocumentEditor) {
-        _entry(editor) {
+        _entry(editor, again: { [weak self] in self?.check(field, states: states, editor: editor) }) {
             source = field.name
             guard states != field.states else { return }
             if let script = actions.script("V", field: field) {
@@ -120,7 +125,7 @@ final class FormScripts {
     }
 
     func recalculate(editor: DocumentEditor) {
-        _entry(editor) { pending = true }
+        _entry(editor, again: { [weak self] in self?.recalculate(editor: editor) }) { pending = true }
     }
 
     func focus(_ widget: Annot, editor: DocumentEditor) {
@@ -194,13 +199,27 @@ final class FormScripts {
         }
     }
 
-    private func _entry(_ editor: DocumentEditor?, _ body: () -> Void) {
+    private func _open() {
+        _entry(nil, again: { [weak self] in self?._open() }) {
+            for script in actions.document {
+                var event = Event(name: "Open", type: "Doc")
+                _run(script, &event)
+            }
+        }
+    }
+
+    private func _entry(_ editor: DocumentEditor?, again: (() -> Void)? = nil, _ body: () -> Void) {
         if let editor { self.editor = editor }
         guard !running else { return body() }
         running = true
+        self.again = again
         defer {
             running = false
             source = nil
+            self.again = nil
+            answers = []
+            used = 0
+            asked = false
         }
         index = nil
         alerts = 0
@@ -218,7 +237,7 @@ final class FormScripts {
         self.editor = editor
         guard let script = actions.script(trigger, widget: widget) else { return }
         let field = widget.field
-        _entry(editor) {
+        _entry(editor, again: { [weak self] in self?._widget(trigger, name, widget, editor) }) {
             var event = Event(name: name, target: field.name, value: field.string)
             _run(script, &event)
         }
@@ -243,7 +262,7 @@ final class FormScripts {
     }
 
     private func _run(_ script: String, _ event: inout Event) {
-        guard let bridge else { return }
+        guard let bridge, !asked else { return event.rc = false }
         let object = JSValue(newObjectIn: context)!
         let target = event.type == "Doc" ? context.globalObject as Any : _object(event.target)
         let source = _object(event.source)
@@ -262,7 +281,7 @@ final class FormScripts {
         current = outer
         bridge.invokeMethod("pop", withArguments: [])
         let rc = object.forProperty("rc")
-        event.rc = rc.map { $0.isBoolean || $0.isNumber ? $0.toBool() : true } ?? true
+        event.rc = !asked && rc.map { $0.isBoolean || $0.isNumber ? $0.toBool() : true } ?? true
         event.value = Self.text(object.forProperty("value"))
         event.change = Self.text(object.forProperty("change"))
         event.selStart = Int(object.forProperty("selStart")?.toInt32() ?? 0)
@@ -307,7 +326,7 @@ final class FormScripts {
         let alert: @convention(block) (String, Double, Double, String) -> Double = { [weak self] message, icon, type, title in
             MainActor.assumeIsolated { Double(self?._alert(Alert(message: message, title: title, icon: Int(icon), type: Int(type))) ?? 1) }
         }
-        let beep: @convention(block) () -> Void = { NSSound.beep() }
+        let beep: @convention(block) () -> Void = { MainActor.assumeIsolated { Platform.beep() } }
         let println: @convention(block) (String) -> Void = { [weak self] message in
             MainActor.assumeIsolated { self?.println(message) }
         }
@@ -342,7 +361,12 @@ final class FormScripts {
 
     private func _alert(_ alert: Alert) -> Int {
         alerts += 1
-        return alerts > Self.alertLimit ? 1 : present(alert)
+        guard alerts <= Self.alertLimit else { return 1 }
+        #if os(macOS)
+        return present(alert)
+        #else
+        return _ask(alert)
+        #endif
     }
 
     private static func _replace(_ text: String, _ range: NSRange, _ change: String) -> (text: String, caret: Int) {
@@ -354,6 +378,7 @@ final class FormScripts {
         return value.toString() ?? ""
     }
 
+    #if os(macOS)
     private typealias _Terminate = @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool
     private typealias _SetLimit = @convention(c) (JSContextGroupRef?, Double, _Terminate?, UnsafeMutableRawPointer?) -> Void
 
@@ -361,21 +386,77 @@ final class FormScripts {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else { return }
         unsafeBitCast(symbol, to: _SetLimit.self)(JSContextGetGroup(context.jsGlobalContextRef), limit, { _, _ in true }, nil)
     }
+    #endif
 
-    private static func _present(_ alert: Alert) -> Int {
-        let panel = NSAlert()
-        panel.alertStyle = alert.icon == 0 ? .critical : alert.icon == 3 ? .informational : .warning
-        panel.messageText = alert.title.isEmpty ? alert.message : alert.title
-        panel.informativeText = alert.title.isEmpty ? "" : alert.message
+    private static func _buttons(_ type: Int) -> [(String, Int)] {
         let ok = String(localized: "OK"), cancel = String(localized: "Cancel"), yes = String(localized: "Yes"), no = String(localized: "No")
-        let buttons: [(String, Int)] = switch alert.type {
+        return switch type {
         case 1: [(ok, 1), (cancel, 2)]
         case 2: [(yes, 4), (no, 3)]
         case 3: [(yes, 4), (no, 3), (cancel, 2)]
         default: [(ok, 1)]
         }
+    }
+
+    private static func _pick(_ buttons: [(String, Int)], _ index: Int) -> Int {
+        buttons.indices.contains(index) ? buttons[index].1 : 1
+    }
+
+    #if os(macOS)
+    private static func _present(_ alert: Alert) -> Int {
+        let panel = NSAlert()
+        panel.alertStyle = NSAlert.Style(alert.style)
+        panel.messageText = alert.heading
+        panel.informativeText = alert.info
+        let buttons = _buttons(alert.type)
         buttons.forEach { panel.addButton(withTitle: $0.0) }
-        let index = panel.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-        return buttons.indices.contains(index) ? buttons[index].1 : 1
+        return _pick(buttons, panel.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue)
+    }
+    #else
+    private func _ask(_ alert: Alert) -> Int {
+        let buttons = Self._buttons(alert.type)
+        if used < answers.count {
+            used += 1
+            return answers[used - 1]
+        }
+        let fallback = buttons.last?.1 ?? 1
+        guard !asked else { return fallback }
+        guard buttons.count > 1, let again else {
+            Self._show(alert, [String(localized: "OK")]) { _ in }
+            return fallback
+        }
+        asked = true
+        context.exception = JSValue(newErrorFromMessage: "", in: context)
+        let recorded = answers
+        Self._show(alert, buttons.map(\.0)) { [weak self] index in
+            self?.answers = recorded + [Self._pick(buttons, index)]
+            again()
+        }
+        return fallback
+    }
+
+    private static var _shown: Task<Void, Never>?
+
+    private static func _show(_ alert: Alert, _ buttons: [String], then: @escaping @MainActor (Int) -> Void) {
+        let previous = _shown
+        _shown = Task {
+            await previous?.value
+            then(await PDFEditor.Alert.show(alert.heading, info: alert.info, buttons: buttons, style: alert.style).index)
+        }
+    }
+    #endif
+}
+
+extension FormScripts.Alert {
+    var heading: String {
+        title.isEmpty ? message : title
+    }
+
+    var info: String {
+        title.isEmpty ? "" : message
+    }
+
+    var style: AlertStyle {
+        icon == 0 ? .critical : icon == 3 ? .informational : .warning
     }
 }

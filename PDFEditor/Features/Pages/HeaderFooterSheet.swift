@@ -1,11 +1,10 @@
-import AppKit
 import SwiftUI
 
 @MainActor
 enum HeaderFooterMenu {
     static var feed: MenuNode {
         .feed(String(localized: "Header and Footer")) {
-            guard let model = ReaderWindowController.main?.model, let editor = model.editor else { return [] }
+            guard let model = ReaderController.main?.model, let editor = model.editor else { return [] }
             return _nodes(editor, current: model.currentPage)
         }
     }
@@ -32,7 +31,7 @@ enum HeaderFooterMenu {
             do {
                 try editor.perform(title) { try HeaderFooter.remove(mode.marks, from: editor.doc) }
             } catch {
-                NSSound.beep()
+                Platform.beep()
             }
         }
     }
@@ -77,48 +76,101 @@ struct HeaderFooterSheet: View {
     }
 
     var body: some View {
+        _arranged
+            .task(id: _Preview(job: job, pages: _pages)) { preview = _render() }
+            .onDisappear { job.style.store() }
+    }
+
+    #if os(macOS)
+    private var _arranged: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(title)
                     .font(.headline)
-                GroupBox("Pages Range") {
-                    PageRangePicker(range: $range, from: $from, to: $to, count: editor.doc.pageCount)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if job.mode == .text {
-                    GroupBox("Text") { _text }
-                } else {
-                    GroupBox("Format Options") { _format }
-                }
-                GroupBox("Layout And Font Options") { _layout }
+                _groups
             }
             .frame(width: 360)
             VStack(alignment: .leading, spacing: 12) {
                 Text("Preview")
                     .font(.headline)
-                Group {
-                    if let preview {
-                        Image(decorative: preview, scale: scale)
-                            .resizable()
-                            .scaledToFit()
-                            .border(Color(nsColor: .separatorColor))
-                    }
-                }
-                .frame(width: Self._box, height: Self._box)
+                _image
+                    .frame(width: Self._box, height: Self._box)
                 Spacer()
-                HStack {
-                    Spacer()
-                    Button("Cancel", role: .cancel, action: close)
-                        .keyboardShortcut(.cancelAction)
-                    Button("Apply", action: _apply)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!_ready)
-                }
+                _buttons
             }
         }
         .padding(20)
-        .task(id: _Preview(job: job, pages: _pages)) { preview = _render() }
-        .onDisappear { job.style.store() }
+    }
+
+    private func _group(_ title: LocalizedStringKey, @ViewBuilder _ content: () -> some View) -> some View {
+        GroupBox(title, content: content)
+    }
+
+    private func _form(@ViewBuilder _ content: () -> some View) -> some View {
+        Form(content: content)
+    }
+    #else
+    private var _arranged: some View {
+        NavigationView {
+            Form {
+                _groups
+                Section("Preview") {
+                    _image
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Self._box)
+                }
+                Section {
+                    _buttons
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func _group(_ title: LocalizedStringKey, @ViewBuilder _ content: () -> some View) -> some View {
+        Section(title, content: content)
+    }
+
+    private func _form(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+    }
+    #endif
+
+    @ViewBuilder private var _groups: some View {
+        _group("Pages Range") {
+            PageRangePicker(range: $range, from: $from, to: $to, count: editor.doc.pageCount)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if job.mode == .text {
+            _group("Text") { _text }
+        } else {
+            _group("Format Options") { _form { _format } }
+        }
+        _group("Layout And Font Options") { _form { _layout } }
+    }
+
+    @ViewBuilder private var _image: some View {
+        Group {
+            if let preview {
+                Image(decorative: preview, scale: scale)
+                    .resizable()
+                    .scaledToFit()
+                    .border(Color.separator)
+            }
+        }
+    }
+
+    private var _buttons: some View {
+        HStack {
+            Spacer()
+            Button("Cancel", role: .cancel, action: close)
+                .keyboardShortcut(.cancelAction)
+            Button("Apply", action: _apply)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!_ready)
+        }
     }
 
     private static let _box: CGFloat = 240
@@ -133,23 +185,21 @@ struct HeaderFooterSheet: View {
         let alignment: TextAlign
     }
 
-    private var _format: some View {
-        Form {
-            if job.mode == .numbers {
-                Picker("Style", selection: $job.format.style) {
-                    ForEach(PageLabel.Style.allCases, id: \.self) { style in
-                        Text((1 ... 3).map(style.format).formatted(.list(type: .and, width: .narrow))).tag(style)
-                    }
+    @ViewBuilder private var _format: some View {
+        if job.mode == .numbers {
+            MenuPicker("Style", selection: $job.format.style) {
+                ForEach(PageLabel.Style.allCases, id: \.self) { style in
+                    Text((1 ... 3).map(style.format).formatted(.list(type: .and, width: .narrow))).tag(style)
                 }
             }
-            TextField("Prefix", text: $job.format.prefix)
-            TextField("Suffix", text: $job.format.suffix)
-            TextField("Number of digits:", value: $job.format.digits, format: .number)
-            LabeledContent("Start Page Numbering With") {
-                StepperField(value: $job.format.start, range: 1 ... Int.max, format: .number)
-            }
-            Toggle("Show Page Count", isOn: $job.format.count)
         }
+        TextField("Prefix", text: $job.format.prefix)
+        TextField("Suffix", text: $job.format.suffix)
+        TextField("Number of digits:", value: $job.format.digits, format: .number)
+        LabeledContent("Start Page Numbering With") {
+            StepperField(value: $job.format.start, range: 1 ... Int.max, format: .number)
+        }
+        Toggle("Show Page Count", isOn: $job.format.count)
     }
 
     private var _text: some View {
@@ -182,31 +232,29 @@ struct HeaderFooterSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var _layout: some View {
-        Form {
-            Picker("Position", selection: _spot) {
-                Section("Top") { _spots(top: true) }
-                Section("Bottom") { _spots(top: false) }
-            }
-            FontControls(
-                family: Binding(get: { job.style.nsFont.familyName ?? "" }, set: { _change(.family($0)) }),
-                size: Binding(get: { job.style.size }, set: { _change(.size(CGFloat(max(1, $0)))) }),
-                bold: Binding(get: { job.style.nsFont.isBold }, set: { _change(.bold($0)) }),
-                italic: Binding(get: { job.style.nsFont.isItalic }, set: { _change(.italic($0)) })
-            )
-            LabeledContent("Text Color") {
-                ColorWell(color: $job.style.color)
-            }
-            LabeledContent("Margins") {
-                Grid(alignment: .leading) {
-                    GridRow {
-                        _margin("Top", \.top)
-                        _margin("Bottom", \.bottom)
-                    }
-                    GridRow {
-                        _margin("Left", \.left)
-                        _margin("Right", \.right)
-                    }
+    @ViewBuilder private var _layout: some View {
+        MenuPicker("Position", selection: _spot) {
+            Section("Top") { _spots(top: true) }
+            Section("Bottom") { _spots(top: false) }
+        }
+        FontControls(
+            family: Binding(get: { job.style.platformFont.familyName ?? "" }, set: { _change(.family($0)) }),
+            size: Binding(get: { job.style.size }, set: { _change(.size(CGFloat(max(1, $0)))) }),
+            bold: Binding(get: { job.style.platformFont.isBold }, set: { _change(.bold($0)) }),
+            italic: Binding(get: { job.style.platformFont.isItalic }, set: { _change(.italic($0)) })
+        )
+        LabeledContent("Text Color") {
+            ColorWell(color: $job.style.color)
+        }
+        LabeledContent("Margins") {
+            Grid(alignment: .leading) {
+                GridRow {
+                    _margin("Top", \.top)
+                    _margin("Bottom", \.bottom)
+                }
+                GridRow {
+                    _margin("Left", \.left)
+                    _margin("Right", \.right)
                 }
             }
         }
@@ -238,7 +286,7 @@ struct HeaderFooterSheet: View {
     }
 
     private func _change(_ change: ContentTextChange) {
-        let font = change.apply(to: job.style.nsFont)
+        let font = change.apply(to: job.style.platformFont)
         job.style.font = font.fontName
         job.style.size = font.pointSize
     }
@@ -262,15 +310,15 @@ struct HeaderFooterSheet: View {
     }
 
     private func _apply() {
+        let job = job, pages = _pages, doc = editor.doc
         if job.mode == .text {
             recents = [job.text] + recents.filter { $0 != job.text }
             UserDefaults.standard.set(recents, forKey: Self.recentsKey)
         }
-        let job = job, pages = _pages, doc = editor.doc
         do {
             try editor.perform(title) { try HeaderFooter.apply(job, to: pages, in: doc) }
         } catch {
-            NSSound.beep()
+            Platform.beep()
         }
         close()
     }

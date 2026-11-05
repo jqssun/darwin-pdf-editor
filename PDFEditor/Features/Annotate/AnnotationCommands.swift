@@ -1,9 +1,9 @@
-import AppKit
+import Foundation
 
 @MainActor
 enum AnnotationCommands {
     static var nodes: [MenuNode] {
-        [.divider, .command(String(localized: "Remove All Annotations"), #selector(ReaderWindowController.removeAllAnnotations(_:)))]
+        [.divider, .command(String(localized: "Remove All Annotations"), #selector(ReaderController.removeAllAnnotations(_:)))]
     }
 
     private static let _removable: Set = [
@@ -47,7 +47,7 @@ enum AnnotationCommands {
     }
 }
 
-extension ReaderWindowController {
+extension ReaderController {
     @objc func removeAllAnnotations(_ sender: Any?) {
         if let editor = model.editor { AnnotationCommands.removeAll(editor: editor) }
     }

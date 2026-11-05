@@ -1,6 +1,10 @@
-import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 struct PageTools {
@@ -8,7 +12,7 @@ struct PageTools {
     let editor: DocumentEditor
 
     static var canPaste: Bool {
-        NSPasteboard.general.availableType(from: [.pdf]) != nil
+        Clipboard.general.contains([UTType.pdf.identifier])
     }
 
     var canEdit: Bool {
@@ -73,7 +77,7 @@ struct PageTools {
     func copy() {
         let pages = pages
         guard !pages.isEmpty else { return }
-        NSPasteboard.general.write(pages: Doc.extracted(pages), image: .png)
+        Clipboard.general.write(pages: Doc.extracted(pages), image: .png)
         model.objectWillChange.send()
     }
 
@@ -84,7 +88,7 @@ struct PageTools {
     }
 
     func paste() {
-        guard let data = NSPasteboard.general.data(forType: .pdf), let source = try? Doc(data: data) else { return NSSound.beep() }
+        guard let data = Clipboard.general.data(UTType.pdf.identifier), let source = try? Doc(data: data) else { return Platform.beep() }
         _import(source, at: after, name: String(localized: "Paste"))
     }
 
@@ -148,7 +152,7 @@ struct PageButtons: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: _activated)) { _ in
             model.objectWillChange.send()
         }
         .alert(
@@ -163,19 +167,24 @@ struct PageButtons: View {
     }
 }
 
-private struct TitledButton: NSViewRepresentable {
+private struct TitledButton {
     private let title: String
     private let symbol: String
-    private let tint: NSColor?
+    private let tint: PlatformColor?
     private let action: () -> Void
 
-    init(_ title: String, symbol: String, tint: NSColor? = nil, action: @escaping () -> Void) {
+    init(_ title: String, symbol: String, tint: PlatformColor? = nil, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
         self.tint = tint
         self.action = action
     }
+}
 
+#if os(macOS)
+private let _activated = NSApplication.didBecomeActiveNotification
+
+extension TitledButton: NSViewRepresentable {
     func makeNSView(context: Context) -> NSButton {
         var image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) ?? NSImage()
         if let tint { image = image.withSymbolConfiguration(.init(paletteColors: [tint])) ?? image }
@@ -207,15 +216,31 @@ private struct TitledButton: NSViewRepresentable {
         }
     }
 }
+#else
+private let _activated = UIApplication.didBecomeActiveNotification
 
-extension NSPasteboard {
-    func write(pages data: Data, image type: UTType) {
-        let item = NSPasteboardItem()
-        item.setData(data, forType: .pdf)
-        if let page = PageRaster.open(data), let image = PageRaster.render(page, dpi: 72, gray: false)?.data(as: type, lzw: type == .tiff) {
-            item.setData(image, forType: NSPasteboard.PasteboardType(type.identifier))
+extension TitledButton: View {
+    var body: some View {
+        Button(action: action) {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: symbol)
+                    .foregroundColor(tint.map(Color.init(uiColor:)))
+            }
         }
-        clearContents()
-        writeObjects([item])
+        .labelStyle(.titleAndIcon)
+        .help(title)
+    }
+}
+#endif
+
+extension Clipboard {
+    func write(pages data: Data, image type: UTType) {
+        var item: [(String, Any)] = [(UTType.pdf.identifier, data)]
+        if let page = PageRaster.open(data), let image = PageRaster.render(page, dpi: 72, gray: false)?.data(as: type, lzw: type == .tiff) {
+            item.append((type.identifier, image))
+        }
+        write([item])
     }
 }

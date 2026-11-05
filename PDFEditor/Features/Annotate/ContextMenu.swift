@@ -1,4 +1,3 @@
-import AppKit
 import PDFKit
 
 @MainActor
@@ -15,12 +14,14 @@ enum ContextMenu {
         return items.isEmpty ? [] : Arrange.orderItems(annot, editor: editor) + [.divider] + items
     }
 
-    static func text(_ selection: PDFSelection, editor: DocumentEditor) -> NSMenu {
+    static func text(_ selection: PDFSelection, editor: DocumentEditor) -> [MenuNode] {
+        [.action(String(localized: "Copy")) { editor.selectTool.copy() }, .divider] + marks(selection, editor: editor)
+    }
+
+    static func marks(_ selection: PDFSelection, editor: DocumentEditor) -> [MenuNode] {
         let settings = AnnotateSettings.shared
         let marks: [ToolKind] = [.highlight, .underline, .squiggly, .strikethrough]
-        return NSMenu(nodes: [
-            .action(String(localized: "Copy")) { editor.selectTool.copy() },
-            .divider,
+        return [
             .action(ToolKind.note.name) {
                 let changes = Markup.plan(.highlight, params: settings[.highlight], to: selection, editor: editor, author: settings.author)
                 Markup.commit(changes, .highlight, editor: editor)
@@ -28,18 +29,18 @@ enum ContextMenu {
             }
         ] + marks.map { kind in
             .action(kind.name) { Markup.apply(kind, params: settings[kind], to: selection, editor: editor, author: settings.author) }
-        })
+        }
     }
 
-    static func page(_ hit: PageHit, editor: DocumentEditor) -> NSMenu {
+    static func page(_ hit: PageHit, editor: DocumentEditor) -> [MenuNode] {
         let paste: [MenuNode] = AnnotationClipboard.canPaste() ? [
             .action(String(localized: "Paste")) { AnnotationClipboard.paste(at: hit.point, on: hit.page, editor: editor) },
             .divider
         ] : []
-        return NSMenu(nodes: paste + [
+        return paste + [
             .action(ToolKind.note.name) { editor.pointer.note(at: hit, editor: editor) },
             .action(ToolKind.text.name) { editor.pointer.type(at: hit, editor: editor) }
-        ])
+        ]
     }
 
     private static func _items(_ annot: Annot, editor: DocumentEditor) -> [MenuNode] {
@@ -61,7 +62,7 @@ enum ContextMenu {
             let marked = editor.markedText(annot)
             return [
                 .action(ToolKind.note.name) { editor.pointer.note(annot, editor: editor) },
-                .action(String(localized: "Copy"), enabled: marked != nil) { if let marked { NSPasteboard.general.write(marked) } },
+                .action(String(localized: "Copy"), enabled: marked != nil) { if let marked { Clipboard.general.write(marked) } },
                 .divider,
                 _delete([annot], editor: editor)
             ]

@@ -125,7 +125,11 @@ struct PageRangePicker: View {
                 Text("Pages from").tag(PageRange.custom)
                 Text("Current page").tag(PageRange.current)
             }
+            #if os(macOS)
             .pickerStyle(.radioGroup)
+            #else
+            .pickerStyle(.menu)
+            #endif
             .labelsHidden()
             HStack {
                 StepperField(value: $from, range: 1 ... max(count, 1), format: .number)

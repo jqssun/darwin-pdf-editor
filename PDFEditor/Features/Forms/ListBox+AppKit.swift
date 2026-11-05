@@ -1,14 +1,19 @@
+#if os(macOS)
 import AppKit
 
 final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     var onChange: ((Int) -> Void)?
-    var onCommand: ((Selector) -> Bool)? {
+    var onCommand: ((KeyCommand) -> Bool)? {
         get { table.onCommand }
         set { table.onCommand = newValue }
     }
 
     let table = KeyTable()
     private let options: [String]
+
+    var responder: NSView {
+        table
+    }
 
     init(options: [String], row: Int, height: CGFloat) {
         self.options = options
@@ -64,10 +69,11 @@ final class ListPicker: NSScrollView, NSTableViewDataSource, NSTableViewDelegate
 }
 
 final class KeyTable: NSTableView {
-    var onCommand: ((Selector) -> Bool)?
+    var onCommand: ((KeyCommand) -> Bool)?
 
     override func keyDown(with event: NSEvent) {
         if let onCommand, KeyBindings.claim(event, command: onCommand) { return }
         super.keyDown(with: event)
     }
 }
+#endif

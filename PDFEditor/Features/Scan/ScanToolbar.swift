@@ -107,7 +107,7 @@ struct OCRLevelPicker: View {
     @ObservedObject var session: ScanSession
 
     var body: some View {
-        Picker("Text Recognition (OCR) Level", selection: $session.level) {
+        MenuPicker("Text Recognition (OCR) Level", selection: $session.level) {
             Text("Accurate").tag(OCRLevel.accurate)
             Text("Fast").tag(OCRLevel.fast)
         }

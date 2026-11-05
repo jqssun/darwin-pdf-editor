@@ -1,5 +1,5 @@
-import AppKit
 import Combine
+import Foundation
 
 @MainActor
 final class SignatureStore: ObservableObject {

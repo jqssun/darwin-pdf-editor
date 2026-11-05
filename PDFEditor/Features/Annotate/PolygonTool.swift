@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class PolygonTool: VertexTool, AnnotatingTool {
@@ -31,7 +35,7 @@ final class PolygonTool: VertexTool, AnnotatingTool {
         shape.params
     }
 
-    override var tint: NSColor {
+    override var tint: PlatformColor {
         settings[shape.params].color.ns
     }
 
@@ -39,8 +43,8 @@ final class PolygonTool: VertexTool, AnnotatingTool {
         shape == .polygon
     }
 
-    override func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        super.command(selector, editor: editor) || leave(selector, editor: editor)
+    override func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        super.command(key, editor: editor) || leave(key, editor: editor)
     }
 
     override func finish(_ vertices: [CGPoint], on page: Page, at index: Int, editor: DocumentEditor) {

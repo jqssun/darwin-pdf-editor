@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class DistanceTool: PageTool {
@@ -12,7 +16,7 @@ final class DistanceTool: PageTool {
         self.session = session
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
     }
 
@@ -61,7 +65,7 @@ final class PolyTool: VertexTool {
         super.init(minimum: kind.minimum, closing: kind == .perimeter ? .explicit : .implicit, hints: PolyTool._hints(kind))
     }
 
-    override var tint: NSColor {
+    override var tint: PlatformColor {
         kind.tint.ns
     }
 
@@ -122,12 +126,16 @@ final class CalibrateTool: PageTool, ObservableObject {
         self.session = session
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
     }
 
     private var length: CGFloat {
         points.count == 2 ? points[0].distance(to: points[1]) : 0
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        step != .manual
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -162,14 +170,14 @@ final class CalibrateTool: PageTool, ObservableObject {
         editor.redraw(page: index)
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), step != .first else { return false }
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        guard key == .cancel, step != .first else { return false }
         restart(editor: editor)
         return true
     }
 
     func apply(editor: DocumentEditor) {
-        guard length > 0, let inches = session.format.inches(from: text), inches > 0 else { return NSSound.beep() }
+        guard length > 0, let inches = session.format.inches(from: text), inches > 0 else { return Platform.beep() }
         _set(.calibrated(points: Double(length), inches: inches, metric: session.format.unit.isMetric))
         points = []
         editor.redraw(page: index)
@@ -183,7 +191,7 @@ final class CalibrateTool: PageTool, ObservableObject {
     }
 
     func applyManual() {
-        guard let scale = session.format.manualScale(numerator: numerator, denominator: denominator) else { return NSSound.beep() }
+        guard let scale = session.format.manualScale(numerator: numerator, denominator: denominator) else { return Platform.beep() }
         _set(scale)
     }
 
@@ -206,7 +214,7 @@ final class CalibrateTool: PageTool, ObservableObject {
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, !points.isEmpty else { return }
-        let color = NSColor.controlAccentColor
+        let color = PlatformColor.accent
         context.saveGState()
         context.setStrokeColor(color.cgColor)
         context.setFillColor(color.cgColor)

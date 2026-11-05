@@ -1,6 +1,10 @@
-import AppKit
 import PDFKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 enum EditTool: String, CaseIterable, Identifiable {
     case text, image, link, redact
@@ -35,13 +39,13 @@ enum EditSettings {
     static let lines = "PDFEditor.edit.textLines"
 
     static var defaultFontName: String {
-        Locale.current.language.languageCode == .japanese && NSFont(name: "HiraMinPro-W3", size: 12) != nil ? "HiraMinPro-W3" : "Helvetica"
+        Locale.current.languageID == "ja" && PlatformFont(name: "HiraMinPro-W3", size: 12) != nil ? "HiraMinPro-W3" : "Helvetica"
     }
 }
 
 struct ContentTextStyle: Equatable {
-    var font: NSFont
-    var color: NSColor
+    var font: PlatformFont
+    var color: PlatformColor
     var alignment: NSTextAlignment
 
     var bold: Bool {
@@ -61,7 +65,8 @@ struct ContentTextStyle: Equatable {
 
     static var stored: ContentTextStyle {
         let saved = UserDefaults.standard.data(forKey: EditSettings.style).flatMap { try? JSONDecoder().decode(_Saved.self, from: $0) }
-        let font = saved.flatMap { NSFont(name: $0.font, size: $0.size) } ?? NSFont(name: EditSettings.defaultFontName, size: 12)
+        let font = saved.flatMap { PlatformFont(name: $0.font, size: $0.size) }
+            ?? PlatformFont(name: EditSettings.defaultFontName, size: 12)
             ?? .systemFont(ofSize: 12)
         return ContentTextStyle(font: font, color: saved?.color.ns ?? .black, alignment: saved?.alignment.ns ?? .left)
     }
@@ -77,16 +82,15 @@ struct ContentTextStyle: Equatable {
 }
 
 enum ContentTextChange {
-    case family(String), size(CGFloat), bold(Bool), italic(Bool), color(NSColor), alignment(NSTextAlignment)
+    case family(String), size(CGFloat), bold(Bool), italic(Bool), color(PlatformColor), alignment(NSTextAlignment)
 
-    func apply(to font: NSFont, scale: CGFloat = 1) -> NSFont {
-        let manager = NSFontManager.shared
+    func apply(to font: PlatformFont, scale: CGFloat = 1) -> PlatformFont {
         switch self {
-        case let .family(name): return manager.convert(font, toFamily: name)
-        case let .size(size): return manager.convert(font, toSize: size * scale)
-        case let .bold(on): return font.with(.boldFontMask, on)
-        case let .italic(on): return font.with(.italicFontMask, on)
-        case .color, .alignment: return font
+        case let .family(name): font.converted(toFamily: name)
+        case let .size(size): font.converted(toSize: size * scale)
+        case let .bold(on): font.with(.boldFontMask, on)
+        case let .italic(on): font.with(.italicFontMask, on)
+        case .color, .alignment: font
         }
     }
 
@@ -108,7 +112,6 @@ final class EditSession: ObservableObject, EditorSession {
     }
 
     @Published var typing = ContentTextStyle.stored
-    let pasteboard = NSPasteboard.general
     private(set) lazy var text = ContentTextTool(session: self)
     private(set) lazy var image = ContentImageTool(session: self)
     private(set) lazy var link = LinkTool(session: self)
@@ -171,40 +174,39 @@ final class EditSession: ObservableObject, EditorSession {
             }
             return true
         } catch {
-            NSSound.beep()
+            Platform.beep()
             return false
         }
     }
 
     @discardableResult
-    func redact(_ areas: [Int: [CGRect]], text: Bool, style: RedactStyle? = nil) -> Int {
-        guard !editor.doc.isSigned || _confirmSigned() else { return 0 }
+    func redact(_ areas: [Int: [CGRect]], text: Bool, style: RedactStyle? = nil) async -> Int {
+        if editor.doc.isSigned, await !_confirmSigned() { return 0 }
         let doc = editor.doc
         let pages = Dictionary(areas.compactMap { index, rects in doc.page(at: index).map { ($0, rects) } }) { $0 + $1 }
         var count = 0
         editor.fill(String(localized: "Redact")) {
             count = Redactor.redact(doc, areas: pages, style: style ?? redactStyle, text: text)
         }
-        if count == 0 { NSSound.beep() }
+        if count == 0 { Platform.beep() }
         return count
     }
 
-    private func _confirmSigned() -> Bool {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Redact signed document?")
-        alert.informativeText = String(localized: "Its signatures will become invalid.")
-        alert.addButton(withTitle: String(localized: "Redact"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        return alert.runModal() == .alertFirstButtonReturn
+    private func _confirmSigned() async -> Bool {
+        await Confirm.ask(
+            String(localized: "Redact signed document?"),
+            info: String(localized: "Its signatures will become invalid."),
+            action: String(localized: "Redact")
+        )
     }
 
     func canPaste(matchingStyle: Bool) -> Bool {
-        matchingStyle ? ContentClipboard.hasText(pasteboard) : ContentClipboard.canRead(pasteboard)
+        matchingStyle ? ContentClipboard.hasText : ContentClipboard.canRead
     }
 
     func paste(matchingStyle: Bool, at spot: (index: Int, point: CGPoint)? = nil) {
         guard let spot = spot ?? editor.host?.visibleCenter,
-              let clip = matchingStyle ? ContentClipboard.plain(pasteboard, style: typing) : ContentClipboard.read(pasteboard)
+              let clip = matchingStyle ? ContentClipboard.plain(style: typing) : ContentClipboard.read()
         else { return }
         paste(clip, on: spot.index, at: spot.point, name: String(localized: "Paste"))
     }
@@ -232,10 +234,10 @@ final class EditSession: ObservableObject, EditorSession {
         }
     }
 
-    func pasteItems(on index: Int, at point: CGPoint) -> [NSMenuItem] {
+    func pasteItems(on index: Int, at point: CGPoint) -> [MenuNode] {
         let items = [(false, String(localized: "Paste")), (true, String(localized: "Paste and Match Style"))]
         return items.filter { canPaste(matchingStyle: $0.0) }.map { plain, title in
-            ActionItem(title) { [weak self] in self?.paste(matchingStyle: plain, at: (index, point)) }
+            .action(title) { [weak self] in self?.paste(matchingStyle: plain, at: (index, point)) }
         }
     }
 
@@ -253,7 +255,7 @@ final class EditSession: ObservableObject, EditorSession {
 
     static func outline(_ rects: [CGRect], zoom: CGFloat, alpha: CGFloat = 1, in context: CGContext) {
         context.saveGState()
-        context.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(alpha).cgColor)
+        context.setStrokeColor(PlatformColor.accent.withAlphaComponent(alpha).cgColor)
         context.setLineWidth(1 / zoom)
         context.setLineDash(phase: 0, lengths: [4 / zoom, 3 / zoom])
         context.addRects(rects)
@@ -273,7 +275,7 @@ struct PageCover {
     func draw(over area: CGRect, in context: CGContext) {
         context.saveGState()
         context.clip(to: area)
-        context.setFillColor(.white)
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(area)
         context.drawPDFPage(page)
         context.restoreGState()

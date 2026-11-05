@@ -1,10 +1,9 @@
-import AppKit
 import PDFKit
 
 @MainActor
 final class MarkupTool: AnnotatingTool {
     let kind: ToolKind
-    private let settings: AnnotateSettings
+    let settings: AnnotateSettings
     private var preview: [Markup.Change] = []
 
     init(_ kind: ToolKind, settings: AnnotateSettings) {
@@ -24,8 +23,12 @@ final class MarkupTool: AnnotatingTool {
         kind
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .iBeam
+    }
+
+    var drawsTextSelection: Bool {
+        true
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {

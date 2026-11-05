@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 
 @MainActor
@@ -83,3 +84,4 @@ struct ReduceSizeView: View {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
+#endif

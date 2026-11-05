@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 @MainActor
@@ -35,12 +34,12 @@ class VertexTool: PageTool, ObservableObject {
         self.hints = hints
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
     }
 
-    var tint: NSColor {
-        .controlAccentColor
+    var tint: PlatformColor {
+        .accent
     }
 
     var canComplete: Bool {
@@ -119,11 +118,11 @@ class VertexTool: PageTool, ObservableObject {
         editor.redraw(page: index)
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
         guard !vertices.isEmpty else { return false }
-        switch selector {
-        case #selector(NSResponder.insertNewline(_:)): complete(editor: editor)
-        case #selector(NSResponder.cancelOperation(_:)): cancel(editor: editor)
+        switch key {
+        case .newline: complete(editor: editor)
+        case .cancel: cancel(editor: editor)
         default: return false
         }
         return true

@@ -1,12 +1,12 @@
-import AppKit
 import PDFKit
 
 enum LinkEditing {
-    static func make(_ rect: CGRect, lines: [CGRect] = [], in doc: Doc, pasteboard: NSPasteboard) -> Annot {
+    @MainActor
+    static func make(_ rect: CGRect, lines: [CGRect] = [], in doc: Doc) -> Annot {
         let link = Annot.make("Link", rect: rect, in: doc)
         link["Border"] = .array([.int(0), .int(0), .int(0)])
         if lines.count > 1 { link.quads = lines.map(Quad.init) }
-        let pasted = pasteboard.string(forType: .string).flatMap(URL.init(string:))
+        let pasted = Clipboard.general.link.flatMap(URL.init(string:))
             .flatMap { ["http", "https"].contains($0.scheme) ? $0.absoluteString : nil }
         if let pasted { link["A"] = uri(pasted) }
         return link
@@ -41,8 +41,16 @@ final class LinkTool: PageTool {
         self.session = session
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    var creates: Bool {
+        false
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        !picking
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -109,11 +117,11 @@ final class LinkTool: PageTool {
         }
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        switch selector {
-        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)):
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        switch key {
+        case .deleteBackward, .deleteForward:
             delete()
-        case #selector(NSResponder.cancelOperation(_:)):
+        case .cancel:
             picking = false
             deselect()
         default:
@@ -147,7 +155,7 @@ final class LinkTool: PageTool {
 
     func create(_ rect: CGRect, lines: [CGRect] = [], on index: Int) {
         guard let page = session.editor.doc.page(at: index) else { return }
-        let link = LinkEditing.make(rect, lines: lines, in: session.editor.doc, pasteboard: session.pasteboard)
+        let link = LinkEditing.make(rect, lines: lines, in: session.editor.doc)
         session.editor.add([link], to: page, name: String(localized: "Add Link"))
         select(link, on: index)
     }
@@ -189,12 +197,12 @@ final class LinkTool: PageTool {
     }
 
     func link(to url: String) {
-        guard let value = URL(string: url.trimmingCharacters(in: .whitespaces)) else { return NSSound.beep() }
+        guard let value = URL(string: url.trimmingCharacters(in: .whitespaces)) else { return Platform.beep() }
         _setAction(LinkEditing.uri(value.absoluteString), type: 2)
     }
 
     func link(toPage index: Int) {
-        guard session.editor.doc.pages.indices.contains(index) else { return NSSound.beep() }
+        guard session.editor.doc.pages.indices.contains(index) else { return Platform.beep() }
         _setAction(LinkEditing.goTo(session.editor.doc.destination(page: index, point: nil)), type: 1)
     }
 

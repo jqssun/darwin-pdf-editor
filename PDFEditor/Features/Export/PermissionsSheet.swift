@@ -55,21 +55,19 @@ struct PermissionsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Form {
-                Toggle("Require Password to Open Document", isOn: $locks)
-                Group {
-                    SecureField("Password:", text: $user)
-                    SecureField("Verify:", text: $userCheck)
-                }
-                .disabled(!locks)
+                #if os(macOS)
+                _openFields
                 Divider()
                 LabeledContent("Permissions:") {
-                    VStack(alignment: .leading) {
-                        ForEach(Permission.allCases) { Toggle($0.title, isOn: _allows($0)) }
-                    }
+                    VStack(alignment: .leading) { _permissionToggles }
                 }
                 Divider()
-                SecureField("Owner Password:", text: $owner)
-                SecureField("Verify:", text: $ownerCheck)
+                _ownerFields
+                #else
+                Section { _openFields }
+                Section("Permissions:") { _permissionToggles }
+                Section { _ownerFields }
+                #endif
             }
             Text(_problem ?? " ")
                 .font(.callout)
@@ -84,7 +82,25 @@ struct PermissionsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .sheetWidth(440)
+    }
+
+    @ViewBuilder private var _openFields: some View {
+        Toggle("Require Password to Open Document", isOn: $locks)
+        Group {
+            SecureField("Password:", text: $user)
+            SecureField("Verify:", text: $userCheck)
+        }
+        .disabled(!locks)
+    }
+
+    private var _permissionToggles: some View {
+        ForEach(Permission.allCases) { Toggle($0.title, isOn: _allows($0)) }
+    }
+
+    @ViewBuilder private var _ownerFields: some View {
+        SecureField("Owner Password:", text: $owner)
+        SecureField("Verify:", text: $ownerCheck)
     }
 
     private var _protection: PDFStore.Protection {

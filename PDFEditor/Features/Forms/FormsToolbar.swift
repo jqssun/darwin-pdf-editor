@@ -24,7 +24,7 @@ struct FormsOptions: View {
     }
 
     private var _dateFormat: some View {
-        Picker("Date Format", selection: Binding(get: { DatePresets.format }, set: {
+        MenuPicker("Date Format", selection: Binding(get: { DatePresets.format }, set: {
             DatePresets.format = $0
             session.objectWillChange.send()
         })) {

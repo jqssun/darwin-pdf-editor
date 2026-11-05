@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 enum FieldKind {
     case text, checkbox, radio, push, combo, list, signature

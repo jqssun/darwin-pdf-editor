@@ -12,9 +12,10 @@ struct CropPanel: View {
                     TextField(metric.title, value: _binding(metric), format: .number.precision(.fractionLength(0 ... 2)))
                         .multilineTextAlignment(.trailing)
                         .disabled(marquee.area == nil)
+                        .formLabel(metric.title)
                 }
             }
-            Picker("Units", selection: $unit) {
+            MenuPicker("Units", selection: $unit) {
                 ForEach(CropUnit.allCases) { Text($0.title).tag($0) }
             }
         }
@@ -30,7 +31,7 @@ struct CropPanel: View {
             let range = metric.range(for: area.rect, box: page.cropBox, media: page.mediaBox)
             let wanted = CGFloat(value) * unit.points
             let clamped = wanted < range.lower ? range.lower : wanted > range.upper ? range.upper : wanted
-            if clamped != wanted { NSSound.beep() }
+            if clamped != wanted { Platform.beep() }
             marquee.set(metric.apply(clamped, to: area.rect, media: page.mediaBox), on: area.page)
         }
     }

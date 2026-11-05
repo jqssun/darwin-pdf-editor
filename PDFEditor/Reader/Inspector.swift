@@ -72,7 +72,9 @@ private struct FormatView: View {
             Section { ModeOptions(editor: editor) }
         }
         .formStyle(.grouped)
+        #if os(macOS)
         .toggleStyle(.checkbox)
+        #endif
     }
 }
 
@@ -108,7 +110,7 @@ private struct FileInfoView: View {
     }
 
     private static func _size(_ points: CGSize) -> String {
-        let unit: UnitLength = Locale.current.measurementSystem == .metric ? .centimeters : .inches
+        let unit: UnitLength = Locale.current.isMetric ? .centimeters : .inches
         let length = { Measurement(value: $0 / 72, unit: UnitLength.inches).converted(to: unit) }
         let digits = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 2))
         let width = length(points.width).value.formatted(digits)
@@ -139,9 +141,15 @@ private struct InfoField: View {
             .multilineTextAlignment(.trailing)
             .focused($focused)
             .onSubmit(_commit)
-            .onChange(of: focused) { if !$0 { _commit() } }
+            .onChange(of: focused) { if $0 { editor.pending[key] = _commit } else { _end() } }
             .task(id: stored) { draft = stored }
-            .onDisappear(perform: _commit)
+            .onDisappear(perform: _end)
+            .formLabel(title)
+    }
+
+    private func _end() {
+        editor.pending[key] = nil
+        _commit()
     }
 
     private func _commit() {
@@ -174,7 +182,7 @@ private struct SecurityView: View {
                 HStack {
                     Text("Permissions")
                     Spacer()
-                    Button("Edit") { ExportActions(editor: editor, name: model.fileName).editPermissions() }
+                    Button("Edit") { Task { await ExportActions(editor: editor, name: model.fileName).editPermissions() } }
                 }
             }
         }

@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 import PDFKit
 
@@ -46,6 +45,7 @@ final class DocumentEditor: ObservableObject {
     let search = DocumentSearch()
     let links = TextLinks()
     weak var host: PageHosting?
+    var pending: [String: @MainActor () -> Void] = [:]
     @Published private(set) var tool: PageTool
     @Published private(set) var mode: EditorMode?
     private var mirror: PDFDocument?
@@ -86,6 +86,7 @@ final class DocumentEditor: ObservableObject {
     func use(_ next: PageTool) {
         guard next !== tool else { return }
         tool.deactivate(editor: self)
+        if next !== pointer { pointer.deselect(editor: self) }
         tool = next
     }
 
@@ -151,7 +152,7 @@ final class DocumentEditor: ObservableObject {
         switch store.resolve(info["S"]).name {
         case "URI":
             if let raw = store.resolve(info["URI"]).data, let url = URL(string: String(decoding: raw, as: UTF8.self)) {
-                NSWorkspace.shared.open(url)
+                Platform.open(url)
             }
         case "GoTo":
             if let target = doc.destination(info["D"]) { navigation.send(target.page) }

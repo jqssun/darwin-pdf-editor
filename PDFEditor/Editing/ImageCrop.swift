@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 @MainActor
@@ -49,9 +48,13 @@ final class ImageCrop: ObservableObject {
         !Self._same(image, area)
     }
 
+    func grabs(_ hit: PageHit) -> Bool {
+        _drag(hit) != nil
+    }
+
     func begin(_ hit: PageHit) {
         dragged = false
-        grab = hit.index == index ? FrameDrag(area, at: hit.point, zoom: hit.zoom).map { ($0, image) } : nil
+        grab = _drag(hit).map { ($0, image) }
         outside = grab == nil && (hit.index != index || !image.contains(hit.point))
     }
 
@@ -80,11 +83,11 @@ final class ImageCrop: ObservableObject {
         if !dragged, outside { commit(editor: editor) }
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        switch selector {
-        case #selector(NSResponder.insertNewline(_:)): commit(editor: editor)
-        case #selector(NSResponder.cancelOperation(_:)): cancel(editor: editor)
-        case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)): delete(editor: editor)
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        switch key {
+        case .newline: commit(editor: editor)
+        case .cancel: cancel(editor: editor)
+        case .deleteBackward, .deleteForward: delete(editor: editor)
         default: return false
         }
         return true
@@ -93,7 +96,7 @@ final class ImageCrop: ObservableObject {
     func zoom(to value: CGFloat, editor: DocumentEditor) {
         guard value != zoom else { return }
         guard let next = Self.zoomed(image, area, by: value / zoom, within: bounds) else {
-            if beeps { NSSound.beep() }
+            if beeps { Platform.beep() }
             beeps = false
             objectWillChange.send()
             return
@@ -136,7 +139,7 @@ final class ImageCrop: ObservableObject {
             context.saveGState()
             picture(image)
             context.restoreGState()
-            context.fill(image, outside: area, color: NSColor.gray.withAlphaComponent(0.5).cgColor)
+            context.fill(image, outside: area, color: PlatformColor.gray.withAlphaComponent(0.5).cgColor)
         }
         context.saveGState()
         context.clip(to: area)
@@ -147,6 +150,10 @@ final class ImageCrop: ObservableObject {
 
     private static func _shift(_ delta: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
         low <= high ? min(max(delta, low), high) : 0
+    }
+
+    private func _drag(_ hit: PageHit) -> FrameDrag? {
+        hit.index == index ? FrameDrag(area, at: hit.point, zoom: hit.zoom) : nil
     }
 
     private static func _same(_ a: CGRect, _ b: CGRect) -> Bool {

@@ -1,5 +1,9 @@
-import AppKit
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 enum ContentClip {
     case images(PageContent)
@@ -7,72 +11,58 @@ enum ContentClip {
     case text(NSAttributedString, width: CGFloat?, angle: CGFloat?, vertical: Bool = false)
 }
 
-extension NSPasteboard.PasteboardType {
-    static let contentImages = Self("app.mlop.pdfeditor.images")
-    static let contentTextWidth = Self("app.mlop.pdfeditor.text-width")
-}
-
+@MainActor
 enum ContentClipboard {
-    static func write(_ image: ContentImage, in content: PageContent, to pasteboard: NSPasteboard) {
-        let item = NSPasteboardItem()
-        item.setData(ContentEditing.clip([image], in: content), forType: .contentImages)
-        if let png = ImageCodec.picture(image, in: content)?.data(as: .png) { item.setData(png, forType: .png) }
-        _write(item, to: pasteboard)
+    private static let imagesType = "app.mlop.pdfeditor.images"
+    private static let widthType = "app.mlop.pdfeditor.text-width"
+    private static let rtfType = UTType.rtf.identifier
+    private static let stringType = UTType.utf8PlainText.identifier
+
+    static func write(_ image: ContentImage, in content: PageContent) {
+        var item: [(String, Any)] = [(imagesType, ContentEditing.clip([image], in: content))]
+        if let png = ImageCodec.picture(image, in: content)?.data(as: .png) { item.append((UTType.png.identifier, png)) }
+        Clipboard.general.write([item])
     }
 
-    static func write(_ text: NSAttributedString, width: CGFloat?, to pasteboard: NSPasteboard) {
-        let item = NSPasteboardItem()
-        if let rtf = text.rtf(from: NSRange(location: 0, length: text.length)) { item.setData(rtf, forType: .rtf) }
-        item.setString(text.string, forType: .string)
-        if let width { item.setPropertyList(Double(width), forType: .contentTextWidth) }
-        _write(item, to: pasteboard)
+    static func write(_ text: NSAttributedString, width: CGFloat?) {
+        var item: [(String, Any)] = []
+        if let rtf = text.rtf(from: NSRange(location: 0, length: text.length)) { item.append((rtfType, rtf)) }
+        item.append((stringType, text.string))
+        if let width { item.append((widthType, Double(width))) }
+        Clipboard.general.write([item])
     }
 
-    static func canRead(_ pasteboard: NSPasteboard) -> Bool {
-        pasteboard.availableType(from: [.contentImages, .rtf, .string] + _imageTypes) != nil || !_files(pasteboard).isEmpty
+    static var canRead: Bool {
+        let board = Clipboard.general
+        return board.contains([imagesType, rtfType, stringType] + board.imageTypes) || board.hasImageFiles
     }
 
-    static func hasText(_ pasteboard: NSPasteboard) -> Bool {
-        pasteboard.availableType(from: [.string]) != nil
+    static var hasText: Bool {
+        Clipboard.general.contains([stringType])
     }
 
-    static func read(_ pasteboard: NSPasteboard) -> ContentClip? {
-        if let data = pasteboard.data(forType: .contentImages), let content = try? PageContent(data: data), !content.images.isEmpty {
+    static func read() -> ContentClip? {
+        let board = Clipboard.general
+        if let data = board.data(imagesType), let content = try? PageContent(data: data), !content.images.isEmpty {
             return .images(content)
         }
-        let image = _files(pasteboard).first.flatMap(NSImage.init(contentsOf:))
-            ?? pasteboard.availableType(from: _imageTypes).flatMap(pasteboard.data(forType:)).flatMap(NSImage.init(data:))
+        let image = board.imageFiles.first.flatMap(PlatformImage.init(contentsOf:))
+            ?? board.imageTypes.first { board.contains([$0]) }.flatMap(board.data).flatMap(PlatformImage.init(data:))
         if let picture = image.flatMap(picture) { return .picture(picture.image, size: picture.size) }
-        let text = pasteboard.data(forType: .rtf).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
-            ?? pasteboard.string(forType: .string).map { NSAttributedString(string: $0) }
+        let text = board.data(rtfType).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
+            ?? board.string.map { NSAttributedString(string: $0) }
         guard let text, !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let width = pasteboard.propertyList(forType: .contentTextWidth) as? Double
+        let width = board.value(widthType) as? Double
         return .text(text, width: width.map { CGFloat($0) }, angle: nil)
     }
 
-    static func plain(_ pasteboard: NSPasteboard, style: ContentTextStyle) -> ContentClip? {
-        guard let string = pasteboard.string(forType: .string), !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    static func plain(style: ContentTextStyle) -> ContentClip? {
+        guard let string = Clipboard.general.string, !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return .text(NSAttributedString(string: string, attributes: style.attributes), width: nil, angle: nil)
     }
 
-    static func picture(_ image: NSImage) -> (image: CGImage, size: CGSize)? {
-        image.cgImage.map { ($0, image.size) }
-    }
-
-    private static var _imageTypes: [NSPasteboard.PasteboardType] {
-        NSImage.imageTypes.filter { UTType($0)?.conforms(to: .image) == true }.map { NSPasteboard.PasteboardType($0) }
-    }
-
-    private static func _files(_ pasteboard: NSPasteboard) -> [URL] {
-        pasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true, .urlReadingContentsConformToTypes: [UTType.image.identifier]]
-        ) as? [URL] ?? []
-    }
-
-    private static func _write(_ item: NSPasteboardItem, to pasteboard: NSPasteboard) {
-        pasteboard.clearContents()
-        pasteboard.writeObjects([item])
+    static func picture(_ image: PlatformImage) -> (image: CGImage, size: CGSize)? {
+        image.bitmap.map { ($0, image.size) }
     }
 }

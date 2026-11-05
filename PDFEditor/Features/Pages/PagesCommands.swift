@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 enum LabelCommand: CaseIterable {
     case cover
@@ -47,30 +47,30 @@ enum LabelCommand: CaseIterable {
 @MainActor
 enum PagesMenu {
     static var nodes: [MenuNode] {
-        PagesTool.allCases.map { .command($0.title, #selector(ReaderWindowController.pagesTool(_:)), tag: $0.tag) }
+        PagesTool.allCases.map { .command($0.title, #selector(ReaderController.pagesTool(_:)), tag: $0.tag) }
             + [
                 .divider,
-                .command(String(localized: "Page Resize…"), #selector(ReaderWindowController.pageResize(_:))),
+                .command(String(localized: "Page Resize…"), #selector(ReaderController.pageResize(_:))),
                 HeaderFooterMenu.feed,
                 .submenu(
                     String(localized: "Page Labels"),
-                    LabelCommand.allCases.map { .command($0.title, #selector(ReaderWindowController.labelPages(_:)), tag: $0.tag) }
+                    LabelCommand.allCases.map { .command($0.title, #selector(ReaderController.labelPages(_:)), tag: $0.tag) }
                 )
             ]
     }
 }
 
-extension ReaderWindowController {
-    @objc func pagesTool(_ sender: NSMenuItem) {
-        model.editor?.session(PagesSession.self).select(PagesTool(tag: sender.tag))
+extension ReaderController {
+    @objc func pagesTool(_ sender: Any?) {
+        model.editor?.session(PagesSession.self).select(PagesTool(tag: MenuSender.tag(of: sender)))
     }
 
     @objc func pageResize(_ sender: Any?) {
         if let editor = model.editor { PageResize.present(editor, current: model.currentPage) }
     }
 
-    @objc func labelPages(_ sender: NSMenuItem) {
+    @objc func labelPages(_ sender: Any?) {
         guard let editor = model.editor, let page = model.pageTools?.target else { return }
-        LabelCommand(tag: sender.tag).apply(at: page, editor: editor)
+        LabelCommand(tag: MenuSender.tag(of: sender)).apply(at: page, editor: editor)
     }
 }

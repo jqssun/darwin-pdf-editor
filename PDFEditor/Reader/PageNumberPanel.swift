@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 
 final class PageNumberPanel: NSPanel {
@@ -68,3 +69,16 @@ final class PageNumberPanel: NSPanel {
         sheetParent?.endSheet(self, returnCode: .OK)
     }
 }
+#else
+import UIKit
+
+@MainActor
+enum PageNumberPanel {
+    static func ask(_ text: String, numeric: Bool) async -> String? {
+        await UIAlertController.prompt(String(localized: "Page Number"), message: String(localized: "Go to page:")) {
+            $0.text = text
+            $0.keyboardType = numeric ? .numberPad : .default
+        }
+    }
+}
+#endif

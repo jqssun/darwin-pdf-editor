@@ -47,6 +47,7 @@ private struct CalibrateBanner: View {
         case .length:
             TextField("Distance", text: $tool.text)
                 .onSubmit { tool.apply(editor: editor) }
+                .formLabel("Distance")
             HStack {
                 Button("Apply") { tool.apply(editor: editor) }
                 Button("Cancel") { tool.restart(editor: editor) }
@@ -78,15 +79,15 @@ private struct MeasureSettings: View {
     @ObservedObject var session: MeasureSession
 
     var body: some View {
-        Picker("Length Unit", selection: _binding(\.unit)) {
+        MenuPicker("Length Unit", selection: _binding(\.unit)) {
             ForEach(MeasureUnit.allCases) { Text($0.title).tag($0) }
         }
         if !session.format.unit.isMetric {
-            Picker("Foot and inch format", selection: _binding(\.style)) {
+            MenuPicker("Foot and inch format", selection: _binding(\.style)) {
                 Text("Decimal (e.g. \("16.5"))").tag(MeasureStyle.decimal)
                 Text("Fractional (e.g. \("16 1/2"))").tag(MeasureStyle.fractional)
             }
-            Picker("Precision", selection: _binding(\.precision)) {
+            MenuPicker("Precision", selection: _binding(\.precision)) {
                 ForEach(MeasureFormat.precisions, id: \.self) { Text(verbatim: $0 == 1 ? "1" : "1/\($0)").tag($0) }
             }
         }

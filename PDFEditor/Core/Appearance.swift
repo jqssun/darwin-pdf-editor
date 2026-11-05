@@ -148,22 +148,23 @@ final class AppearanceRenderer {
     @discardableResult
     func draw(_ annot: Annot, in context: CGContext) -> Bool {
         guard let page = _page(annot) else { return false }
-        Self._draw(page, in: context)
+        Self.draw(page, in: context)
         return true
     }
 
-    func draw(_ annots: [Annot], in context: CGContext, fallback: (Annot) -> Void) {
-        guard !annots.isEmpty else { return }
+    enum Part {
+        case page(CGPDFPage)
+        case missing([Annot])
+    }
+
+    func parts(_ annots: [Annot]) -> [Part] {
+        guard !annots.isEmpty else { return [] }
         let batch = _fresh(.run(annots.map(\.num)), annots)
         var rest = annots[...]
-        for part in batch.parts {
-            let slice = rest.prefix(part.nums.count)
+        return batch.parts.map { part in
+            let slice = Array(rest.prefix(part.nums.count))
             rest = rest.dropFirst(part.nums.count)
-            if let page = part.page.flatMap({ batch.file?.page(at: $0) }) {
-                Self._draw(page, in: context)
-            } else {
-                slice.forEach(fallback)
-            }
+            return part.page.flatMap { batch.file?.page(at: $0) }.map(Part.page) ?? .missing(slice)
         }
     }
 
@@ -172,7 +173,7 @@ final class AppearanceRenderer {
         recent = []
     }
 
-    private static func _draw(_ page: CGPDFPage, in context: CGContext) {
+    static func draw(_ page: CGPDFPage, in context: CGContext) {
         context.saveGState()
         context.drawPDFPage(page)
         context.restoreGState()

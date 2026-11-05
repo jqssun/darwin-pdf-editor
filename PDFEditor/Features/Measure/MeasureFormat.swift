@@ -290,7 +290,7 @@ extension MeasureFormat {
 
     static var lastUsed: MeasureFormat {
         let defaults = UserDefaults.standard
-        let metric = Locale.current.measurementSystem != .us
+        let metric = !Locale.current.isUS
         return MeasureFormat(
             unit: defaults.string(forKey: Key.unit).flatMap { MeasureUnit(rawValue: $0) } ?? (metric ? .millimeters : .feet),
             style: (defaults.object(forKey: Key.style) as? Int).flatMap { MeasureStyle(rawValue: $0) } ?? .fractional,

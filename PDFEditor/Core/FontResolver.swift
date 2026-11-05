@@ -1,4 +1,9 @@
+import CoreText
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 enum FontResolver {
     private static let table = [
@@ -8,10 +13,10 @@ enum FontResolver {
         "BrushScriptMT,Italic": "MarkerFelt-Thin", "HiraKakuPro-W3": "HiraKakuProN-W3", "ZapfDingbats": "ZapfDingbatsITC"
     ]
 
-    static func font(named raw: String, size: CGFloat, rollback: Bool = true) -> NSFont? {
+    static func font(named raw: String, size: CGFloat, rollback: Bool = true) -> PlatformFont? {
         let name = raw.count > 7 && raw.dropFirst(6).first == "+" ? String(raw.dropFirst(7)) : raw
-        if let font = NSFont(name: name, size: size) { return font }
-        if let mapped = table[name], let font = NSFont(name: mapped, size: size) { return font }
+        if let font = PlatformFont(name: name, size: size) { return font }
+        if let mapped = table[name], let font = PlatformFont(name: mapped, size: size) { return font }
         let parts = name.split(whereSeparator: { " -,".contains($0) }).map(String.init)
         let traits = parts.dropFirst().joined().lowercased()
         let bold = traits.contains("bold") || traits.contains("black") || traits.contains("heavy")
@@ -28,29 +33,25 @@ enum FontResolver {
         return _fallback(serif: serif, fixed: fixed, bold: bold || lower.contains("bold"), italic: italic, size: size)
     }
 
-    static func canDisplay(_ text: String, with font: NSFont) -> Bool {
+    static func canDisplay(_ text: String, with font: PlatformFont) -> Bool {
         let units = Array(text.utf16)
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
         return units.isEmpty || CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count)
     }
 
-    private static func _font(family: String, size: CGFloat, bold: Bool, italic: Bool) -> NSFont? {
-        guard NSFontManager.shared.availableMembers(ofFontFamily: family) != nil else { return nil }
-        var traits: NSFontTraitMask = []
-        if bold { traits.insert(.boldFontMask) }
-        if italic { traits.insert(.italicFontMask) }
-        let manager = NSFontManager.shared
-        return manager.font(withFamily: family, traits: traits, weight: bold ? 9 : 5, size: size)
-            ?? manager.font(withFamily: family, traits: [], weight: 5, size: size)
+    private static func _font(family: String, size: CGFloat, bold: Bool, italic: Bool) -> PlatformFont? {
+        guard PlatformFont.hasFamily(family) else { return nil }
+        return PlatformFont.member(of: family, size: size, bold: bold, italic: italic, weight: bold ? 9 : 5)
+            ?? PlatformFont.member(of: family, size: size)
     }
 
-    private static func _fallback(serif: Bool, fixed: Bool, bold: Bool, italic: Bool, size: CGFloat) -> NSFont {
+    private static func _fallback(serif: Bool, fixed: Bool, bold: Bool, italic: Bool, size: CGFloat) -> PlatformFont {
         let names = switch (serif, fixed) {
         case (_, true): ["CourierNewPSMT", "CourierNewPS-BoldMT", "CourierNewPS-ItalicMT", "CourierNewPS-BoldItalicMT"]
         case (true, _): ["TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT"]
         default: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"]
         }
-        return NSFont(name: names[(bold ? 1 : 0) + (italic ? 2 : 0)], size: size) ?? .systemFont(ofSize: size)
+        return PlatformFont(name: names[(bold ? 1 : 0) + (italic ? 2 : 0)], size: size) ?? .systemFont(ofSize: size)
     }
 
     private static func _spaced(_ name: String) -> String {

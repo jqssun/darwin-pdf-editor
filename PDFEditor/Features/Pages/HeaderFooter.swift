@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 enum HeaderFooter {
     enum Mode {
@@ -51,8 +55,8 @@ enum HeaderFooter {
             UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key)
         }
 
-        var nsFont: NSFont {
-            NSFont(name: font, size: size) ?? .systemFont(ofSize: size)
+        var platformFont: PlatformFont {
+            PlatformFont(name: font, size: size) ?? .systemFont(ofSize: size)
         }
 
         var attached: [String] {
@@ -61,7 +65,7 @@ enum HeaderFooter {
 
         func text(_ string: String) -> NSAttributedString {
             NSAttributedString(string: string, attributes: [
-                .font: nsFont, .foregroundColor: color.ns, .paragraphStyle: NSParagraphStyle.default.aligned(alignment.ns)
+                .font: platformFont, .foregroundColor: color.ns, .paragraphStyle: NSParagraphStyle.default.aligned(alignment.ns)
             ])
         }
 

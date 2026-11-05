@@ -1,38 +1,15 @@
-import AppKit
 import SwiftUI
-
-final class ActionItem: NSMenuItem, NSMenuItemValidation {
-    private let run: () -> Void
-    private let allowed: Bool
-
-    init(_ title: String, image: NSImage? = nil, checked: Bool = false, enabled: Bool = true, run: @escaping () -> Void) {
-        self.run = run
-        allowed = enabled
-        super.init(title: title, action: #selector(_fire), keyEquivalent: "")
-        target = self
-        self.image = image
-        state = checked ? .on : .off
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) {
-        fatalError()
-    }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        allowed
-    }
-
-    @objc private func _fire() {
-        run()
-    }
-}
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 struct MenuKey: ExpressibleByStringLiteral {
     let key: String
-    let modifiers: NSEvent.ModifierFlags
+    let modifiers: KeyModifiers
 
-    init(_ key: String, _ modifiers: NSEvent.ModifierFlags = .command) {
+    init(_ key: String, _ modifiers: KeyModifiers = .command) {
         self.key = key
         self.modifiers = modifiers
     }
@@ -40,92 +17,71 @@ struct MenuKey: ExpressibleByStringLiteral {
     init(stringLiteral key: String) {
         self.init(key)
     }
+
+    enum Special {
+        case pageUp
+        case pageDown
+        case upArrow
+        case downArrow
+    }
+
+    static func special(_ key: Special, _ modifiers: KeyModifiers = []) -> MenuKey {
+        #if os(macOS)
+        let code = switch key {
+        case .pageUp: NSPageUpFunctionKey
+        case .pageDown: NSPageDownFunctionKey
+        case .upArrow: NSUpArrowFunctionKey
+        case .downArrow: NSDownArrowFunctionKey
+        }
+        return MenuKey(UnicodeScalar(code).map { String($0) } ?? "", modifiers)
+        #else
+        let input = switch key {
+        case .pageUp: UIKeyCommand.inputPageUp
+        case .pageDown: UIKeyCommand.inputPageDown
+        case .upArrow: UIKeyCommand.inputUpArrow
+        case .downArrow: UIKeyCommand.inputDownArrow
+        }
+        return MenuKey(input, modifiers)
+        #endif
+    }
 }
 
 enum MenuNode {
-    case action(String, enabled: Bool = true, run: () -> Void)
+    case action(String, enabled: Bool = true, checked: Bool = false, run: () -> Void)
     case command(String, Selector, key: MenuKey? = nil, tag: Int = 0, symbol: String? = nil)
     case submenu(String, validate: Selector? = nil, enabled: Bool = true, [MenuNode])
     case feed(String, @MainActor () -> [MenuNode])
+    #if os(macOS)
     case system(NSMenuItem)
+    #endif
     case divider
 }
 
-private final class FeedItem: NSMenuItem, NSMenuDelegate, NSMenuItemValidation {
-    private let build: @MainActor () -> [MenuNode]
-
-    init(_ title: String, build: @escaping @MainActor () -> [MenuNode]) {
-        self.build = build
-        super.init(title: title, action: #selector(_open), keyEquivalent: "")
-        target = self
-        submenu = NSMenu(title: title)
-        submenu?.delegate = self
-        NotificationCenter.default.addObserver(self, selector: #selector(_drop), name: NSWindow.willCloseNotification, object: nil)
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) {
-        fatalError()
-    }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        !build().isEmpty
-    }
-
-    @objc private func _open() {}
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        menu.add(build())
-    }
-
-    func menuHasKeyEquivalent(
-        _ menu: NSMenu,
-        for event: NSEvent,
-        target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
-        action: UnsafeMutablePointer<Selector?>
-    ) -> Bool {
-        false
-    }
-
-    @objc private func _drop() {
-        submenu?.removeAllItems()
+extension MenuNode {
+    var plain: MenuNode {
+        guard case let .command(title, action, _, tag, _) = self else { return self }
+        return .command(title, action, tag: tag)
     }
 }
 
-extension NSMenu {
-    convenience init(title: String = "", nodes: [MenuNode]) {
-        self.init(title: title)
-        add(nodes)
+extension MenuSender {
+    @MainActor
+    static func tag(of sender: Any?) -> Int {
+        if let sender = sender as? MenuSender { return sender.tag }
+        #if os(macOS)
+        return (sender as? NSMenuItem)?.tag ?? 0
+        #else
+        return (sender as? UICommand)?.propertyList as? Int ?? 0
+        #endif
     }
 
-    func add(_ nodes: [MenuNode]) {
-        nodes.map(Self._item).forEach(addItem)
-    }
-
-    private static func _item(_ node: MenuNode) -> NSMenuItem {
-        switch node {
-        case let .action(title, enabled, run):
-            return ActionItem(title, enabled: enabled, run: run)
-        case let .command(title, action, key, tag, symbol):
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key?.key ?? "")
-            item.keyEquivalentModifierMask = key?.modifiers ?? []
-            item.tag = tag
-            item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-            return item
-        case let .submenu(title, validation, enabled, children):
-            let item = enabled ? NSMenuItem() : ActionItem(title, enabled: false) {}
-            item.title = title
-            if let validation { item.action = validation }
-            item.submenu = NSMenu(title: title, nodes: children)
-            return item
-        case let .feed(title, build):
-            return FeedItem(title, build: build)
-        case let .system(item):
-            return item
-        case .divider:
-            return .separator()
-        }
+    @MainActor
+    static func send(_ action: Selector, tag: Int) {
+        #if os(macOS)
+        NSApp.sendAction(action, to: nil, from: MenuSender(tag: tag))
+        #else
+        UIApplication.shared.sendAction(action, to: nil, from: MenuSender(tag: tag), for: nil)
+        #endif
     }
 }
 
@@ -145,13 +101,15 @@ struct MenuNodes: View {
     var body: some View {
         ForEach(nodes.indices, id: \.self) { index in
             switch nodes[index] {
-            case let .action(title, enabled, run):
-                Button(title, action: run).disabled(!enabled)
+            case let .action(title, enabled, checked, run):
+                if checked {
+                    Toggle(title, isOn: Binding(get: { true }, set: { _ in run() })).disabled(!enabled)
+                } else {
+                    Button(title, action: run).disabled(!enabled)
+                }
             case let .command(title, action, _, tag, symbol):
                 Button {
-                    let sender = NSMenuItem()
-                    sender.tag = tag
-                    NSApp.sendAction(action, to: nil, from: sender)
+                    MenuSender.send(action, tag: tag)
                 } label: {
                     if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
                 }
@@ -159,8 +117,10 @@ struct MenuNodes: View {
                 Menu(title) { MenuNodes(nodes: children) }.disabled(!enabled)
             case let .feed(title, build):
                 Menu(title) { MenuNodes(nodes: build()) }
+            #if os(macOS)
             case .system:
                 EmptyView()
+            #endif
             case .divider:
                 Divider()
             }

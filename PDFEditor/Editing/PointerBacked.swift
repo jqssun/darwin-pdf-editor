@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 
 @MainActor
 protocol PointerBacked: PageTool {
@@ -6,12 +6,20 @@ protocol PointerBacked: PageTool {
 }
 
 extension PointerBacked {
-    var cursor: NSCursor {
+    var cursor: Cursor {
         pointer.cursor
     }
 
-    func hover(_ hit: PageHit?, editor: DocumentEditor) -> NSCursor? {
+    var creates: Bool {
+        pointer.creates
+    }
+
+    func hover(_ hit: PageHit?, editor: DocumentEditor) -> Cursor? {
         pointer.hover(hit, editor: editor)
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        pointer.grabs(hit, editor: editor)
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -30,8 +38,8 @@ extension PointerBacked {
         pointer.deactivate(editor: editor)
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        pointer.command(selector, editor: editor)
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        pointer.command(key, editor: editor)
     }
 
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {

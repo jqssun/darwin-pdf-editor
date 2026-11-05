@@ -55,11 +55,45 @@ extension View {
     }
 }
 
-struct FlowLayout: SwiftUI.Layout {
-    var spacing: CGFloat = 12
-    var lineSpacing: CGFloat = 6
-    var inset = EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+struct FlowLayout<Content: View>: View {
+    private let flow: _Flow
+    private let content: Content
 
+    init(
+        spacing: CGFloat = 12,
+        lineSpacing: CGFloat = 6,
+        inset: EdgeInsets = EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12),
+        @ViewBuilder content: () -> Content
+    ) {
+        flow = _Flow(spacing: spacing, lineSpacing: lineSpacing, inset: inset)
+        self.content = content()
+    }
+
+    var body: some View {
+        #if os(iOS)
+        if #available(iOS 16, *) {
+            flow { content }
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: flow.spacing) { content }
+                    .padding(flow.inset)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        #else
+        flow { content }
+        #endif
+    }
+}
+
+private struct _Flow {
+    let spacing: CGFloat
+    let lineSpacing: CGFloat
+    let inset: EdgeInsets
+}
+
+@available(iOS 16, macOS 13, *)
+extension _Flow: SwiftUI.Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let lines = _lines(proposal, subviews)
         guard !lines.isEmpty else { return .zero }

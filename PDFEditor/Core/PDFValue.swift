@@ -149,7 +149,7 @@ enum PDFDocEncoding {
 
 enum PDFDate {
     static func string(from date: Date) -> String {
-        "D:" + _formatter.string(from: date) + "Z"
+        "D:" + formatter.string(from: date) + "Z"
     }
 
     static func value(_ date: Date) -> PDFValue {
@@ -161,7 +161,7 @@ enum PDFDate {
         let digits = body.prefix { $0.isNumber }
         guard digits.count >= 4 else { return nil }
         let padded = String(digits.prefix(14)) + String("0101000000".suffix(14 - min(digits.count, 14)))
-        guard var date = _formatter.date(from: padded) else { return nil }
+        guard var date = formatter.date(from: padded) else { return nil }
         let zone = body.dropFirst(digits.count)
         if let sign = zone.first, sign == "+" || sign == "-" {
             let digits = zone.dropFirst().filter(\.isNumber)
@@ -171,7 +171,7 @@ enum PDFDate {
         return date
     }
 
-    private static let _formatter = {
+    static let formatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")

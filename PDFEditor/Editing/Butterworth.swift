@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 
 struct Butterworth {
     struct Stage {
@@ -39,11 +39,11 @@ struct Butterworth {
 struct InkPressure {
     private var filter: Butterworth?
 
-    static func factor(_ event: NSEvent, pressure: NSEvent?) -> CGFloat {
-        let raw: CGFloat = switch event.subtype {
-        case .mouseEvent: 1
-        case .tabletPoint: CGFloat(event.pressure)
-        default: pressure.map { $0.stage == 0 ? 0 : $0.stage == 1 ? CGFloat($0.pressure) : 1 } ?? 0
+    static func factor(_ event: PointerEvent, pressure: PointerEvent?) -> CGFloat {
+        let raw: CGFloat = switch event.device {
+        case .pointer: 1
+        case .stylus: event.pressure
+        case .forceTouch: pressure.map { $0.stage == 0 ? 0 : $0.stage == 1 ? $0.pressure : 1 } ?? 0
         }
         return factor(raw: raw)
     }

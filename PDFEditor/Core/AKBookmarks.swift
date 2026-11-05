@@ -57,8 +57,10 @@ enum AKBookmarks {
     }
 
     private static func _find(_ name: String, _ uri: String, in node: XMLNode) -> [XMLElement] {
-        let found = (try? node.nodes(forXPath: ".//*[local-name()='\(name)']")) ?? []
-        return found.compactMap { $0 as? XMLElement }.filter { $0.uri == uri }
+        (node.children ?? []).flatMap { child in
+            let element = child as? XMLElement
+            return (element.map { $0.localName == name && $0.uri == uri ? [$0] : [] } ?? []) + _find(name, uri, in: child)
+        }
     }
 
     private static func _element(

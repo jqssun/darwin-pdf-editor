@@ -69,7 +69,11 @@ struct RenderRequest {
     var rect: CGRect
     var pageSize: CGSize
     var pixelsPerPoint: CGFloat
+    #if os(macOS)
     var space = CGDisplayCopyColorSpace(CGMainDisplayID())
+    #else
+    var space = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+    #endif
 }
 
 protocol PageRendering: AnyObject, Sendable {

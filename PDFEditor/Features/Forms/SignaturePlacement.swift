@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 @MainActor
 enum SignaturePlacement {
@@ -68,8 +68,12 @@ final class SignatureTool: PageTool {
         self.signature = signature
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .crosshair
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {

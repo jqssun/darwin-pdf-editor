@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 
 @MainActor
 final class CropTool: PageTool, ImageCropDelegate {
@@ -14,8 +14,16 @@ final class CropTool: PageTool, ImageCropDelegate {
         crop.delegate = self
     }
 
-    var cursor: NSCursor {
+    var cursor: Cursor {
         .arrow
+    }
+
+    var creates: Bool {
+        false
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        crop.grabs(hit)
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -30,8 +38,8 @@ final class CropTool: PageTool, ImageCropDelegate {
         crop.end(hit, editor: editor)
     }
 
-    func command(_ selector: Selector, editor: DocumentEditor) -> Bool {
-        crop.command(selector, editor: editor)
+    func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        crop.command(key, editor: editor)
     }
 
     func hides(_ annotation: Annot) -> Bool {

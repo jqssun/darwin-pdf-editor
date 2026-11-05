@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 
 enum AKShapeHandle {
     case mid, inner, count, width, pointy
@@ -105,8 +105,8 @@ enum AKShapeHandles {
     static func draw(_ points: [CGPoint], zoom: CGFloat, in context: CGContext) {
         guard !points.isEmpty else { return }
         context.saveGState()
-        context.setFillColor(NSColor.green.cgColor)
-        context.setStrokeColor(NSColor.black.cgColor)
+        context.setFillColor(PlatformColor.green.cgColor)
+        context.setStrokeColor(PlatformColor.black.cgColor)
         context.setLineWidth(0.5 / zoom)
         for point in points {
             let dot = CGRect(x: point.x - 3 / zoom, y: point.y - 3 / zoom, width: 6 / zoom, height: 6 / zoom)
@@ -130,8 +130,8 @@ enum AKShapeHandles {
         let origin = CGPoint(x: point.x - 6 * unit, y: point.y - 6 * unit)
         let box = CGRect(x: origin.x + 0.5 * unit, y: origin.y + 0.5 * unit, width: 12 * unit, height: 12 * unit)
         context.saveGState()
-        context.setFillColor(NSColor.white.cgColor)
-        context.setStrokeColor(NSColor.black.cgColor)
+        context.setFillColor(PlatformColor.white.cgColor)
+        context.setStrokeColor(PlatformColor.black.cgColor)
         context.setLineWidth(unit)
         context.fill(box)
         context.stroke(box)

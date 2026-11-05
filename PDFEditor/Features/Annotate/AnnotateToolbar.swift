@@ -48,7 +48,7 @@ struct AnnotateOptions: View {
             CropControls(crop: crop.crop, editor: editor)
         case let .tool(tool, kind):
             if tool.button == .shapes {
-                Picker(
+                MenuPicker(
                     "Shape",
                     selection: Binding(get: { settings.shape }, set: { Annotate.select($0, editor: editor, settings: settings) })
                 ) {
@@ -132,9 +132,9 @@ struct StyleControls: View {
             }
         }
         if kind.hasIcon {
-            Picker("Icon", selection: $params.icon) {
+            MenuPicker("Icon", selection: $params.icon) {
                 ForEach(NoteIcon.allCases, id: \.self) { icon in
-                    Label { Text(icon.title) } icon: { Image(nsImage: icon.swatch(params.color)) }
+                    Label { Text(icon.title) } icon: { Image(platformImage: icon.swatch(params.color)) }
                         .tag(icon.rawValue)
                 }
                 if NoteIcon(rawValue: params.icon) == nil {
@@ -146,22 +146,22 @@ struct StyleControls: View {
             HatchControls(hatch: $params.hatch)
         }
         if kind.hasWidth {
-            Picker("Line Width", selection: $params.width) {
+            MenuPicker("Line Width", selection: $params.width) {
                 ForEach(ToolParams.widths.including(params.width), id: \.self) { Text("\($0, specifier: "%g") pt").tag($0) }
             }
         }
         if kind.hasBorder {
-            Picker("Border Style", selection: $params.border) {
+            MenuPicker("Border Style", selection: $params.border) {
                 ForEach(kind.borders, id: \.self) { Text($0.title).tag($0) }
             }
         }
         if kind.hasOpacity {
-            Picker("Opacity", selection: $params.opacity) {
+            MenuPicker("Opacity", selection: $params.opacity) {
                 ForEach(ToolParams.opacities.including(params.opacity), id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
             }
         }
         if kind.hasBlend {
-            Picker("Blend Mode", selection: $params.blend) {
+            MenuPicker("Blend Mode", selection: $params.blend) {
                 ForEach(BlendMode.offered.including(params.blend), id: \.self) {
                     Text($0.title).tag($0)
                 }
@@ -181,10 +181,16 @@ struct StyleControls: View {
             ))
         }
         if kind == .eraser {
+            let size = Text("\(params.size, specifier: "%.0f") pt")
+            #if os(macOS)
             Slider(value: $params.size, in: 4 ... 80) {
                 Text("Eraser Size")
-                Text("\(params.size, specifier: "%.0f") pt")
+                size
             }
+            #else
+            LabeledContent("Eraser Size") { size }
+            Slider(value: $params.size, in: 4 ... 80) { Text("Eraser Size") }
+            #endif
             Toggle("Magic Eraser", isOn: $params.magic)
                 .help("Erase Whole Strokes on Touch")
         }
@@ -196,10 +202,10 @@ private struct HatchControls: View {
     @ObservedObject private var settings = AnnotateSettings.shared
 
     var body: some View {
-        Picker("Hatch Pattern", selection: $hatch) {
+        MenuPicker("Hatch Pattern", selection: $hatch) {
             Text("No Hatch").tag(Hatch?.none)
             ForEach(settings.hatches.map { $0.type == hatch?.type ? hatch ?? $0 : $0 }, id: \.self) { option in
-                Label { Text(option.type.title) } icon: { Image(nsImage: option.swatch) }
+                Label { Text(option.type.title) } icon: { Image(platformImage: option.swatch) }
                     .tag(Optional(option))
             }
         }
