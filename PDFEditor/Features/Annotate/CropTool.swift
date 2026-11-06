@@ -18,14 +18,6 @@ final class CropTool: PageTool, ImageCropDelegate {
         .arrow
     }
 
-    var creates: Bool {
-        false
-    }
-
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        crop.grabs(hit)
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         crop.begin(hit)
     }
@@ -51,6 +43,10 @@ final class CropTool: PageTool, ImageCropDelegate {
             _apply(editor: editor)
         }
         editor.redraw(page: crop.index)
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .decor && page == annotation.page
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {

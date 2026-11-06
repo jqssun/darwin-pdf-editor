@@ -12,12 +12,23 @@ struct SearchHit {
 }
 
 enum SearchEngine {
-    static func hits(in data: Data, password: String, terms: [String]) -> AsyncStream<[SearchHit]> {
+    static func hits(in data: Data, password: String, terms: [String], texts: PageTexts) -> AsyncStream<[SearchHit]> {
         AsyncStream { sink in
-            let job = _Job(data: data, password: password, terms: terms, sink: sink)
+            let job = _Job(data: data, password: password, terms: terms, texts: texts, sink: sink)
             sink.onTermination = { _ in job.cancel() }
             DispatchQueue.global(qos: .userInitiated).async(execute: job.run)
         }
+    }
+}
+
+final class PageTexts: Sendable {
+    private let texts = _Locked([Int: String]())
+
+    func text(_ index: Int, _ read: () -> String?) -> String {
+        if let text = texts.withLock({ $0[index] }) { return text }
+        let text = read() ?? ""
+        texts.withLock { $0[index] = text }
+        return text
     }
 }
 
@@ -38,13 +49,15 @@ private final class _Job: Sendable {
     private let data: Data
     private let password: String
     private let terms: [String]
+    private let texts: PageTexts
     private let sink: AsyncStream<[SearchHit]>.Continuation
     private let state = _Locked(State())
 
-    init(data: Data, password: String, terms: [String], sink: AsyncStream<[SearchHit]>.Continuation) {
+    init(data: Data, password: String, terms: [String], texts: PageTexts, sink: AsyncStream<[SearchHit]>.Continuation) {
         self.data = data
         self.password = password
         self.terms = terms
+        self.texts = texts
         self.sink = sink
     }
 
@@ -73,16 +86,17 @@ private final class _Job: Sendable {
     private func _work(count: Int, chunks: Int) {
         var doc: PDFDocument?
         var used = 0
-        while let chunk = _take(chunks) {
+        let page = { (index: Int) -> PDFPage? in
             if doc == nil || used >= Self.renew {
-                doc = _open()
+                doc = self._open()
                 used = 0
             }
-            guard let doc else { return }
+            used += 1
+            return doc?.page(at: index)
+        }
+        while let chunk = _take(chunks) {
             let pages = chunk * Self.chunk ..< min(count, (chunk + 1) * Self.chunk)
-            let hits = pages.flatMap { index in autoreleasepool { _find(on: doc.page(at: index), at: index) } }
-            used += pages.count
-            _done(chunk, hits)
+            _done(chunk, pages.flatMap { index in autoreleasepool { _find(at: index, page: page) } })
         }
     }
 
@@ -94,10 +108,16 @@ private final class _Job: Sendable {
         }
     }
 
-    private func _find(on page: PDFPage?, at index: Int) -> [SearchHit] {
-        guard let page, let text = page.string.map({ $0 as NSString }) else { return [] }
-        return terms.flatMap(text.ranges(of:)).sorted { $0.location < $1.location }.compactMap { range in
-            page.selection(for: range).map { SearchHit(page: index, rects: $0.lineRects(at: index), snippet: text.snippet(range)) }
+    private func _find(at index: Int, page: (Int) -> PDFPage?) -> [SearchHit] {
+        var loaded: PDFPage?
+        let text = texts.text(index) {
+            loaded = page(index)
+            return loaded?.string
+        } as NSString
+        let ranges = terms.flatMap(text.ranges(of:)).sorted { $0.location < $1.location }
+        guard !ranges.isEmpty, let found = loaded ?? page(index) else { return [] }
+        return ranges.compactMap { range in
+            found.selection(for: range).map { SearchHit(page: index, rects: $0.lineRects(at: index), snippet: text.snippet(range)) }
         }
     }
 

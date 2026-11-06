@@ -4,19 +4,17 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class ReaderController: UIViewController, MenuValidating {
-    static var main: ReaderController? {
-        SceneDelegate.active?.browser.reader
+final class ReaderController: UIViewController {
+    private static let _side: CGFloat = 236
+
+    static func of(_ owner: UIResponder?) -> ReaderController? {
+        owner.flatMap { sequence(first: $0, next: \.next).lazy.compactMap { $0 as? ReaderController }.first }
     }
 
     let model: ReaderModel
     let content: ReaderContentController
     let document: PDFFileDocument
-    var changes: Set<AnyCancellable> = []
-    var editorChanges: AnyCancellable?
-    weak var editor: DocumentEditor?
-    var scheduled = false
-    var alerting = false
+    let binding = ReaderBinding()
     private let split = UISplitViewController(style: .doubleColumn)
     private let sidebar: UIHostingController<SidebarView>
     private let inspector: UIHostingController<InspectorView>
@@ -24,14 +22,24 @@ final class ReaderController: UIViewController, MenuValidating {
     private lazy var info = _item(.inspector)
     private lazy var sheet = _item(.contactSheet)
     private lazy var selection = _item(.selection)
-    private lazy var more = UIBarButtonItem.more { MainMenu.more }
-    private lazy var find = UIBarButtonItem(image: UIImage(systemName: "magnifyingglass"), primaryAction: UIAction { [weak self] _ in self?._find() })
+    private lazy var more = UIBarButtonItem.more(from: self) { MainMenu.more }
+    private lazy var find = UIBarButtonItem(
+        image: UIImage(systemName: "magnifyingglass"),
+        primaryAction: UIAction { [weak self] _ in self?._focusSearch() }
+    )
     private lazy var done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.performClose(nil) })
-    private lazy var display = _displayItem()
+    private lazy var close = UIBarButtonItem(title: String(localized: "Close"), primaryAction: UIAction { [weak self] _ in
+        self?.toggleContactSheet(nil)
+    })
+    private lazy var display = UIBarButtonItem.menu(String(localized: "View"), symbol: "sidebar.leading", from: self) {
+        ViewCommands.popup.map(\.plain)
+    }
+
     private lazy var name = UIBarButtonItem(customView: titleLabel)
     private let titleLabel = UILabel()
-    private var modes: UISegmentedControl?
-    private var modeMenu: UIButton?
+    private let modes = UISegmentedControl(items: EditorMode.allCases.map(\.title))
+    private let modeMenu = UIButton(configuration: .plain())
+    private var compact: Bool?
 
     init(document: PDFFileDocument) {
         self.document = document
@@ -64,8 +72,11 @@ final class ReaderController: UIViewController, MenuValidating {
         document.reader = self
         model.fileURL = document.fileURL
         _setUpBar()
-        _observe()
-        _open(document)
+        binding.bind(self)
+        binding.keep(model.$searchMode.sink { [weak self] mode in self?.search.searchBar.selectedScopeButtonIndex = mode.tag })
+        binding.keep(model.$selection.sink { [weak self] in self?._syncTitle($0) })
+        content.resized = { [weak self] in self?._fit(width: $0) }
+        _open(document, on: self)
     }
 
     @available(*, unavailable)
@@ -88,11 +99,9 @@ final class ReaderController: UIViewController, MenuValidating {
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         guard previous?.horizontalSizeClass != traitCollection.horizontalSizeClass else { return }
-        _setUpTools()
-        if traitCollection.horizontalSizeClass == .compact, content.isPaneShown {
-            content.undock()
-            _syncInfo()
-        }
+        _fit(width: content.viewIfLoaded?.bounds.width ?? .infinity)
+        guard let coordinator = transitionCoordinator else { return _moveInspector() }
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?._moveInspector() }
     }
 
     override var canBecomeFirstResponder: Bool {
@@ -105,13 +114,13 @@ final class ReaderController: UIViewController, MenuValidating {
 
     func reload() {
         model.close()
-        _open(document)
+        _open(document, on: self)
     }
 
     func close(then done: (@MainActor () -> Void)? = nil) {
         _endEditing()
-        document.close { [weak self] _ in
-            MainActor.assumeIsolated { self?._dismiss(then: done) }
+        document.close { [weak self] closed in
+            MainActor.assumeIsolated { if closed { self?._dismiss(then: done) } }
         }
     }
 
@@ -145,21 +154,26 @@ final class ReaderController: UIViewController, MenuValidating {
     var isInspectorShown: Bool {
         get {
             if #available(iOS 26, *) { return split.isShowing(.inspector) }
-            return content.isPaneShown || presentedViewController === inspector && !inspector.isBeingDismissed
+            return content.isPaneShown || _isSheetShown
         }
         set {
             guard newValue != isInspectorShown else { return }
             if #available(iOS 26, *) {
                 if newValue { split.show(.inspector) } else { split.hide(.inspector) }
-            } else if traitCollection.horizontalSizeClass != .compact {
-                content.isPaneShown = newValue
-            } else if newValue {
+            } else if !newValue {
+                content.isPaneShown = false
+                if _isSheetShown { dismiss(animated: true) }
+            } else if traitCollection.horizontalSizeClass == .compact {
                 _presentInspector()
-            } else if presentedViewController === inspector {
-                dismiss(animated: true)
+            } else {
+                content.isPaneShown = true
             }
             _syncInfo()
         }
+    }
+
+    private var _isSheetShown: Bool {
+        presentedViewController === inspector && !inspector.isBeingDismissed
     }
 
     var canToggleInspector: Bool {
@@ -171,63 +185,62 @@ final class ReaderController: UIViewController, MenuValidating {
     }
 
     var isEditingText: Bool {
-        let responder = UIResponder.firstResponder
+        let responder = firstResponder
         return responder is UITextField || responder is UITextView
     }
 
     func askPage(_ text: String, numeric: Bool, done: @escaping (String) -> Void) {
         Task {
-            if let page = await PageNumberPanel.ask(text, numeric: numeric) { done(page) }
+            if let page = await PageNumberPanel.ask(text, numeric: numeric, on: self) { done(page) }
         }
     }
 
     func _present(_ title: String, _ message: String, done: @escaping () -> Void) -> Bool {
         Task {
-            _ = await Alert.show(title, info: message, buttons: [String(localized: "OK")])
+            _ = await AlertPanel.show(title, info: message, buttons: [String(localized: "OK")], on: self)
             done()
         }
         return true
     }
 
     func _syncControls() {
-        content.navigationItem.title = model.fileName
-        titleLabel.text = model.fileName
-        modes?.isEnabled = _canPickMode
-        modeMenu?.isEnabled = _canPickMode
+        modes.isEnabled = _canPickMode
+        modeMenu.isEnabled = _canPickMode
         selection.isEnabled = _canPickMode
         sheet.isSelected = model.contactSheet
-        _syncInfo()
+        _showBar(model.editor?.mode)
+        _syncItems()
     }
 
     func _show(mode: EditorMode?, marquee: Bool) {
-        modes?.selectedSegmentIndex = mode?.tag ?? UISegmentedControl.noSegment
-        modeMenu.map { _configure($0, mode: mode) }
+        modes.selectedSegmentIndex = mode?.tag ?? UISegmentedControl.noSegment
+        _configure(modeMenu, mode: mode)
         selection.isSelected = marquee
-        content.view.setNeedsLayout()
+        _showBar(mode)
     }
 
-    private func _observe() {
-        model.objectWillChange
-            .sink { [weak self] in self?._schedule() }
-            .store(in: &changes)
-        model.showInspector
-            .sink { [weak self] shows in
-                guard let self, isInspectorShown != shows, canToggleInspector else { return }
-                isInspectorShown = shows
-            }
-            .store(in: &changes)
-        model.$query
-            .sink { [weak self] query in
-                guard let bar = self?.search.searchBar, bar.text ?? "" != query else { return }
-                bar.text = query
-            }
-            .store(in: &changes)
-        model.$searchMode
-            .sink { [weak self] mode in self?.search.searchBar.selectedScopeButtonIndex = mode.tag }
-            .store(in: &changes)
-        model.findRequested
-            .sink { [weak self] in self?._find() }
-            .store(in: &changes)
+    func _showInspector(_ shows: Bool) {
+        guard isInspectorShown != shows, canToggleInspector else { return }
+        isInspectorShown = shows
+    }
+
+    func _setQuery(_ query: String) {
+        guard search.searchBar.text ?? "" != query else { return }
+        search.searchBar.text = query
+    }
+
+    func _focusSearch() {
+        if #available(iOS 26, *), !search.isActive {
+            search.isActive = true
+        } else if #unavailable(iOS 26), search.presentingViewController == nil {
+            content.present(search, animated: true) { [weak self] in self?.search.searchBar.becomeFirstResponder() }
+        } else {
+            search.searchBar.becomeFirstResponder()
+        }
+    }
+
+    private func _showBar(_ mode: EditorMode?) {
+        content.bar.view.isHidden = model.editor == nil || mode == nil && !model.contactSheet
     }
 
     private func _setUpBar() {
@@ -236,7 +249,17 @@ final class ReaderController: UIViewController, MenuValidating {
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.accessibilityTraits = .header
         titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 240).isActive = true
+        display.accessibilityLabel = String(localized: "View Menu")
         find.accessibilityLabel = String(localized: "Search")
+        modes.accessibilityLabel = String(localized: "Mode")
+        modes.addAction(UIAction { [weak self, weak modes] _ in
+            guard let index = modes?.selectedSegmentIndex, index >= 0 else { return }
+            self?.model.editor?.choose(EditorMode(tag: index))
+        }, for: .valueChanged)
+        modeMenu.showsMenuAsPrimaryAction = true
+        modeMenu.accessibilityLabel = String(localized: "Mode")
+        _configure(modeMenu, mode: nil)
+        search.delegate = self
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
         search.searchBar.placeholder = String(localized: "Search")
@@ -250,58 +273,47 @@ final class ReaderController: UIViewController, MenuValidating {
             item.preferredSearchBarPlacement = .integratedButton
         }
         content.definesPresentationContext = true
-        _setUpTools()
+        _fit(width: .infinity)
     }
 
-    private func _displayItem() -> UIBarButtonItem {
-        let item = UIBarButtonItem(
-            title: String(localized: "View"),
-            image: UIImage(systemName: "sidebar.leading"),
-            primaryAction: nil,
-            menu: UIMenu(children: [UIMenu.deferred { ViewCommands.popup.map(\.plain) }])
-        )
-        item.accessibilityLabel = String(localized: "View Menu")
-        return item
+    private func _fit(width: CGFloat) {
+        let compact = traitCollection.horizontalSizeClass == .compact || width < modes.intrinsicContentSize.width + 2 * Self._side
+        guard compact != self.compact else { return }
+        self.compact = compact
+        _syncItems()
     }
 
-    private func _find() {
-        if #available(iOS 26, *) {
-            search.isActive = true
-        } else if search.presentingViewController == nil {
-            content.present(search, animated: true)
-        }
-        DispatchQueue.main.async { [weak self] in self?.search.searchBar.becomeFirstResponder() }
-    }
-
-    private func _setUpTools() {
-        let compact = traitCollection.horizontalSizeClass == .compact
-        let mode: UIView
-        if compact {
-            let button = UIButton(configuration: .plain())
-            button.showsMenuAsPrimaryAction = true
-            button.accessibilityLabel = String(localized: "Mode")
-            _configure(button, mode: model.editor?.mode)
-            modeMenu = button
-            modes = nil
-            mode = button
-        } else {
-            let control = UISegmentedControl(items: EditorMode.allCases.map(\.title))
-            control.accessibilityLabel = String(localized: "Mode")
-            control.selectedSegmentIndex = model.editor?.mode?.tag ?? UISegmentedControl.noSegment
-            control.addAction(UIAction { [weak self, weak control] _ in
-                guard let index = control?.selectedSegmentIndex, index >= 0 else { return }
-                self?.model.editor?.choose(EditorMode(tag: index))
-            }, for: .valueChanged)
-            modes = control
-            modeMenu = nil
-            mode = control
-        }
+    private func _syncItems() {
         let item = content.navigationItem
-        let searches: [UIBarButtonItem] = if #available(iOS 26, *) { [] } else { [find] }
-        item.titleView = mode
-        item.leftBarButtonItems = compact ? [done, display] : [done, display, name]
-        item.rightBarButtonItems = [more] + searches + [info] + (compact ? [] : [selection, sheet])
-        _syncControls()
+        let wide = compact == false
+        let leading: [UIBarButtonItem], trailing: [UIBarButtonItem], title: UIView?
+        if let grid = content.grid {
+            (leading, trailing, title) = ([close], [grid.editItem], nil)
+        } else {
+            let searches: [UIBarButtonItem] = if #available(iOS 26, *) { [] } else { [find] }
+            leading = [done, display] + (wide ? [name] : [])
+            trailing = [more] + searches + [info] + (wide ? [selection, sheet] : [])
+            title = wide ? modes : modeMenu
+        }
+        if item.leftBarButtonItems != leading { item.leftBarButtonItems = leading }
+        if item.rightBarButtonItems != trailing { item.rightBarButtonItems = trailing }
+        if item.titleView !== title { item.titleView = title }
+        if #available(iOS 26, *) { _syncSearch(item) }
+        _syncTitle(model.selection)
+    }
+
+    @available(iOS 26, *)
+    private func _syncSearch(_ item: UINavigationItem) {
+        let shown = content.grid == nil ? search : nil
+        guard item.searchController !== shown else { return }
+        if shown == nil, search.isActive { search.isActive = false }
+        item.searchController = shown
+    }
+
+    private func _syncTitle(_ picked: IndexSet) {
+        if titleLabel.text != model.fileName { titleLabel.text = model.fileName }
+        let title = content.grid.map { $0.isEditing ? String(localized: "\(picked.count) Pages Selected") : model.fileName }
+        if content.navigationItem.title != title { content.navigationItem.title = title }
     }
 
     private func _configure(_ button: UIButton, mode: EditorMode?) {
@@ -333,6 +345,20 @@ final class ReaderController: UIViewController, MenuValidating {
         info.accessibilityHint = _infoHint
     }
 
+    private func _moveInspector() {
+        guard #unavailable(iOS 26) else { return }
+        if traitCollection.horizontalSizeClass == .compact, content.isPaneShown {
+            content.undock()
+            _presentInspector()
+        } else if traitCollection.horizontalSizeClass != .compact, _isSheetShown {
+            inspector.dismissAfterTransition { [weak self] in
+                self?.content.isPaneShown = true
+                self?._syncInfo()
+            }
+        }
+        _syncInfo()
+    }
+
     private func _presentInspector() {
         guard presentedViewController == nil else { return }
         content.undock()
@@ -347,18 +373,20 @@ final class ReaderController: UIViewController, MenuValidating {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        guard sender is UICommand || sender is MenuSender, responds(to: action) else {
-            return super.canPerformAction(action, withSender: sender)
-        }
-        return menuState(for: action, tag: MenuSender.tag(of: sender)).enabled
+        guard sender is UICommand, responds(to: action) else { return super.canPerformAction(action, withSender: sender) }
+        return _state(action, sender).enabled
     }
 
     override func validate(_ command: UICommand) {
         super.validate(command)
-        command.apply(menuState(for: command.action, tag: MenuSender.tag(of: command)))
+        command.apply(_state(command.action, command))
     }
 
-    func documentState(for action: Selector) -> MenuState? {
+    private func _state(_ action: Selector, _ sender: Any?) -> MenuState {
+        _documentState(action) ?? menuState(for: action, tag: MenuSender.tag(of: sender))
+    }
+
+    private func _documentState(_ action: Selector) -> MenuState? {
         switch action {
         case #selector(undo(_:)):
             let manager = _undo
@@ -378,7 +406,7 @@ final class ReaderController: UIViewController, MenuValidating {
     }
 
     private var _undo: UndoManager? {
-        UIResponder.firstResponder?.undoManager ?? undoManager
+        firstResponder.undoManager ?? undoManager
     }
 
     @objc func undo(_ sender: Any?) {
@@ -402,9 +430,10 @@ final class ReaderController: UIViewController, MenuValidating {
             guard let self, $0 else { return }
             let picker = UIDocumentPickerViewController(forExporting: [document.fileURL], asCopy: true)
             Task {
-                guard let url = await DocumentPicker.present(picker).first, let browser = self.presentingViewController as? DocumentBrowser
+                guard let url = await DocumentPicker.present(picker, on: self).first,
+                      let browser = self.presentingViewController as? DocumentBrowser
                 else { return }
-                self.close { DocumentBrowser.open(url, from: browser) }
+                self.close { browser.open(url) }
             }
         }
     }
@@ -414,7 +443,8 @@ final class ReaderController: UIViewController, MenuValidating {
             let confirmed = await Confirm.ask(
                 String(localized: "Do you want to revert to the most recently saved version of the document “\(model.fileName)”?"),
                 info: String(localized: "Your current changes will be lost."),
-                action: String(localized: "Revert")
+                action: String(localized: "Revert"),
+                on: self
             )
             if confirmed { document.revertToSaved() }
         }
@@ -425,15 +455,19 @@ final class ReaderController: UIViewController, MenuValidating {
             guard let self else { return }
             let share = UIActivityViewController(activityItems: [document.fileURL], applicationActivities: nil)
             share.popoverPresentationController?.barButtonItem = more
-            UIViewController.top?.presentAfterTransition(share)
+            top.presentAfterTransition(share)
         }
+    }
+
+    @objc func printDocument(_ sender: Any?) {
+        _actions.print(from: more)
     }
 
     private func _save(checkpoint: Bool = false, _ done: @escaping @MainActor (Bool) -> Void) {
         _endEditing()
         document.save(checkpoint: checkpoint) { saved in
             MainActor.assumeIsolated {
-                if !saved { DocumentBrowser.fail(self.document.failure) }
+                if !saved { DocumentBrowser.fail(self.document.failure, saving: true, on: self) }
                 done(saved)
             }
         }
@@ -478,6 +512,12 @@ extension ReaderController: UISplitViewControllerDelegate {
 extension ReaderController: UISheetPresentationControllerDelegate {
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         _syncInfo()
+    }
+}
+
+extension ReaderController: UISearchControllerDelegate {
+    func didPresentSearchController(_ searchController: UISearchController) {
+        searchController.searchBar.becomeFirstResponder()
     }
 }
 

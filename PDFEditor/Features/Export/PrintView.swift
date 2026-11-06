@@ -59,7 +59,13 @@ enum PrintSettings {
     }
 
     static func summary(_ percent: Double?) -> String {
-        percent.map { $0.formatted(.number) + percentSign } ?? fitTitle
+        percent.map { ($0 / 100).formatted(.percent) } ?? fitTitle
+    }
+
+    static func parse(_ text: String) -> Double? {
+        var value: AnyObject?
+        guard formatter.getObjectValue(&value, for: text, errorDescription: nil) else { return nil }
+        return (value as? NSNumber)?.doubleValue
     }
 
     static func place(_ size: CGSize, in area: CGRect, context: CGContext, draw: () -> Void) {

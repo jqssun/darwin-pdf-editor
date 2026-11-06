@@ -37,7 +37,7 @@ final class DigitalSigning {
 
     private unowned let doc: Doc
     private let queue = _Queue()
-    private var verified: (base: ObjectIdentifier?, checks: [SignatureCheck])?
+    private var verified: (base: ObjectIdentifier?, checks: Task<[SignatureCheck], Never>)?
 
     init(doc: Doc) {
         self.doc = doc
@@ -45,35 +45,40 @@ final class DigitalSigning {
     }
 
     var checks: [SignatureCheck] {
-        let base = doc.store.reader.map(ObjectIdentifier.init)
-        if let verified, verified.base == base { return verified.checks }
-        let checks = DigitalSignature.checks(in: doc)
-        verified = (base, checks)
-        return checks
+        get async {
+            let base = doc.store.reader.map(ObjectIdentifier.init)
+            if let verified, verified.base == base { return await verified.checks.value }
+            let signed = DigitalSignature.signed(in: doc)
+            let data = doc.store.reader?.bytes
+            let checks = Task.detached { data.map { DigitalSignature.checks(signed, in: $0) } ?? [] }
+            verified = (base, checks)
+            return await checks.value
+        }
     }
 
-    func check(for widget: Annot) -> SignatureCheck? {
+    func check(for widget: Annot) async -> SignatureCheck? {
         let name = widget.field.name
-        return checks.first { $0.field == name }
+        return await checks.first { $0.field == name }
     }
 
     var isPending: Bool {
         !_live.isEmpty
     }
 
-    func accepts(_ widget: Annot) -> Bool {
+    func accepts(_ widget: Annot, on presenter: Presenter?) -> Bool {
         let field = widget.field.num
         guard _live.contains(where: { $0.field != field }) else { return true }
         Self.notify(
             String(localized: "Signature pending"),
-            info: String(localized: "Save to apply the pending signature before signing again.")
+            info: String(localized: "Save to apply the pending signature before signing again."),
+            on: presenter
         )
         return false
     }
 
     func place(_ identity: SecIdentity, into widget: Annot, editor: DocumentEditor) {
         let field = widget.field
-        guard field.kind == .signature, accepts(widget) else { return }
+        guard field.kind == .signature, accepts(widget, on: editor.presenter) else { return }
         let stamp = DigitalStamp(signer: identity.certificate?.summary ?? "", date: Date())
         let marker = Data((0 ..< 16).map { _ in UInt8.random(in: 0 ... 255) })
         var sig = 0
@@ -130,13 +135,14 @@ final class DigitalSigning {
     }
 
     static func sign(_ widget: Annot, editor: DocumentEditor) {
-        guard editor.formFiller.signing.accepts(widget) else { return }
+        guard editor.formFiller.signing.accepts(widget, on: editor.presenter) else { return }
         #if os(macOS)
         guard let identity = _choose() else { return }
         _sign(identity, into: widget, editor: editor)
         #else
-        Sheet.present { close in
-            IdentityPicker { identity in
+        let presenter = editor.presenter
+        Sheet.present(on: presenter) { close in
+            IdentityPicker(presenter: presenter) { identity in
                 close()
                 if let identity { _sign(identity, into: widget, editor: editor) }
             }
@@ -144,12 +150,13 @@ final class DigitalSigning {
         #endif
     }
 
-    static func confirmBreaking(_ doc: Doc) async -> Bool {
+    static func confirmBreaking(_ doc: Doc, on presenter: Presenter?) async -> Bool {
         guard doc.isSigned else { return true }
         return await Confirm.ask(
             String(localized: "This file is protected with digital signature"),
             info: String(localized: "This operation will break all existing signatures. Would you like to continue?"),
-            action: String(localized: "Continue")
+            action: String(localized: "Continue"),
+            on: presenter
         )
     }
 
@@ -159,20 +166,11 @@ final class DigitalSigning {
 
     private static func _sign(_ identity: SecIdentity, into widget: Annot, editor: DocumentEditor) {
         editor.formFiller.signing.place(identity, into: widget, editor: editor)
-        #if os(macOS)
-        NSApp.sendAction(MainMenu.save, to: nil, from: nil)
-        #else
-        UIApplication.shared.sendAction(
-            MainMenu.save,
-            to: (editor.host as? UIView)?.target(forAction: MainMenu.save, withSender: nil),
-            from: nil,
-            for: nil
-        )
-        #endif
+        MenuSender.send(MainMenu.save, tag: 0, from: editor.host as? PlatformView)
     }
 
     #if os(macOS)
-    static func notify(_ message: String, info: String) {
+    static func notify(_ message: String, info: String, on presenter: Presenter?) {
         let alert = NSAlert()
         alert.messageText = message
         alert.informativeText = info
@@ -184,7 +182,8 @@ final class DigitalSigning {
         guard !identities.isEmpty else {
             notify(
                 String(localized: "No signing certificates"),
-                info: String(localized: "Add a certificate with its private key to your keychain to sign digitally.")
+                info: String(localized: "Add a certificate with its private key to your keychain to sign digitally."),
+                on: nil
             )
             return nil
         }
@@ -195,8 +194,8 @@ final class DigitalSigning {
         return panel.identity()?.takeUnretainedValue()
     }
     #else
-    static func notify(_ message: String, info: String) {
-        Task { _ = await Alert.show(message, info: info, buttons: [String(localized: "OK")]) }
+    static func notify(_ message: String, info: String, on presenter: Presenter?) {
+        Task { _ = await AlertPanel.show(message, info: info, buttons: [String(localized: "OK")], on: presenter) }
     }
     #endif
 }

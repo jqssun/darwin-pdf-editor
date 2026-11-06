@@ -1,14 +1,14 @@
 #if os(macOS)
 import AppKit
 #else
-import SwiftUI
+import UIKit
 #endif
 
 extension DocumentEditor {
-    func fill(_ name: String = String(localized: "Fill Form"), _ body: () -> Void) {
-        guard !store.isRecording else { return body() }
-        perform(name) {
-            body()
+    func fill(_ name: String = String(localized: "Fill Form"), _ body: () throws -> Void) rethrows {
+        guard !store.isRecording else { return try body() }
+        try perform(name) {
+            try body()
             FieldAppearance.refresh(changedIn: doc) { [formFiller] in formFiller.shown($0) }
         }
     }
@@ -23,6 +23,9 @@ final class FormFiller {
     private var editing: (inline: InlineEditor, widget: Annot)?
     private var ring: (view: PlatformView, widget: Annot)?
     private var secrets: [Field: String] = [:]
+    #if os(iOS)
+    var bar: UIView?
+    #endif
 
     init(doc: Doc) {
         self.doc = doc
@@ -59,7 +62,7 @@ final class FormFiller {
         return top?.isActive == true ? top : nil
     }
 
-    func activate(_ widget: Annot, editor: DocumentEditor) {
+    func activate(_ widget: Annot, editor: DocumentEditor, actions: Bool = true) {
         let field = widget.field
         switch field.kind {
         case .text:
@@ -73,14 +76,14 @@ final class FormFiller {
             _pick(widget, field: field, editor: editor)
         case .signature:
             _focus(widget, editor: editor)
-            _signatureMenu(widget, editor: editor)
+            Task { await _signatureMenu(widget, editor: editor) }
         case .push:
             end(editor: editor)
-            _push(widget, editor: editor)
+            if actions { _push(widget, editor: editor) } else { _focus(widget, editor: editor) }
         case nil:
             return
         }
-        scripts?.mouseUp(widget, editor: editor)
+        if actions { scripts?.mouseUp(widget, editor: editor) }
     }
 
     func press(_ widget: Annot, editor: DocumentEditor) {
@@ -89,14 +92,7 @@ final class FormFiller {
     }
 
     func end(editor: DocumentEditor) {
-        if let editing {
-            editing.inline.commit()
-        }
-        if let ring {
-            self.ring = nil
-            editor.host?.unhost(ring.view)
-            scripts?.blur(ring.widget, editor: editor)
-        }
+        _end(editor, refocus: true)
     }
 
     func set(_ field: Field, to value: String, editor: DocumentEditor) {
@@ -183,9 +179,46 @@ final class FormFiller {
         }
     }
 
+    private func _end(_ editor: DocumentEditor, refocus: Bool) {
+        if editing != nil {
+            _finish(.commit, refocus: refocus, editor: editor)
+        }
+        if let ring {
+            self.ring = nil
+            editor.host?.unhost(ring.view, refocus: refocus)
+            scripts?.blur(ring.widget, editor: editor)
+        }
+    }
+
+    private func _finish(_ end: InlineEditor.End, refocus: Bool, editor: DocumentEditor) {
+        guard case let (inline, widget)? = editing else { return }
+        editing = nil
+        let field = widget.field
+        let text = inline.text
+        inline.close(refocus: refocus)
+        if field.kind == .text, end != .cancel {
+            set(field, to: text, editor: editor)
+        }
+        scripts?.blur(widget, editor: editor)
+        switch end {
+        case .next: move(1, from: widget, editor: editor)
+        case .previous: move(-1, from: widget, editor: editor)
+        case .commit, .cancel: break
+        }
+    }
+
+    private func _track(_ inline: InlineEditor, widget: Annot, editor: DocumentEditor) {
+        inline.onEnd = { [weak self, weak editor, unowned inline] end in
+            guard let self, let editor, editing?.inline === inline else { return }
+            _finish(end, refocus: end == .commit || end == .cancel, editor: editor)
+        }
+        _attach(inline, editor: editor)
+        editing = (inline, widget)
+    }
+
     private func _edit(_ widget: Annot, field: Field, editor: DocumentEditor) {
-        end(editor: editor)
-        guard let host = editor.host, let index = widget.page?.index else { return }
+        guard let host = editor.host, let index = widget.page?.index else { return end(editor: editor) }
+        _end(editor, refocus: false)
         scripts?.focus(widget, editor: editor)
         let flags = field.flags
         let style: InlineEditor.Style = flags.contains(.password) ? .secure : flags.contains(.multiline) ? .multiline : .line
@@ -201,32 +234,16 @@ final class FormFiller {
         )
         inline.maxLength = field.maxLength ?? 0
         inline.filter = scripts?.keystrokes(field)
-        inline.onEnd = { [weak self, weak editor, unowned inline] end in
-            guard let self, let editor, editing?.inline === inline else { return }
-            editing = nil
-            let text = inline.text
-            inline.close()
-            if end != .cancel {
-                set(field, to: text, editor: editor)
-            }
-            scripts?.blur(widget, editor: editor)
-            switch end {
-            case .next: move(1, from: widget, editor: editor)
-            case .previous: move(-1, from: widget, editor: editor)
-            case .commit, .cancel: break
-            }
-        }
-        #if os(iOS)
-        inline.accessory = _bar(editor) { [weak inline] in _ = inline?.command($0, multiline: false) }
-        #endif
-        editing = (inline, widget)
+        _track(inline, widget: widget, editor: editor)
         inline.show(in: host)
     }
 
     private func _combo(_ widget: Annot, field: Field, editor: DocumentEditor) {
-        end(editor: editor)
         let options = field.options
-        guard let host = editor.host, let index = widget.page?.index, !options.isEmpty || !field.string.isEmpty else { return }
+        guard let host = editor.host, let index = widget.page?.index, !options.isEmpty || !field.string.isEmpty else {
+            return end(editor: editor)
+        }
+        _end(editor, refocus: false)
         scripts?.focus(widget, editor: editor)
         let current = options.firstIndex { $0.export == field.string }
         let font = FieldAppearance.declaredFont(for: widget)
@@ -245,43 +262,16 @@ final class FormFiller {
             guard let self, let editor, options.indices.contains(row) else { return }
             set(field, to: options[row].export, editor: editor)
         }
-        inline.onEnd = { [weak self, weak editor, unowned inline] _ in
-            guard let self, let editor, editing?.inline === inline else { return }
-            editing = nil
-            inline.close()
-            scripts?.blur(widget, editor: editor)
-        }
-        editing = (inline, widget)
+        _track(inline, widget: widget, editor: editor)
         inline.show(in: host)
     }
 
-    private static func _comboFrame(_ widget: CGRect, font: PlatformFont) -> CGRect {
-        #if os(iOS)
-        return widget
-        #else
-        let probe = NSComboBox(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
-        probe.font = font
-        probe.controlSize = .regular
-        guard let cell = probe.cell as? NSComboBoxCell else { return widget.insetBy(dx: -8, dy: -3) }
-        let title = cell.titleRect(forBounds: probe.bounds)
-        let below = probe.isFlipped ? probe.bounds.height - title.maxY : title.minY
-        return CGRect(
-            x: widget.minX - title.minX,
-            y: widget.minY - below,
-            width: widget.width + 100 - title.width,
-            height: widget.height + 22 - title.height
-        )
-        #endif
-    }
-
     private func _focus(_ widget: Annot, editor: DocumentEditor) {
-        end(editor: editor)
-        guard let host = editor.host, let index = widget.page?.index else { return }
+        guard let host = editor.host, let index = widget.page?.index else { return end(editor: editor) }
+        _end(editor, refocus: false)
         let view = FocusRing()
         view.onCommand = _commands(widget, editor: editor)
-        #if os(iOS)
-        view.accessory = _bar(editor) { [weak view] in _ = view?.claim($0) }
-        #endif
+        _attach(view, editor: editor)
         ring = (view, widget)
         host.host(view, over: widget.rect, page: index)
         view.takeFocus()
@@ -290,8 +280,8 @@ final class FormFiller {
     }
 
     private func _pick(_ widget: Annot, field: Field, editor: DocumentEditor) {
-        end(editor: editor)
-        guard let host = editor.host, let index = widget.page?.index else { return }
+        guard let host = editor.host, let index = widget.page?.index else { return end(editor: editor) }
+        _end(editor, refocus: false)
         let font = FieldAppearance.declaredFont(for: widget)
         let picker = ListPicker(options: field.options.map(\.display), row: field.selection.first ?? 0, height: font.pointSize + 2)
         picker.onChange = { [weak self, weak editor] row in
@@ -299,10 +289,8 @@ final class FormFiller {
             set(field, selection: [row], editor: editor)
         }
         picker.onCommand = _commands(widget, editor: editor)
-        #if os(iOS)
-        picker.accessory = _bar(editor) { [weak picker] in _ = picker?.claim($0) }
-        #endif
-        let box = ScaledBox(content: picker, base: widget.rect.size, font: font)
+        _attach(picker, editor: editor)
+        let box = ScaledBox(content: picker, font: font)
         ring = (box, widget)
         host.host(box, over: widget.rect, page: index)
         picker.responder.takeFocus()
@@ -337,15 +325,6 @@ final class FormFiller {
         return true
     }
 
-    #if os(iOS)
-    private func _bar(_ editor: DocumentEditor, send: @escaping (KeyCommand) -> Void) -> UIView {
-        UIToolbar.fields(send: send) { [weak self, weak editor] in
-            guard let self, let editor else { return }
-            end(editor: editor)
-        }
-    }
-    #endif
-
     private func _cycle(_ delta: Int, from widget: Annot, editor: DocumentEditor) -> Bool {
         let field = widget.field
         guard field.kind == .radio else { return false }
@@ -357,24 +336,13 @@ final class FormFiller {
         return true
     }
 
-    private func _signatureMenu(_ widget: Annot, editor: DocumentEditor) {
-        guard let check = signing.check(for: widget) else {
-            return SignatureList.present(into: widget, editor: editor)
+    private func _signatureMenu(_ widget: Annot, editor: DocumentEditor) async {
+        let check = await signing.check(for: widget)
+        guard let ring, ring.widget == widget, ring.view.window != nil else { return }
+        guard let check else {
+            return SignatureList.present(into: widget, editor: editor, from: ring.view)
         }
-        guard let view = ring?.view, view.window != nil else { return }
-        let lines = DigitalSigning.lines(for: check)
-        #if os(macOS)
-        let menu = NSMenu()
-        lines.forEach { menu.addItem(withTitle: $0, action: nil, keyEquivalent: "") }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY : 0), in: view)
-        #else
-        Popover.show { _ in
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(lines, id: \.self) { Text($0) }
-            }
-            .padding()
-        }
-        #endif
+        await _showCheck(DigitalSigning.lines(for: check), from: ring.view)
     }
 
     private func _push(_ widget: Annot, editor: DocumentEditor) {

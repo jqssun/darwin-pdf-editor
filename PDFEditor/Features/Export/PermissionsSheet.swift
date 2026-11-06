@@ -53,43 +53,74 @@ struct PermissionsSheet: View {
     @State private var ownerCheck = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Form {
-                #if os(macOS)
-                _openFields
-                Divider()
-                LabeledContent("Permissions:") {
-                    VStack(alignment: .leading) { _permissionToggles }
-                }
-                Divider()
-                _ownerFields
-                #else
-                Section { _openFields }
-                Section("Permissions:") { _permissionToggles }
-                Section { _ownerFields }
-                #endif
-            }
-            Text(_problem ?? " ")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Cancel") { close(nil) }
-                    .keyboardShortcut(.cancelAction)
-                Button("Save As…") { close(_protection) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(_problem != nil)
-            }
+        Dialog(
+            nil,
+            confirm: "Save As…",
+            enabled: _problem == nil,
+            width: 400,
+            onCancel: { close(nil) },
+            onConfirm: { close(_protection) }
+        ) {
+            _fields
         }
-        .padding(20)
-        .sheetWidth(440)
     }
+
+    #if os(macOS)
+    @ViewBuilder private var _fields: some View {
+        Form {
+            _openFields
+            Divider()
+            LabeledContent("Permissions:") {
+                VStack(alignment: .leading) { _permissionToggles }
+            }
+            Divider()
+            _ownerFields
+        }
+        Text(_problem ?? " ")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+    }
+
+    private static var _password: LocalizedStringKey {
+        "Password:"
+    }
+
+    private static var _verify: LocalizedStringKey {
+        "Verify:"
+    }
+
+    private static var _owner: LocalizedStringKey {
+        "Owner Password:"
+    }
+    #else
+    @ViewBuilder private var _fields: some View {
+        Section { _openFields }
+        Section("Permissions") { _permissionToggles }
+        Section {
+            _ownerFields
+        } footer: {
+            if let problem = _problem { Text(problem) }
+        }
+    }
+
+    private static var _password: LocalizedStringKey {
+        "Password"
+    }
+
+    private static var _verify: LocalizedStringKey {
+        "Verify"
+    }
+
+    private static var _owner: LocalizedStringKey {
+        "Owner Password"
+    }
+    #endif
 
     @ViewBuilder private var _openFields: some View {
         Toggle("Require Password to Open Document", isOn: $locks)
         Group {
-            SecureField("Password:", text: $user)
-            SecureField("Verify:", text: $userCheck)
+            SecureField(Self._password, text: $user)
+            SecureField(Self._verify, text: $userCheck)
         }
         .disabled(!locks)
     }
@@ -99,8 +130,8 @@ struct PermissionsSheet: View {
     }
 
     @ViewBuilder private var _ownerFields: some View {
-        SecureField("Owner Password:", text: $owner)
-        SecureField("Verify:", text: $ownerCheck)
+        SecureField(Self._owner, text: $owner)
+        SecureField(Self._verify, text: $ownerCheck)
     }
 
     private var _protection: PDFStore.Protection {

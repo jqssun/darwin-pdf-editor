@@ -48,19 +48,17 @@ struct PageLabel: Equatable {
     }
 }
 
+struct PageLabels {
+    let revision: Int
+    let count: Int
+    let ranges: [Int: PageLabel]
+    let texts: [String]?
+}
+
 extension Doc {
     var pageLabels: [Int: PageLabel] {
         get {
-            let tree = PDFTree(numbers: store, root: store.lookup(store.root, "PageLabels"))
-            return Dictionary(tree.all.map { entry in
-                let info = store.dict(entry.value)
-                let label = PageLabel(
-                    style: store.resolve(info["S"]).name.flatMap(PageLabel.Style.init(rawValue:)),
-                    prefix: store.resolve(info["P"]).text ?? "",
-                    start: max(store.resolve(info["St"]).int ?? 1, 1)
-                )
-                return (entry.key, label)
-            }) { first, _ in first }
+            _labeled.ranges
         }
         set {
             guard let root = store.root else { return }
@@ -81,9 +79,7 @@ extension Doc {
     }
 
     var labels: [String]? {
-        let ranges = pageLabels
-        guard !ranges.isEmpty else { return nil }
-        return (0 ..< pageCount).map { Self._label(at: $0, in: ranges) ?? String($0 + 1) }
+        _labeled.texts
     }
 
     func index(ofLabel text: String) -> Int? {
@@ -102,6 +98,24 @@ extension Doc {
             kept[key == 0 ? 0 : moved] = label
         }
         if kept != ranges { pageLabels = kept }
+    }
+
+    private var _labeled: PageLabels {
+        if let labeled, labeled.revision == store.revision, labeled.count == pageCount { return labeled }
+        let tree = PDFTree(numbers: store, root: store.lookup(store.root, "PageLabels"))
+        let ranges = Dictionary(tree.all.map { entry in
+            let info = store.dict(entry.value)
+            let label = PageLabel(
+                style: store.resolve(info["S"]).name.flatMap(PageLabel.Style.init(rawValue:)),
+                prefix: store.resolve(info["P"]).text ?? "",
+                start: max(store.resolve(info["St"]).int ?? 1, 1)
+            )
+            return (entry.key, label)
+        }) { first, _ in first }
+        let texts = ranges.isEmpty ? nil : (0 ..< pageCount).map { Self._label(at: $0, in: ranges) ?? String($0 + 1) }
+        let fresh = PageLabels(revision: store.revision, count: pageCount, ranges: ranges, texts: texts)
+        labeled = fresh
+        return fresh
     }
 
     private static func _label(at index: Int, in ranges: [Int: PageLabel]) -> String? {

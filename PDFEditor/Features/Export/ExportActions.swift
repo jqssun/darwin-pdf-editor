@@ -1,16 +1,18 @@
 import SwiftUI
 import UniformTypeIdentifiers
-#if os(macOS)
-import AppKit
-#endif
+
+@MainActor
+extension ExportActions {
+    init(_ editor: DocumentEditor) {
+        self.init(editor: editor, name: editor.model?.fileName ?? "", presenter: editor.presenter)
+    }
+}
 
 @MainActor
 struct ExportActions {
     let editor: DocumentEditor?
     let name: String
-    #if os(macOS)
-    var window = NSApp.mainWindow
-    #endif
+    let presenter: Presenter?
 
     func export(_ format: ExportFormat) {
         guard let editor else { return }
@@ -40,25 +42,8 @@ struct ExportActions {
         }
     }
 
-    #if os(macOS)
-    func reduceFileSize() async {
-        guard let editor, let copy = _copy(editor), await DigitalSigning.confirmBreaking(editor.doc) else { return }
-        var sheet: SheetHandle?
-        let view = ReduceSizeView(model: ReduceModel(source: copy.store.data(), password: editor.doc.password)) { reduced in
-            sheet?.close()
-            guard let reduced else { return }
-            Task {
-                await _save(name + String(localized: " (optimized)"), types: [.pdf], progress: "Exporting…") { url in
-                    try reduced.write(to: url, options: .atomic)
-                }
-            }
-        }
-        sheet = _sheet(view)
-    }
-    #endif
-
     func editPermissions() async {
-        guard let editor, let copy = _copy(editor), await DigitalSigning.confirmBreaking(editor.doc) else { return }
+        guard let editor, let copy = _copy(editor), await DigitalSigning.confirmBreaking(editor.doc, on: presenter) else { return }
         var sheet: SheetHandle?
         let view = PermissionsSheet(permissions: editor.doc.permissions) { protection in
             sheet?.close()
@@ -106,13 +91,18 @@ struct ExportActions {
                     return _fail(error)
                 }
             }
-            if let signed, await !DigitalSigning.confirmBreaking(signed) { return }
+            if let signed, await !DigitalSigning.confirmBreaking(signed, on: presenter) { return }
             let merging = sources
             guard let data = try? await Task.detached(operation: { try Exporter.merged(merging) }).value
             else { return _fail(ExportError.mergeFailed) }
             let name = Exporter.mergedName(first.deletingPathExtension().lastPathComponent)
             await _save(name, types: [.pdf], progress: "Exporting…") { try data.write(to: $0, options: .atomic) }
         }
+    }
+
+    func saveImage(_ image: CGImage, page index: Int) {
+        let title = String(localized: "Image from \(name), page \(index + 1)")
+        Task { await _save(title, types: [.png]) { try? image.data(as: .png)?.write(to: $0) } }
     }
 
     func extract(_ data: Data, name: String) {
@@ -134,7 +124,7 @@ struct ExportActions {
         do {
             return try (Doc(data: data), "")
         } catch is PDFFileReader.Locked {
-            guard let password = await PasswordPrompt.ask(name), let doc = try? Doc(data: data, password: password)
+            guard let password = await PasswordPrompt.ask(name, on: presenter), let doc = try? Doc(data: data, password: password)
             else { throw ExportError.incorrectPassword }
             return (doc, password)
         } catch {
@@ -142,7 +132,7 @@ struct ExportActions {
         }
     }
 
-    private func _copy(_ editor: DocumentEditor) -> Doc? {
+    func _copy(_ editor: DocumentEditor) -> Doc? {
         let doc = editor.doc
         guard !editor.formFiller.signing.isPending else {
             _fail(ExportError.pendingSignature)
@@ -154,6 +144,10 @@ struct ExportActions {
         }
         doc.preparers.forEach { $0(copy) }
         return copy
+    }
+
+    func _sheet(_ view: some View) -> SheetHandle {
+        Sheet.show(view, on: presenter)
     }
 
     func _write(_ url: URL, progress: LocalizedStringKey?, _ work: (URL) async throws -> Void) async -> Bool {
@@ -172,16 +166,7 @@ struct ExportActions {
 
 @MainActor
 final class FormatChoice: ObservableObject {
-    @Published var format: ExportFormat {
-        didSet { _apply() }
-    }
-
-    #if os(macOS)
-    weak var panel: NSSavePanel? {
-        didSet { _apply() }
-    }
-    #endif
-
+    @Published var format: ExportFormat
     private let pages: Int
 
     init(format: ExportFormat, pages: Int) {
@@ -191,12 +176,6 @@ final class FormatChoice: ObservableObject {
 
     var types: [UTType] {
         format.isImage && pages > 1 ? [] : [format.type]
-    }
-
-    private func _apply() {
-        #if os(macOS)
-        panel?.allowedContentTypes = types
-        #endif
     }
 }
 

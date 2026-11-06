@@ -7,7 +7,10 @@ final class TextSelectTool: PageTool {
     }
 
     private(set) var selection: PDFSelection?
+    private(set) var spans: [Int: [NSRange]] = [:]
+    #if os(iOS)
     private var layouts: [ObjectIdentifier: TextLayout] = [:]
+    #endif
     private var anchor: (index: Int, point: CGPoint)?
     private var unit = Unit.character
     private var base: PDFSelection?
@@ -54,6 +57,14 @@ final class TextSelectTool: PageTool {
         #endif
     }
 
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        #if os(macOS)
+        layer == .marks && page.index.map { selection?.indices.contains($0) == true } == true
+        #else
+        false
+        #endif
+    }
+
     func rects(on page: Page) -> [CGRect] {
         guard let selection, let index = page.index else { return [] }
         #if os(macOS)
@@ -61,16 +72,25 @@ final class TextSelectTool: PageTool {
         #else
         guard let text = selection.pages.first(where: { $0.document?.index(for: $0) == index }) else { return [] }
         let layout = layout(text, page: page)
-        return selection.spans[index, default: []].flatMap(layout.rects).map(TextLayout.flip)
+        return spans[index, default: []].flatMap(layout.rects).map(TextLayout.flip)
         #endif
     }
 
+    #if os(iOS)
     func layout(_ text: PDFPage, page: Page) -> TextLayout {
-        if let found = layouts[ObjectIdentifier(text)], found.page === text { return found }
+        let key = ObjectIdentifier(text)
+        if let found = layouts[key], found.page === text { return found }
         let made = TextLayout(text, content: try? PageContent(page: page))
-        layouts[ObjectIdentifier(text)] = made
+        layouts = layouts.filter { $0.value.page != nil }
+        layouts[key] = made
         return made
     }
+
+    func word(at hit: PageHit, editor: DocumentEditor) -> PDFSelection? {
+        guard let text = editor.textPage(at: hit.index), let range = layout(text, page: hit.page).word(at: TextLayout.flip(hit.point)) else { return nil }
+        return text.selection(for: range)
+    }
+    #endif
 
     func deactivate(editor: DocumentEditor) {
         select(nil, editor: editor)
@@ -78,11 +98,6 @@ final class TextSelectTool: PageTool {
 
     func contains(_ hit: PageHit) -> Bool {
         rects(on: hit.page).contains { $0.contains(hit.point) }
-    }
-
-    func word(at hit: PageHit, editor: DocumentEditor) -> PDFSelection? {
-        guard let text = editor.textPage(at: hit.index), let range = layout(text, page: hit.page).word(at: TextLayout.flip(hit.point)) else { return nil }
-        return text.selection(for: range)
     }
 
     func selectWord(_ hit: PageHit, editor: DocumentEditor) {
@@ -136,8 +151,10 @@ final class TextSelectTool: PageTool {
 
     func select(_ next: PDFSelection?, editor: DocumentEditor) {
         let next = next.flatMap { $0.string?.isEmpty == false ? $0 : nil }
-        guard next?.spans != selection?.spans else { return }
-        let touched = Set((selection?.indices ?? []) + (next?.indices ?? []))
+        let found = next?.spans ?? [:]
+        guard found != spans else { return }
+        let touched = Set(spans.keys).union(found.keys)
+        spans = found
         selection = next
         if editor.tool.drawsTextSelection { touched.forEach(editor.redraw(page:)) }
         editor.host?.textSelectionChanged(on: touched)
@@ -172,32 +189,18 @@ extension PDFSelection {
     }
 }
 
-final class MarqueeBox: PlatformView {
+final class MarqueeBox: LayerView {
     override init(frame frameRect: CGRect) {
         super.init(frame: frameRect)
-        #if os(macOS)
-        wantsLayer = true
-        #else
-        isUserInteractionEnabled = false
-        #endif
-        _outline(layer)
+        guard let layer = backingLayer else { return }
+        layer.borderColor = PlatformColor.black.cgColor
+        layer.borderWidth = 1.5
+        layer.cornerRadius = 1.5
+        layer.zPosition = 800
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         nil
-    }
-
-    #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-    #endif
-
-    private func _outline(_ layer: CALayer?) {
-        layer?.borderColor = PlatformColor.black.cgColor
-        layer?.borderWidth = 1.5
-        layer?.cornerRadius = 1.5
-        layer?.zPosition = 800
     }
 }

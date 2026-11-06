@@ -25,7 +25,7 @@ final class ContactGrid: NSObject {
     override init() {
         super.init()
         _setUp()
-        grid.onOpen = { [weak self] in self?.model?.openPage($0) }
+        grid.onOpen = { [weak self] in self?._open($0) }
         grid.tools = { [weak self] in self?.model?.pageTools }
         grid.pageMenu = { [weak self] in self?._nodes($0) }
         grid.onWindow = { [weak self] in self?._appear() }
@@ -40,7 +40,7 @@ final class ContactGrid: NSObject {
             _attach()
             grid.reloadData()
         }
-        grid.select(Set(model.selection.map { IndexPath(item: $0, section: 0) }))
+        _mark(model)
     }
 
     var count: Int {
@@ -62,6 +62,10 @@ final class ContactGrid: NSObject {
 
     func note() {
         model?.selection = IndexSet(grid.picked.map(\.item))
+    }
+
+    func _select(_ pages: IndexSet) {
+        grid.select(Set(pages.map { IndexPath(item: $0, section: 0) }))
     }
 
     private func _attach() {
@@ -113,39 +117,9 @@ enum SheetLayout {
 }
 
 extension SheetView {
-    #if os(macOS)
-    @objc func copy(_ sender: Any?) {
-        tools?()?.copy()
+    @objc func openSelected() {
+        if let page = chosen { onOpen?(page) }
     }
-
-    @objc func cut(_ sender: Any?) {
-        tools?()?.cut()
-    }
-
-    @objc func paste(_ sender: Any?) {
-        tools?()?.paste()
-    }
-
-    @objc func delete(_ sender: Any?) {
-        tools?()?.delete()
-    }
-    #else
-    override func copy(_ sender: Any?) {
-        tools?()?.copy()
-    }
-
-    override func cut(_ sender: Any?) {
-        tools?()?.cut()
-    }
-
-    override func paste(_ sender: Any?) {
-        tools?()?.paste()
-    }
-
-    override func delete(_ sender: Any?) {
-        tools?()?.delete()
-    }
-    #endif
 
     func allows(_ action: Selector?) -> Bool {
         guard let tools = tools?() else { return false }

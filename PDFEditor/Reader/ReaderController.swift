@@ -1,52 +1,61 @@
 import Combine
 import Foundation
 
-extension ReaderController {
-    static let sidebarKey = "PDFEditor.reader.showsSidebar"
-
-    var _canPickMode: Bool {
-        model.editor != nil && !model.contactSheet
+@MainActor
+final class ReaderBinding {
+    private struct _Chrome: Equatable {
+        let title: String
+        let editing: Bool
+        let sheet: Bool
     }
 
-    func _open(_ document: PDFFileDocument) {
-        model.open(document.data ?? Data(), name: document.title, document: document, undoManager: document.undoManager)
+    private weak var reader: ReaderController?
+    private weak var editor: DocumentEditor?
+    private var changes: Set<AnyCancellable> = []
+    private var editorChanges: AnyCancellable?
+    private var chrome: _Chrome?
+    private var scheduled = false
+    private var alerting = false
+
+    func bind(_ reader: ReaderController) {
+        self.reader = reader
+        let model = reader.model
+        keep(model.objectWillChange.merge(with: model.viewportChanged).sink { [weak self] in self?._schedule() })
+        keep(model.showInspector.sink { [weak reader] in reader?._showInspector($0) })
+        keep(model.$query.sink { [weak reader] in reader?._setQuery($0) })
+        keep(model.findRequested.sink { [weak reader] in reader?._focusSearch() })
     }
 
-    func _teardown() {
+    func keep(_ change: AnyCancellable) {
+        changes.insert(change)
+    }
+
+    func close() {
         changes = []
         editorChanges = nil
-        model.close()
     }
 
-    var _infoHint: String {
-        isInspectorShown ? String(localized: "Hide the Inspector") : String(localized: "Show the Inspector")
-    }
-
-    func _alert(_ title: String, _ message: String, done: @escaping () -> Void) {
-        guard !alerting else { return }
-        alerting = _present(title, message) { [weak self] in
-            self?.alerting = false
-            done()
-        }
-    }
-
-    func _schedule() {
+    private func _schedule() {
         guard !scheduled else { return }
         scheduled = true
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?._sync() }
-        }
+        DispatchQueue.main.async { [weak self] in self?._sync() }
     }
 
     private func _sync() {
         scheduled = false
-        content.sync()
-        _syncControls()
+        guard let reader else { return }
+        let model = reader.model
+        reader.content.sync()
+        let chrome = _Chrome(title: model.fileName, editing: model.editor != nil, sheet: model.contactSheet)
+        if chrome != self.chrome {
+            self.chrome = chrome
+            reader._syncControls()
+        }
         if model.editor !== editor {
             editor = model.editor
             editorChanges = editor.map { editor in
-                editor.$mode.combineLatest(editor.$tool).sink { [weak self, weak editor] mode, tool in
-                    self?._show(mode: mode, marquee: tool === editor?.marquee)
+                editor.$mode.combineLatest(editor.$tool).sink { [weak reader, weak editor] mode, tool in
+                    reader?._show(mode: mode, marquee: tool === editor?.marquee)
                 }
             }
             if let notice = editor?.formFiller.notice {
@@ -54,14 +63,40 @@ extension ReaderController {
             }
         }
         if let error = model.lastError {
-            _alert(String(localized: "Can't Open PDF"), error) { [weak self] in self?.model.lastError = nil }
+            _alert(String(localized: "Can't Open PDF"), error) { [weak model] in model?.lastError = nil }
         }
     }
 
+    private func _alert(_ title: String, _ message: String, done: @escaping () -> Void) {
+        guard !alerting, let reader else { return }
+        alerting = reader._present(title, message) { [weak self] in
+            self?.alerting = false
+            done()
+        }
+    }
+}
+
+extension ReaderController {
+    static let sidebarKey = "PDFEditor.reader.showsSidebar"
+
+    var _canPickMode: Bool {
+        model.editor != nil && !model.contactSheet
+    }
+
+    func _open(_ document: PDFFileDocument, on presenter: Presenter?) {
+        model.open(document.data ?? Data(), name: document.title, on: presenter, document: document, undoManager: document.undoManager)
+    }
+
+    func _teardown() {
+        binding.close()
+        model.close()
+    }
+
+    var _infoHint: String {
+        isInspectorShown ? String(localized: "Hide the Inspector") : String(localized: "Show the Inspector")
+    }
+
     func menuState(for action: Selector, tag: Int) -> MenuState {
-        #if os(iOS)
-        if let state = documentState(for: action) { return state }
-        #endif
         if let state = navigationState(for: action, tag: tag) ?? viewState(for: action, tag: tag) { return state }
         var state = MenuState(enabled: canPerform(action))
         switch action {

@@ -190,20 +190,34 @@ struct FontControls: View {
         UserDefaults.standard.set(Array((_recents.filter { $0 != name } + [name]).suffix(6)), forKey: _recentsKey)
     }
 
+    private static var _titles: [String: String] = [:]
+    private static var _traits: [String: FontTraits] = [:]
+
     private static func _name(_ family: String) -> String {
-        let font = CTFontCreateWithFontDescriptor(
-            CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: family] as CFDictionary),
-            0,
-            nil
-        )
-        guard CTFontCopyFamilyName(font) as String == family else { return family }
-        return CTFontCopyLocalizedName(font, kCTFontFamilyNameKey, nil) as String? ?? family
+        _cached(&_titles, family) {
+            let font = CTFontCreateWithFontDescriptor(
+                CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: $0] as CFDictionary),
+                0,
+                nil
+            )
+            guard CTFontCopyFamilyName(font) as String == $0 else { return $0 }
+            return CTFontCopyLocalizedName(font, kCTFontFamilyNameKey, nil) as String? ?? $0
+        }
     }
 
     private static func _faces(_ family: String) -> FontTraits {
-        UIFont.fontNames(forFamilyName: family).reduce(into: []) { mask, name in
-            if let font = UIFont(name: name, size: 12) { mask.formUnion(font.fontDescriptor.symbolicTraits) }
+        _cached(&_traits, family) {
+            UIFont.fontNames(forFamilyName: $0).reduce(into: []) { mask, name in
+                if let font = UIFont(name: name, size: 12) { mask.formUnion(font.fontDescriptor.symbolicTraits) }
+            }
         }
+    }
+
+    private static func _cached<T>(_ cache: inout [String: T], _ family: String, _ make: (String) -> T) -> T {
+        if let hit = cache[family] { return hit }
+        let made = make(family)
+        cache[family] = made
+        return made
     }
     #endif
 }

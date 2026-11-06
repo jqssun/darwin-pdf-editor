@@ -20,28 +20,39 @@ enum PageCommand {
     case cut, copy, paste, pasteAndMatchStyle, duplicate, delete, selectAll
 }
 
-#if os(iOS)
-enum TapRoute {
-    case common
-    case commonFirst
-    case tool
+extension KeyCommand {
+    var nudge: CGVector? {
+        guard case let .move(direction, extend) = self else { return nil }
+        let step: CGFloat = extend ? 10 : 1
+        return switch direction {
+        case .left: CGVector(dx: -step, dy: 0)
+        case .right: CGVector(dx: step, dy: 0)
+        case .down: CGVector(dx: 0, dy: -step)
+        case .up: CGVector(dx: 0, dy: step)
+        }
+    }
 }
-#endif
+
+enum ToolLayer {
+    case under
+    case marks
+    case decor
+}
 
 @MainActor
 protocol PageTool: AnyObject {
     var cursor: Cursor { get }
     var undo: UndoManager? { get }
-    var creates: Bool { get }
     var drawsTextSelection: Bool { get }
     func hover(_ hit: PageHit?, editor: DocumentEditor) -> Cursor?
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool
     func begin(_ hit: PageHit, editor: DocumentEditor)
     func drag(_ hit: PageHit, editor: DocumentEditor)
+    func drag(_ hits: [PageHit], editor: DocumentEditor)
     func end(_ hit: PageHit, editor: DocumentEditor)
     func draw(on page: Page, zoom: CGFloat, in context: CGContext)
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext)
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext)
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool
     func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool
     func menu(for hit: PageHit, editor: DocumentEditor) -> [MenuNode]
     func can(_ command: PageCommand, editor: DocumentEditor) -> Bool
@@ -52,8 +63,8 @@ protocol PageTool: AnyObject {
     func pressure(_ event: PointerEvent)
     func deactivate(editor: DocumentEditor)
     #if os(iOS)
-    func route(_ hit: PageHit, editor: DocumentEditor) -> TapRoute
-    func tap(_ hit: PageHit, editor: DocumentEditor)
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool
+    func route(_ touch: TouchHit, editor: DocumentEditor) -> TapRoute
     #endif
 }
 
@@ -62,31 +73,16 @@ extension PageTool {
         nil
     }
 
-    var creates: Bool {
-        true
-    }
-
     var drawsTextSelection: Bool {
         false
     }
-
-    #if os(iOS)
-    func route(_ hit: PageHit, editor: DocumentEditor) -> TapRoute {
-        .tool
-    }
-
-    func tap(_ hit: PageHit, editor: DocumentEditor) {
-        begin(hit, editor: editor)
-        end(hit, editor: editor)
-    }
-    #endif
 
     func hover(_ hit: PageHit?, editor: DocumentEditor) -> Cursor? {
         nil
     }
 
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        true
+    func drag(_ hits: [PageHit], editor: DocumentEditor) {
+        if let hit = hits.last { drag(hit, editor: editor) }
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {}
@@ -94,6 +90,10 @@ extension PageTool {
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {}
 
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {}
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        false
+    }
 
     func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
         false
@@ -129,6 +129,7 @@ extension PageTool {
 @MainActor
 protocol PageHosting: AnyObject {
     var zoom: CGFloat { get }
+    var cursor: Cursor { get }
     var currentPage: Int? { get }
     var visibleCenter: (index: Int, point: CGPoint)? { get }
     var topLeft: (index: Int, point: CGPoint)? { get }
@@ -137,11 +138,17 @@ protocol PageHosting: AnyObject {
     func windowPoint(_ point: CGPoint, on page: Int) -> CGPoint?
     func visibleRect(on page: Int) -> CGRect?
     func host(_ view: PlatformView, over rect: CGRect, page: Int)
-    func unhost(_ view: PlatformView)
+    func unhost(_ view: PlatformView, refocus: Bool)
     func textSelectionChanged(on pages: Set<Int>)
+    func redraw(page: Int)
+    func preview(page: Int, rect: CGRect?)
 }
 
 extension PageHosting {
+    func unhost(_ view: PlatformView) {
+        unhost(view, refocus: true)
+    }
+
     func textSelectionChanged(on pages: Set<Int>) {}
 
     var visibleCenter: (index: Int, point: CGPoint)? {

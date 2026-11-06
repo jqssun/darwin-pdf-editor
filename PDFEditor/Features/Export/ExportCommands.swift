@@ -35,7 +35,7 @@ enum ExportCommands {
     #endif
 
     static var merge: MenuNode {
-        .command(String(localized: "Merge Files…"), #selector(PDFEditorApp.mergeFiles(_:)))
+        .command(String(localized: "Merge Files…"), #selector(AppTarget.mergeFiles(_:)))
     }
 
     static var print: MenuNode {
@@ -44,8 +44,8 @@ enum ExportCommands {
 }
 
 extension ReaderController {
-    private var _actions: ExportActions {
-        ExportActions(editor: model.editor, name: model.fileName)
+    var _actions: ExportActions {
+        ExportActions(editor: model.editor, name: model.fileName, presenter: model.editor?.presenter)
     }
 
     @objc func saveFlattened(_ sender: Any?) {
@@ -58,12 +58,7 @@ extension ReaderController {
     }
     #endif
 
-    #if os(macOS)
-    @objc(export:)
-    #else
-    @objc
-    #endif
-    func exportTo(_ sender: Any?) {
+    @objc func exportTo(_ sender: Any?) {
         _actions.export(ExportFormat(tag: MenuSender.tag(of: sender)))
     }
 
@@ -79,13 +74,15 @@ extension ReaderController {
         Task { await _actions.editPermissions() }
     }
 
+    #if os(macOS)
     @objc func printDocument(_ sender: Any?) {
         _actions.print()
     }
+    #endif
 }
 
-extension PDFEditorApp {
+extension AppTarget {
     @objc func mergeFiles(_ sender: Any?) {
-        ExportActions(editor: nil, name: "").mergeFiles()
+        ExportActions(editor: nil, name: "", presenter: presenter).mergeFiles()
     }
 }

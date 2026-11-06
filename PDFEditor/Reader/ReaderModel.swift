@@ -55,10 +55,20 @@ final class ReaderModel: ObservableObject {
     }
 
     @Published var selection = IndexSet()
-    @Published private(set) var frames: [PageFrame] = []
-    @Published private(set) var contentSize = CGSize.zero
-    @Published private(set) var zoom: CGFloat
-    @Published private(set) var fit = ZoomFit.none
+    let viewportChanged = PassthroughSubject<Void, Never>()
+    private(set) var frames: [PageFrame] = [] {
+        didSet { viewportChanged.send() }
+    }
+
+    private(set) var contentSize = CGSize.zero {
+        didSet { viewportChanged.send() }
+    }
+
+    private(set) var zoom: CGFloat {
+        didSet { viewportChanged.send() }
+    }
+
+    private(set) var fit = ZoomFit.none
     @Published private(set) var currentPage = 0 {
         didSet { if currentPage != oldValue, fit == .page { _apply(fit: .page) } }
     }
@@ -70,11 +80,7 @@ final class ReaderModel: ObservableObject {
     }
 
     @Published private(set) var contactSheet = false
-    @Published var query = "" {
-        didSet {
-            if query != oldValue { _search() }
-        }
-    }
+    @Published var query = ""
 
     let showInspector = PassthroughSubject<Bool, Never>()
     @Published var inspectorTab = InspectorTab.info
@@ -101,6 +107,8 @@ final class ReaderModel: ObservableObject {
 
     private var unfitted = false
     private var pendingReveal: Reveal?
+    var sheetSpot: Reveal?
+    var sheetEditing = false
     private var history: [Reveal] = []
     private var place = 0
     private var pendingZoom: ZoomRequest?
@@ -116,6 +124,7 @@ final class ReaderModel: ObservableObject {
     private(set) var scheduler: ViewportScheduler?
     private var zoomPersistenceScheduled = false
     private var openTask: Task<Void, Never>?
+    private var searches: AnyCancellable?
     private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     private let documentLoader: @Sendable (Data, String) async -> PDFFile?
     private var password = ""
@@ -140,6 +149,11 @@ final class ReaderModel: ObservableObject {
             }
         }
         memoryPressure.activate()
+        searches = $query
+            .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?._search() }
     }
 
     deinit {
@@ -158,14 +172,20 @@ final class ReaderModel: ObservableObject {
     }
 
     @discardableResult
-    func open(_ data: Data, name: String, document: PDFFileDocument? = nil, undoManager: UndoManager? = nil) -> Task<Void, Never> {
+    func open(
+        _ data: Data,
+        name: String,
+        on presenter: Presenter?,
+        document: PDFFileDocument? = nil,
+        undoManager: UndoManager? = nil
+    ) -> Task<Void, Never> {
         let loader = documentLoader
         openTask?.cancel()
         let task = Task { @MainActor in
             var opened = await loader(data, "")
             var password = ""
             while let locked = opened, locked.isLocked {
-                guard let entered = await PasswordPrompt.ask(name, sheet: false) else {
+                guard let entered = await PasswordPrompt.ask(name, on: presenter) else {
                     self.lastError = String(localized: "This PDF is password protected.")
                     return
                 }
@@ -208,9 +228,10 @@ final class ReaderModel: ObservableObject {
         contactSheet.toggle()
         magnifies = false
         if contactSheet {
+            sheetSpot = _here
             selection = [currentPage]
         } else {
-            reveal(page: currentPage)
+            _reveal(_sheetExit)
         }
     }
 
@@ -295,7 +316,6 @@ final class ReaderModel: ObservableObject {
             .sink { [weak self] hit in self?.go(to: hit.page, rects: hit.rects, flash: true) }
             .store(in: &editorChanges)
         editor.objectWillChange
-            .merge(with: editor.pageChanged.map { _ in })
             .receive(on: DispatchQueue.main)
             .compactMap { [weak editor] in editor?.hasOptions }
             .prepend(false)
@@ -450,13 +470,11 @@ extension ReaderModel {
         guard !unfitted, !zoomPersistenceScheduled else { return }
         zoomPersistenceScheduled = true
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.zoomPersistenceScheduled = false
-                let defaults = UserDefaults.standard
-                defaults.set(self.fit.rawValue, forKey: Self.fitKey)
-                if let width = self.fitWidthZoom { defaults.set(Double(self.zoom / width), forKey: Self.zoomKey) }
-            }
+            guard let self else { return }
+            zoomPersistenceScheduled = false
+            let defaults = UserDefaults.standard
+            defaults.set(fit.rawValue, forKey: Self.fitKey)
+            if let width = fitWidthZoom { defaults.set(Double(zoom / width), forKey: Self.zoomKey) }
         }
     }
 
@@ -546,12 +564,12 @@ extension ReaderModel {
         _reveal(history[place])
     }
 
-    private var _here: Reveal? {
+    var _here: Reveal? {
         guard let editor else { return nil }
         return editor.host?.topLeft.map { Reveal(page: $0.index, point: $0.point) } ?? Reveal(page: currentPage)
     }
 
-    private func _push(_ spot: Reveal?) {
+    func _push(_ spot: Reveal?) {
         guard let spot else { return }
         if place < history.count { history.removeSubrange(place...) }
         history.append(spot)

@@ -26,15 +26,14 @@ enum ContentClipboard {
 
     static func write(_ text: NSAttributedString, width: CGFloat?) {
         var item: [(String, Any)] = []
-        if let rtf = text.rtf(from: NSRange(location: 0, length: text.length)) { item.append((rtfType, rtf)) }
+        if let rtf = text.rtf { item.append((rtfType, rtf)) }
         item.append((stringType, text.string))
         if let width { item.append((widthType, Double(width))) }
         Clipboard.general.write([item])
     }
 
     static var canRead: Bool {
-        let board = Clipboard.general
-        return board.contains([imagesType, rtfType, stringType] + board.imageTypes) || board.hasImageFiles
+        Clipboard.general.contains([imagesType, rtfType, stringType] + Clipboard.general.imageTypes) || Clipboard.general.hasImageFiles
     }
 
     static var hasText: Bool {
@@ -42,17 +41,17 @@ enum ContentClipboard {
     }
 
     static func read() -> ContentClip? {
-        let board = Clipboard.general
-        if let data = board.data(imagesType), let content = try? PageContent(data: data), !content.images.isEmpty {
+        if let data = Clipboard.general.data(imagesType), let content = try? PageContent(data: data), !content.images.isEmpty {
             return .images(content)
         }
-        let image = board.imageFiles.first.flatMap(PlatformImage.init(contentsOf:))
-            ?? board.imageTypes.first { board.contains([$0]) }.flatMap(board.data).flatMap(PlatformImage.init(data:))
+        let image = Clipboard.general.imageFiles.first.flatMap(PlatformImage.init(contentsOf:))
+            ?? Clipboard.general.imageTypes.first { Clipboard.general.contains([$0]) }.flatMap(Clipboard.general.data).flatMap(PlatformImage.init(data:))
         if let picture = image.flatMap(picture) { return .picture(picture.image, size: picture.size) }
-        let text = board.data(rtfType).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
-            ?? board.string.map { NSAttributedString(string: $0) }
+        let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [.documentType: NSAttributedString.DocumentType.rtf]
+        let text = Clipboard.general.data(rtfType).flatMap { try? NSAttributedString(data: $0, options: options, documentAttributes: nil) }
+            ?? Clipboard.general.string.map { NSAttributedString(string: $0) }
         guard let text, !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let width = board.value(widthType) as? Double
+        let width = Clipboard.general.value(widthType) as? Double
         return .text(text, width: width.map { CGFloat($0) }, angle: nil)
     }
 

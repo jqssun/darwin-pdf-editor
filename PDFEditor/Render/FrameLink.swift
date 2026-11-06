@@ -23,7 +23,9 @@ final class FrameLink: NSObject {
             stop = _start(on: view.window?.screen)
         }
         #else
-        let link = CADisplayLink(target: self, selector: #selector(_fire(_:)))
+        let screen = view.window?.windowScene?.screen
+        let link = screen?.displayLink(withTarget: self, selector: #selector(_fire(_:)))
+            ?? CADisplayLink(target: self, selector: #selector(_fire(_:)))
         link.add(to: .main, forMode: .common)
         stop = link.invalidate
         #endif

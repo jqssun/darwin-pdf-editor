@@ -32,19 +32,17 @@ private struct TextControls: View {
     @AppStorage(EditSettings.lines) private var lines = false
 
     var body: some View {
-        Picker("Edit By", selection: $lines) {
+        SegmentedPicker("Edit By", selection: $lines) {
             Text("Paragraph").tag(false)
             Text("Line").tag(true)
         }
-        .pickerStyle(.segmented)
         .help("Hold Option to switch")
-        .formLabel("Edit By")
         TextStyleControls(style: TextStyle(
             family: Binding(get: { session.typing.font.familyName ?? "" }, set: { session.apply(.family($0)) }),
             size: Binding(get: { Double(session.typing.font.pointSize) }, set: { session.apply(.size(CGFloat(max(1, $0)))) }),
             bold: Binding(get: { session.typing.bold }, set: { session.apply(.bold($0)) }),
             italic: Binding(get: { session.typing.italic }, set: { session.apply(.italic($0)) }),
-            color: Binding(get: { RGBA(session.typing.color) }, set: { session.apply(.color($0.ns)) }),
+            color: Binding(get: { RGBA(session.typing.color) }, set: { session.apply(.color($0.platform)) }),
             alignment: Binding(get: { TextAlign(session.typing.alignment) }, set: { session.apply(.alignment($0.ns)) })
         ))
         if session.text.isEditing {
@@ -105,20 +103,16 @@ private struct LinkControls: View {
             Text("Select an area or text on a page for a link to be inserted.")
                 .foregroundStyle(.secondary)
         } else {
-            Picker("Link to", selection: $web) {
+            SegmentedPicker("Link to", selection: $web) {
                 Text("Page").tag(false)
                 Text("Web").tag(true)
             }
-            .pickerStyle(.segmented)
-            .formLabel("Link to")
             if web {
-                TextField("Web URL", text: $url)
+                FormTextField("Web URL", text: $url)
                     .onSubmit { tool.link(to: url) }
-                    .formLabel("Web URL")
             } else {
-                TextField("Landing Page", value: $page, format: .number)
+                FormTextField("Landing Page", value: $page, format: .number)
                     .onSubmit { tool.link(toPage: page - 1) }
-                    .formLabel("Landing Page")
                 Button(tool.picking ? "Select destination area" : "Select Destination") { tool.pickDestination() }
                     .help("Navigate through the PDF for the target page and select the destination area.")
                 Text(_summary).foregroundStyle(.secondary)
@@ -138,12 +132,10 @@ private struct RedactControls: View {
     @ObservedObject var session: EditSession
 
     var body: some View {
-        Picker("Redact", selection: $session.redactStyle) {
+        SegmentedPicker("Redact", selection: $session.redactStyle) {
             Text("Erase").help("Removes selected sensitive content, leaving white space").tag(RedactStyle.erase)
             Text("Blackout").help("Replaces selected sensitive content with black boxes").tag(RedactStyle.blackout)
         }
-        .pickerStyle(.segmented)
-        .formLabel("Redact")
         Button("Find and Redact…") { FindRedact.present(session.editor) }
     }
 }

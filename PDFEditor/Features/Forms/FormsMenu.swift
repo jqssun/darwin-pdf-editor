@@ -16,8 +16,11 @@ extension ReaderController {
     @objc func clearForm(_ sender: Any?) {
         guard let editor = model.editor else { return }
         Task {
-            guard await Confirm.ask(String(localized: "Do you really want to reset the form?"), action: String(localized: "Reset"))
-            else { return }
+            guard await Confirm.ask(
+                String(localized: "Do you really want to reset the form?"),
+                action: String(localized: "Reset"),
+                on: editor.presenter
+            ) else { return }
             editor.formFiller.reset(editor: editor)
         }
     }

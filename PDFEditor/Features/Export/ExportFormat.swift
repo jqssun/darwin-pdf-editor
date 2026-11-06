@@ -7,10 +7,7 @@ import UIKit
 #endif
 
 enum ExportFormat: String, CaseIterable, Identifiable {
-    #if os(macOS)
-    case word
-    #endif
-    case text, rtf, html, png, jpg
+    case word, text, rtf, html, png, jpg
 
     static let lastKey = "PDFEditor.export.format"
     static var lastImage: ExportFormat {
@@ -25,9 +22,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        #if os(macOS)
         case .word: String(localized: "Word 2007 (.docx) Document")
-        #endif
         case .text: String(localized: "Plain Text")
         case .rtf: String(localized: "Rich Text Document (.rtf)")
         case .html: String(localized: "Web Page (.html)")
@@ -38,9 +33,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 
     var type: UTType {
         switch self {
-        #if os(macOS)
         case .word: UTType(filenameExtension: "docx") ?? .data
-        #endif
         case .text: .plainText
         case .rtf: .rtf
         case .html: .html

@@ -50,8 +50,8 @@ struct ImageStamp: Codable, Hashable, Identifiable {
 final class ImageStamps: ObservableObject {
     static let shared = ImageStamps(
         directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "PDFEditor", isDirectory: false)
-            .appendingPathComponent("Stamps", isDirectory: false)
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "PDFEditor", isDirectory: true)
+            .appendingPathComponent("Stamps", isDirectory: true)
     )
 
     let directory: URL

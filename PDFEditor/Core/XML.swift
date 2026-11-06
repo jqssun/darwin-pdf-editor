@@ -80,11 +80,11 @@ class XMLNode {
         switch kind {
         case .document: nodes.map { $0.xmlString(options: options) }.joined()
         case .element: (self as? XMLElement)?._markup(options) ?? ""
-        case .attribute: "\(name ?? "")=\"\(Self._escape(value, quote: true))\""
-        case .namespace: (name.map { $0.isEmpty ? "xmlns" : "xmlns:\($0)" } ?? "xmlns") + "=\"\(Self._escape(value, quote: true))\""
+        case .attribute: "\(name ?? "")=\"\(Self._escape(value, attribute: true))\""
+        case .namespace: (name.map { $0.isEmpty ? "xmlns" : "xmlns:\($0)" } ?? "xmlns") + "=\"\(Self._escape(value, attribute: true))\""
         case .processingInstruction: "<?\(name ?? "")\(value.isEmpty ? "" : " " + value)?>"
         case .comment: "<!--\(value)-->"
-        case .text: Self._escape(value, quote: false)
+        case .text: Self._escape(value, attribute: false)
         }
     }
 
@@ -94,14 +94,18 @@ class XMLNode {
         child.parent = self
     }
 
-    private static func _escape(_ text: String, quote: Bool) -> String {
+    // char refs from canonical xml
+    private static func _escape(_ text: String, attribute: Bool) -> String {
         var out = ""
         for scalar in text.unicodeScalars {
             switch scalar {
             case "&": out += "&amp;"
             case "<": out += "&lt;"
             case ">": out += "&gt;"
-            case "\"" where quote: out += "&quot;"
+            case "\r": out += "&#xD;"
+            case "\"" where attribute: out += "&quot;"
+            case "\t" where attribute: out += "&#x9;"
+            case "\n" where attribute: out += "&#xA;"
             default: out.unicodeScalars.append(scalar)
             }
         }

@@ -1,11 +1,8 @@
 import ImageIO
 import UniformTypeIdentifiers
-#if os(macOS)
-import AppKit
-#endif
 
 enum ImagePDF {
-    static func make(_ sources: [CGImageSource]) -> Data? {
+    static func make(_ sources: [CGImageSource], paper: CGSize? = nil) -> Data? {
         guard let canvas = PDFCanvas() else { return nil }
         for source in sources {
             guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
@@ -14,12 +11,20 @@ enum ImagePDF {
             let dpiY = (properties[kCGImagePropertyDPIHeight] as? CGFloat).flatMap { $0 > 0 ? $0 : nil } ?? 72
             let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
             let size = CGSize(width: CGFloat(image.width) * 72 / dpiX, height: CGFloat(image.height) * 72 / dpiY)
-            canvas.page(CGRect(origin: .zero, size: orientation >= 5 ? CGSize(width: size.height, height: size.width) : size)) { context in
+            let shown = orientation >= 5 ? CGSize(width: size.height, height: size.width) : size
+            let page = paper.map { _turned($0, like: shown) } ?? shown
+            canvas.page(CGRect(origin: .zero, size: page)) { context in
+                if paper != nil { context.concatenate(shown.fit(in: CGRect(origin: .zero, size: page))) }
                 context.concatenate(_orient(orientation, size))
                 context.draw(image, in: CGRect(origin: .zero, size: size))
             }
         }
         return canvas.pages > 0 ? canvas.finish() : nil
+    }
+
+    static func make(scans images: [CGImage], paper: CGSize?) -> Data? {
+        let jpegs = images.compactMap { $0.data(as: .jpeg, quality: Exporter.jpegQuality) }
+        return make(jpegs.compactMap { CGImageSourceCreateWithData($0 as CFData, nil) }, paper: paper)
     }
 
     static func make(urls: [URL]) -> Data? {
@@ -37,34 +42,19 @@ enum ImagePDF {
         return make(images().compactMap { CGImageSourceCreateWithData($0 as CFData, nil) })
     }
 
-    #if os(macOS)
     @MainActor
     static var clipboard: Data? {
         make(from: .general)
     }
 
-    static func make(from pasteboard: NSPasteboard) -> Data? {
-        make(pdf: pasteboard.data(forType: .pdf)) {
-            pasteboard.readObjects(
-                forClasses: [NSURL.self],
-                options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]]
-            ) as? [URL] ?? []
-        } images: {
-            let types = NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) }
-            return (pasteboard.pasteboardItems ?? []).compactMap { item in item.availableType(from: types).flatMap(item.data(forType:)) }
-        }
-    }
-    #else
     @MainActor
-    static var clipboard: Data? {
-        let board = Clipboard.general
-        return make(pdf: board.data(UTType.pdf.identifier)) {
-            board.imageFiles
-        } images: {
-            board.imageData
-        }
+    static func make(from board: Clipboard) -> Data? {
+        make(pdf: board.data(UTType.pdf.identifier)) { board.imageFiles } images: { board.imageData }
     }
-    #endif
+
+    private static func _turned(_ paper: CGSize, like size: CGSize) -> CGSize {
+        (paper.width > paper.height) == (size.width > size.height) ? paper : CGSize(width: paper.height, height: paper.width)
+    }
 
     private static func _orient(_ orientation: Int, _ size: CGSize) -> CGAffineTransform {
         let w = size.width, h = size.height
@@ -80,62 +70,3 @@ enum ImagePDF {
         }
     }
 }
-
-#if os(macOS)
-@MainActor
-final class ContinuityCamera: NSObject {
-    static let shared = ContinuityCamera()
-
-    var open: ((Data) -> Void)?
-    private var installed = false
-    private let requestors = NSMapTable<NSWindow, _Requestor>.weakToStrongObjects()
-
-    func install(open: @escaping (Data) -> Void) {
-        self.open = open
-        guard !installed else { return }
-        installed = true
-        NSApp.registerServicesMenuSendTypes([], returnTypes: [.pdf] + NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) })
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(_windowBecameKey),
-            name: NSWindow.didBecomeKeyNotification,
-            object: nil
-        )
-    }
-
-    func attach(to window: NSWindow) {
-        let requestor = requestors.object(forKey: window) ?? _Requestor()
-        requestors.setObject(requestor, forKey: window)
-        var last: NSResponder? = window.contentView
-        while let responder = last, responder !== requestor, responder.nextResponder !== window {
-            last = responder.nextResponder
-        }
-        guard let last, last !== requestor else { return }
-        requestor.nextResponder = window
-        last.nextResponder = requestor
-    }
-
-    func read(_ pasteboard: NSPasteboard) -> Bool {
-        guard let data = ImagePDF.make(from: pasteboard), let open else { return false }
-        open(data)
-        return true
-    }
-
-    @objc private func _windowBecameKey(_ note: Notification) {
-        (note.object as? NSWindow).map(attach)
-    }
-
-    private final class _Requestor: NSResponder, @preconcurrency NSServicesMenuRequestor {
-        override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
-            if sendType == nil, let returnType, returnType == .pdf || NSImage.imageTypes.contains(returnType.rawValue) {
-                return self
-            }
-            return super.validRequestor(forSendType: sendType, returnType: returnType)
-        }
-
-        func readSelection(from pasteboard: NSPasteboard) -> Bool {
-            ContinuityCamera.shared.read(pasteboard)
-        }
-    }
-}
-#endif

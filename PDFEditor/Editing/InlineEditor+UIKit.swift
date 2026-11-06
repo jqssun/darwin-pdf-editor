@@ -5,7 +5,7 @@ extension InlineEditor: UITextViewDelegate, UITextFieldDelegate {
     static func _control(_ style: Style, text: String, alignment: NSTextAlignment, look: Look) -> UIView {
         switch style {
         case .multiline, .rich:
-            let view = _TextView()
+            let view = EditorTextView()
             view.showsVerticalScrollIndicator = false
             view.backgroundColor = nil
             return view
@@ -25,9 +25,9 @@ extension InlineEditor: UITextViewDelegate, UITextFieldDelegate {
 
     func _setUp(_ style: Style, text: String, font: UIFont, alignment: NSTextAlignment, look: Look) {
         box.undo = typingUndo
-        box.onKey = { [weak self] key in
-            guard let self else { return false }
-            return command(key, multiline: textView != nil)
+        box.listen([.tab, .backtab, .cancel]) { [weak self] key in
+            guard let self else { return }
+            _ = command(key, multiline: textView != nil)
         }
         (control as? _Combo)?.onPick = { [weak self] row in self?.onPick?(row) }
         if let field = control as? UITextField {
@@ -56,13 +56,13 @@ extension InlineEditor: UITextViewDelegate, UITextFieldDelegate {
     }
 
     var rich: NSAttributedString {
-        get { textView.map { NSAttributedString(attributedString: $0.textStorage) } ?? NSAttributedString(string: text) }
-        set { textView?.textStorage.setAttributedString(newValue) }
+        get { textView.map { $0.textStorage.scaled(by: 1 / box.zoom) } ?? NSAttributedString(string: text) }
+        set { textView?.textStorage.setAttributedString(newValue.scaled(by: box.zoom)) }
     }
 
     var typing: TextAttributes {
-        get { textView?.typingAttributes ?? [:] }
-        set { textView?.typingAttributes = newValue }
+        get { textView?.typingAttributes.scaled(by: 1 / box.zoom) ?? [:] }
+        set { textView?.adopt(newValue.scaled(by: box.zoom)) }
     }
 
     var background: UIColor? {
@@ -75,22 +75,24 @@ extension InlineEditor: UITextViewDelegate, UITextFieldDelegate {
         set {
             textView?.inputAccessoryView = newValue
             (control as? UITextField)?.inputAccessoryView = newValue
+            (control as? _Combo)?.accessory = newValue
         }
     }
 
-    private var textView: UITextView? {
-        control as? UITextView
+    private var textView: EditorTextView? {
+        control as? EditorTextView
     }
 
-    var _styled: (NSTextStorage, NSRange)? {
-        textView.map { ($0.textStorage, $0.selectedRange) }
+    var _selection: (String, NSRange)? {
+        textView.map { ($0.textStorage.string, $0.selectedRange) }
     }
 
-    func _styling(_ range: NSRange, _ body: () -> Void) {
-        guard let storage = textView?.textStorage else { return }
-        _undoable(storage.attributedSubstring(from: range), at: range)
-        body()
-        _resize()
+    func _restyle(_ range: NSRange, _ change: (TextAttributes) -> TextAttributes) {
+        guard let textView else { return }
+        let zoom = box.zoom
+        textView.restyle(range) {
+            textView.textStorage.restyle(range) { change($0.scaled(by: 1 / zoom)).scaled(by: zoom) }
+        }
     }
 
     func _focus(selecting: Bool) {
@@ -125,6 +127,7 @@ extension InlineEditor: UITextViewDelegate, UITextFieldDelegate {
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
+        self.textView?.retype()
         onSelect?()
     }
 
@@ -159,39 +162,21 @@ extension InlineEditor: UITextViewDelegate, UITextFieldDelegate {
     @objc private func _edited() {
         _resize()
     }
-
-    private func _undoable(_ old: NSAttributedString, at range: NSRange) {
-        typingUndo.registerUndo(withTarget: self) { editor in
-            guard let storage = editor.textView?.textStorage, NSMaxRange(range) <= storage.length else { return }
-            editor._undoable(storage.attributedSubstring(from: range), at: range)
-            storage.beginEditing()
-            old.enumerateAttributes(in: NSRange(location: 0, length: old.length)) { attrs, run, _ in
-                storage.setAttributes(attrs, range: NSRange(location: range.location + run.location, length: run.length))
-            }
-            storage.endEditing()
-            editor._resize()
-            editor.onSelect?()
-        }
-    }
 }
 
-final class ScaledBox: UIView {
-    var base: CGSize
+@MainActor
+protocol Zoomable: AnyObject {
+    func zoom(from old: CGFloat, to new: CGFloat)
+}
+
+class EditorHost: UIView {
     var undo: UndoManager?
-    var onKey: ((KeyCommand) -> Bool)?
-    private let content: UIView
-    private let font: UIFont
+    private var keys: [UIKeyCommand]?
+    private var onKey: ((KeyCommand) -> Void)?
 
-    init(content: UIView, base: CGSize, font: UIFont) {
-        self.content = content
-        self.base = base
-        self.font = font
-        super.init(frame: .zero)
-        addSubview(content)
-    }
-
-    required init?(coder: NSCoder) {
-        nil
+    func listen(_ keys: [KeyCommand], _ handler: @escaping (KeyCommand) -> Void) {
+        self.keys = keys.compactMap { UIKeyCommand($0, action: #selector(_key(_:))) }
+        onKey = handler
     }
 
     override var undoManager: UndoManager? {
@@ -199,29 +184,111 @@ final class ScaledBox: UIView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        guard onKey != nil else { return nil }
-        return [KeyCommand.tab, .backtab, .cancel].compactMap { UIKeyCommand($0, action: #selector(_key(_:))) }
+        keys
+    }
+
+    @objc private func _key(_ sender: UIKeyCommand) {
+        if let key = KeyCommand(sender) { onKey?(key) }
+    }
+}
+
+final class ScaledBox: EditorHost, PinchHidden {
+    private(set) var zoom: CGFloat = 1
+    private let content: UIView
+    private let font: UIFont
+
+    init(content: UIView, font: UIFont) {
+        self.content = content
+        self.font = font
+        super.init(frame: .zero)
+        addSubview(content)
+        _fit()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let zoom = bounds.size.zoom(over: base)
-        switch content {
-        case let scroll as UIScrollView:
-            scroll.bounds.size = CGSize(width: bounds.width / zoom, height: bounds.height / zoom)
-            scroll.transform = CGAffineTransform(scaleX: zoom, y: zoom)
-            scroll.center = CGPoint(x: bounds.midX, y: bounds.midY)
-            scroll._sharpen(backingScale * zoom)
-        case let control as _Fonted:
-            content.frame = bounds
-            control.font = font.resized(max(1, font.pointSize * zoom))
-        default:
-            content.frame = bounds
-        }
+        content.frame = bounds
+        guard let next = (superview as? PageHosting)?.zoom, next != zoom else { return }
+        let old = zoom
+        zoom = next
+        (content as? Zoomable)?.zoom(from: old, to: next)
+        _fit()
     }
 
-    @objc private func _key(_ sender: UIKeyCommand) {
-        if let key = KeyCommand(sender) { _ = onKey?(key) }
+    private func _fit() {
+        (content as? _Fonted)?.font = font.resized(max(1, font.pointSize * zoom))
+    }
+}
+
+final class EditorTextView: UITextView, Zoomable {
+    private var typed: TextAttributes?
+
+    override var undoManager: UndoManager? {
+        (superview as? EditorHost)?.undo ?? super.undoManager
+    }
+
+    func adopt(_ typing: TextAttributes) {
+        typed = typing
+        typingAttributes = typing
+        guard textStorage.length == 0 else { return }
+        font = typing[.font] as? UIFont
+        textColor = typing[.foregroundColor] as? UIColor
+        textAlignment = (typing[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .natural
+    }
+
+    func retype() {
+        if textStorage.length == 0, let typed { typingAttributes = typed }
+    }
+
+    func restyle(_ range: NSRange, _ body: () -> Void) {
+        _record(range)
+        body()
+        changed()
+    }
+
+    func changed() {
+        if textStorage.length == 0 { adopt(typingAttributes) }
+        delegate?.textViewDidChange?(self)
+    }
+
+    func rescale(by factor: CGFloat) {
+        textStorage.restyle(NSRange(location: 0, length: textStorage.length)) { $0.scaled(by: factor) }
+        let typing = typingAttributes.scaled(by: factor)
+        typed = typed?.scaled(by: factor)
+        if textStorage.length == 0, let font { self.font = font.withSize(font.pointSize * factor) }
+        typingAttributes = typing
+        let inset = textContainerInset
+        textContainerInset = UIEdgeInsets(
+            top: inset.top * factor,
+            left: inset.left * factor,
+            bottom: inset.bottom * factor,
+            right: inset.right * factor
+        )
+        undoManager?.removeAllActions()
+    }
+
+    func zoom(from old: CGFloat, to new: CGFloat) {
+        rescale(by: new / old)
+    }
+
+    private func _record(_ range: NSRange) {
+        let old = textStorage.attributedSubstring(from: range)
+        undoManager?.registerUndo(withTarget: self) { view in
+            let storage = view.textStorage
+            guard NSMaxRange(range) <= storage.length else { return }
+            view._record(range)
+            storage.beginEditing()
+            old.enumerateAttributes(in: NSRange(location: 0, length: old.length)) { attrs, run, _ in
+                storage.setAttributes(attrs, range: NSRange(location: range.location + run.location, length: run.length))
+            }
+            storage.endEditing()
+            view.changed()
+            view.delegate?.textViewDidChangeSelection?(view)
+        }
     }
 }
 
@@ -232,15 +299,9 @@ private protocol _Fonted: AnyObject {
 
 extension UITextField: _Fonted {}
 
-private final class _TextView: UITextView {
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        subviews.forEach { $0._sharpen(contentScaleFactor) }
-    }
-}
-
 private final class _Combo: UIButton, _Fonted {
     var onPick: ((Int) -> Void)?
+    var accessory: UIView?
     var font: UIFont? {
         didSet { _restyle() }
     }
@@ -268,6 +329,14 @@ private final class _Combo: UIButton, _Fonted {
 
     required init?(coder: NSCoder) {
         nil
+    }
+
+    override var canBecomeFirstResponder: Bool {
+        true
+    }
+
+    override var inputAccessoryView: UIView? {
+        accessory
     }
 
     var choice: String {
@@ -298,13 +367,6 @@ private final class _Combo: UIButton, _Fonted {
             return out
         }
         configuration?.preferredSymbolConfigurationForImage = font.map { UIImage.SymbolConfiguration(font: $0, scale: .small) }
-    }
-}
-
-private extension UIView {
-    func _sharpen(_ scale: CGFloat) {
-        contentScaleFactor = scale
-        subviews.forEach { $0._sharpen(scale) }
     }
 }
 #endif

@@ -31,6 +31,7 @@ final class DocumentSearch: ObservableObject {
     private var terms: [String] = []
     private var marks: [Int: [CGRect]] = [:]
     private var task: Task<Void, Never>?
+    private var texts: (revision: Int, pages: PageTexts)?
 
     func run(_ terms: [String]) {
         task?.cancel()
@@ -40,7 +41,10 @@ final class DocumentSearch: ObservableObject {
         self.terms = terms
         isSearching = editor != nil && !terms.isEmpty
         guard let editor, isSearching else { return }
-        let found = SearchEngine.hits(in: editor.store.data(), password: editor.doc.password, terms: terms)
+        let revision = editor.store.revision
+        let pages = texts.flatMap { $0.revision == revision ? $0.pages : nil } ?? PageTexts()
+        texts = (revision, pages)
+        let found = SearchEngine.hits(in: editor.store.data(), password: editor.doc.password, terms: terms, texts: pages)
         task = Task { [weak self] in
             for await batch in found where !Task.isCancelled {
                 self?._add(batch)

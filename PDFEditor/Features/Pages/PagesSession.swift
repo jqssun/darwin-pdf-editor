@@ -26,7 +26,7 @@ final class PagesSession: ObservableObject, EditorSession {
         self.editor = editor
         splitter = SplitTool(cuts: PageAnalysis(ContentDetector.splitCut) { [weak editor] page in
             guard let editor, let index = page.index else { return }
-            editor.redraw(page: index)
+            editor.preview(page: index)
         })
     }
 

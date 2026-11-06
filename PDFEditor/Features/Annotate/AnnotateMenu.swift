@@ -23,8 +23,8 @@ enum AnnotateMenu {
     }
 
     static var arrange: MenuNode {
-        .feed(String(localized: "Arrange")) {
-            guard let editor = ReaderController.main?.model.editor else { return [] }
+        .feed(String(localized: "Arrange")) { owner in
+            guard let editor = ReaderController.of(owner)?.model.editor else { return [] }
             return Arrange.items(for: editor.tool === editor.pointer ? editor.pointer.selection : [], editor: editor)
         }
     }

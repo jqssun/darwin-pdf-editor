@@ -85,7 +85,7 @@ struct ContentTextBlock {
                     text: glyph.text
                 )
                 fonts[key] = font
-                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: glyph.color.ns]
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: glyph.color.platform]
                 if offset > 0 {
                     let previous = line.glyphs[offset - 1]
                     let gap = glyph.frame(back).minX - previous.frame(back).maxX

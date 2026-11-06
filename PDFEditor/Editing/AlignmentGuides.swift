@@ -69,6 +69,9 @@ final class AlignmentGuides {
     private var pending = false
     private var periodic = false
     private var timer: Timer?
+    #if os(iOS)
+    private let haptic: UIFeedbackGenerator
+    #endif
 
     init?(_ selection: [Annot], on page: Page, index: Int, host: PageHosting) {
         let union = selection.reduce(CGRect.null) { $0.union($1.rect) }
@@ -88,6 +91,14 @@ final class AlignmentGuides {
             axes[1].guides.append(Guide(window: spot.y, page: swapped ? mid.x : mid.y))
         }
         guard !axes[0].guides.isEmpty else { return nil }
+        #if os(iOS)
+        if #available(iOS 17.5, *), let view = host as? UIView {
+            haptic = UICanvasFeedbackGenerator(view: view)
+        } else {
+            haptic = UIImpactFeedbackGenerator(style: .light)
+        }
+        haptic.prepare()
+        #endif
     }
 
     func snap(_ point: CGPoint, event: PointerEvent) -> CGPoint {
@@ -205,10 +216,10 @@ final class AlignmentGuides {
         #if os(macOS)
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         #else
-        if #available(iOS 17.5, *), let view = host as? UIView {
-            UICanvasFeedbackGenerator(view: view).alignmentOccurred(at: view.convert(location, from: nil))
+        if #available(iOS 17.5, *), let canvas = haptic as? UICanvasFeedbackGenerator, let view = host as? UIView {
+            canvas.alignmentOccurred(at: view.convert(location, from: nil))
         } else {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            (haptic as? UIImpactFeedbackGenerator)?.impactOccurred()
         }
         #endif
     }

@@ -36,7 +36,7 @@ final class PolygonTool: VertexTool, AnnotatingTool {
     }
 
     override var tint: PlatformColor {
-        settings[shape.params].color.ns
+        settings[shape.params].color.platform
     }
 
     private var _closed: Bool {
@@ -61,7 +61,12 @@ final class PolygonTool: VertexTool, AnnotatingTool {
             params.prepare(context)
             context.setLineJoin(.round)
             let path = Cloud.polygon(vertices, closed: false, width: params.width, intensity: _closed ? params.cloud : nil)
-            context.paint(path, fill: _closed ? params.fill.ns : nil, hatch: _closed ? params.hatch : nil, stroke: params.color.ns)
+            context.paint(
+                path,
+                fill: _closed ? params.fill.platform : nil,
+                hatch: _closed ? params.hatch : nil,
+                stroke: params.color.platform
+            )
             context.restoreGState()
         }
         super.draw(on: page, zoom: zoom, in: context)

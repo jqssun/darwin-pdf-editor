@@ -6,17 +6,13 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum SignatureEditorPanel {
-    static func run(editing: (any Signature)? = nil, completion: @escaping (any Signature) -> Void) {
-        var sheet: SheetHandle?
-        let view = SignatureEditor(editing: editing) { result in
-            sheet?.close()
-            result.map(completion)
+    static func run(editing: (any Signature)? = nil, on presenter: Presenter?, completion: @escaping (any Signature) -> Void) {
+        Sheet.present(on: presenter) { close in
+            SignatureEditor(editing: editing, presenter: presenter) { result in
+                close()
+                result.map(completion)
+            }
         }
-        #if os(macOS)
-        sheet = Sheet.show(view, on: NSApp.mainWindow)
-        #else
-        sheet = Sheet.show(view)
-        #endif
     }
 }
 
@@ -35,11 +31,19 @@ enum SignatureFonts {
 
 @MainActor
 final class InkDraft: ObservableObject {
+    enum Input: Hashable {
+        case keyboard, trackpad, draw
+    }
+
     let canvas = InkCanvas()
     @Published var isEmpty = true
-    #if os(macOS)
-    @Published var tracking = false
-    #endif
+    @Published var input = Input.draw {
+        didSet {
+            #if os(macOS)
+            canvas.setTrackpad(input == .trackpad)
+            #endif
+        }
+    }
 
     init() {
         canvas.onChange = { [weak self] in
@@ -48,7 +52,7 @@ final class InkDraft: ObservableObject {
         }
         #if os(macOS)
         canvas.onTrackpadEnd = { [weak self] in
-            self?.tracking = false
+            self?.input = .draw
         }
         #endif
     }
@@ -73,30 +77,32 @@ struct InkCanvasView: PlatformViewRepresentable {
 }
 
 struct SignatureEditor: View {
-    enum Input: Hashable {
-        case keyboard, trackpad, draw
-    }
-
     let editing: (any Signature)?
+    let presenter: Presenter?
     let finish: ((any Signature)?) -> Void
-    @State private var input = Input.draw
     @State private var name = ""
     @State private var font = SignatureFonts.names[0]
     @State private var color = RGBA.black
     @State private var image: CGImage?
     @StateObject private var draft = InkDraft()
+    @State private var source = PopoverAnchor()
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text(editing == nil ? "Create new signature" : "Edit Signature")
-                .font(.headline)
-            Picker("Input", selection: $input) {
-                Text("Keyboard").tag(Input.keyboard)
+        Dialog(
+            editing == nil ? String(localized: "Create new signature") : String(localized: "Edit Signature"),
+            confirm: "Create",
+            enabled: _result() != nil,
+            alignment: .center,
+            onCancel: { finish(nil) },
+            onConfirm: { finish(_result()) }
+        ) {
+            Picker("Input", selection: $draft.input) {
+                Text("Keyboard").tag(InkDraft.Input.keyboard)
                 #if os(macOS)
-                Text("Trackpad").tag(Input.trackpad)
-                Text("Mouse").tag(Input.draw)
+                Text("Trackpad").tag(InkDraft.Input.trackpad)
+                Text("Mouse").tag(InkDraft.Input.draw)
                 #else
-                Text("Draw").tag(Input.draw)
+                Text("Draw").tag(InkDraft.Input.draw)
                 #endif
             }
             .pickerStyle(.segmented)
@@ -107,62 +113,39 @@ struct SignatureEditor: View {
                 .frame(height: 180)
                 .background(Color.white)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Self._edge))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separatorEdge))
                 .onDrop(of: [.image, .fileURL], isTargeted: nil, perform: _drop)
-            if image == nil, input != .keyboard, draft.isEmpty {
+            if image == nil, draft.input != .keyboard, draft.isEmpty {
                 VStack(spacing: 4) {
                     Text("Drag and drop image to create a new signature\nor")
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                     Button("Open Image", action: _openImage)
+                        .popoverAnchor(source)
                 }
             }
-            HStack {
-                if image == nil {
-                    ColorWell(color: Binding(get: { color }, set: {
-                        color = $0
-                        draft.canvas.color = $0.ns
-                    }))
-                    .help("Color")
-                }
-                if input == .keyboard, image == nil {
-                    MenuPicker("Font", selection: $font) {
-                        ForEach(SignatureFonts.names, id: \.self) { name in
-                            Text(SignatureFonts.title(name)).tag(name)
-                        }
+        } bar: { buttons in
+            if image == nil {
+                ColorWell(color: Binding(get: { color }, set: {
+                    color = $0
+                    draft.canvas.color = $0.platform
+                }))
+                .help("Color")
+            }
+            if draft.input == .keyboard, image == nil {
+                MenuPicker("Font", selection: $font) {
+                    ForEach(SignatureFonts.names, id: \.self) { name in
+                        Text(SignatureFonts.title(name)).tag(name)
                     }
-                    .frame(width: 200)
                 }
-                Spacer()
-                Button("Clear", action: _clear)
-                Button("Cancel") { finish(nil) }
-                    .keyboardShortcut(.cancelAction)
-                Button("Create") { finish(_result()) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(_result() == nil)
+                .frame(width: 200)
             }
+            Spacer()
+            Button("Clear", action: _clear)
+            buttons.cancel
+            buttons.confirm
         }
-        .padding(20)
         .onAppear(perform: _load)
-        #if os(macOS)
-            .onChange(of: input) { next in
-                draft.tracking = next == .trackpad
-            }
-            .onChange(of: draft.tracking) { on in
-                draft.canvas.setTrackpad(on)
-                if !on, input == .trackpad {
-                    input = .draw
-                }
-            }
-        #endif
-    }
-
-    private static var _edge: some ShapeStyle {
-        #if os(macOS)
-        .separator
-        #else
-        Color.separator
-        #endif
     }
 
     @ViewBuilder private var pad: some View {
@@ -171,7 +154,7 @@ struct SignatureEditor: View {
                 .resizable()
                 .scaledToFit()
                 .padding(8)
-        } else if input == .keyboard {
+        } else if draft.input == .keyboard {
             TextField("Type your name", text: $name)
                 .textFieldStyle(.plain)
                 .font(.custom(font, size: 36))
@@ -181,7 +164,7 @@ struct SignatureEditor: View {
         } else {
             ZStack(alignment: .bottom) {
                 InkCanvasView(draft: draft)
-                if input == .trackpad {
+                if draft.input == .trackpad {
                     Text("Press any key when finished")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -196,9 +179,9 @@ struct SignatureEditor: View {
         if let image {
             return ImageSignature(image: image, uid: uid)
         }
-        if input == .keyboard {
+        if draft.input == .keyboard {
             let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : TextSignature(name: text, fontName: font, color: color.ns, uid: uid)
+            return text.isEmpty ? nil : TextSignature(name: text, fontName: font, color: color.platform, uid: uid)
         }
         guard !draft.isEmpty, let ink = draft.canvas.signature() else { return nil }
         return InkSignature(paths: ink.paths, size: ink.size, color: ink.color, uid: uid)
@@ -213,25 +196,23 @@ struct SignatureEditor: View {
     private func _load() {
         switch editing {
         case let text as TextSignature:
-            input = .keyboard
+            draft.input = .keyboard
             name = text.name
             font = text.fontName
             color = RGBA(text.color)
         case let picture as ImageSignature:
             image = picture.image
         case let ink as InkSignature:
-            DispatchQueue.main.async {
-                draft.canvas.load(ink)
-            }
             color = RGBA(ink.color)
         default:
             break
         }
-        draft.canvas.color = color.ns
+        draft.canvas.color = color.platform
+        if let ink = editing as? InkSignature { draft.canvas.load(ink) }
     }
 
     private func _openImage() {
-        Task { image = await ImagePicker.image()?.bitmap }
+        Task { image = await ImagePicker.image(on: presenter, from: source.view, rect: source.view?.bounds)?.bitmap }
     }
 
     private func _drop(_ providers: [NSItemProvider]) -> Bool {

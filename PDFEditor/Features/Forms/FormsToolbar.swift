@@ -6,7 +6,8 @@ struct FormsToolbar: View {
 
     var body: some View {
         ForEach(FormsTool.allCases) { tool in
-            ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
+            let button = ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
+            if tool == .signature { button.popoverAnchor(session.anchor) } else { button }
         }
     }
 }

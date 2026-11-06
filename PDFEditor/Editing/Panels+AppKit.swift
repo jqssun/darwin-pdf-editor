@@ -13,8 +13,14 @@ enum Modal {
     }
 }
 
+extension NSView {
+    var presenter: Presenter? {
+        window
+    }
+}
+
 extension Sheet {
-    static func show(_ content: some View, on window: NSWindow? = NSApp.keyWindow ?? NSApp.mainWindow) -> SheetHandle {
+    static func show(_ content: some View, on window: Presenter?) -> SheetHandle {
         let sheet = NSWindow(contentViewController: NSHostingController(rootView: content))
         if let window {
             window.beginSheet(sheet)
@@ -33,18 +39,45 @@ extension Sheet {
 }
 
 extension Popover {
-    static func show(_ content: (@escaping () -> Void) -> some View) {
-        guard let window = NSApp.keyWindow, let view = window.contentView else { return }
+    static func show(from view: NSView, rect: CGRect?, _ content: (@escaping () -> Void) -> some View) {
+        guard view.window != nil else { return }
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: content { [weak popover] in popover?.close() })
-        let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        popover.show(relativeTo: CGRect(x: point.x - 1, y: point.y - 1, width: 2, height: 2), of: view, preferredEdge: .minY)
+        let rect = rect ?? CGRect(x: view.bounds.midX - 1, y: view.bounds.midY - 1, width: 2, height: 2)
+        popover.show(relativeTo: rect, of: view, preferredEdge: view.isFlipped ? .maxY : .minY)
+    }
+}
+
+struct _AnchorView: NSViewRepresentable {
+    let anchor: PopoverAnchor
+
+    func makeNSView(context: Context) -> NSView {
+        let view = _Passthrough()
+        anchor.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        anchor.view = view
+    }
+}
+
+private final class _Passthrough: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
     }
 }
 
 extension ImagePicker {
-    static func urls(message: String? = nil, prompt: String? = nil, multiple: Bool = false) async -> [URL] {
+    static func urls(
+        message: String? = nil,
+        prompt: String? = nil,
+        multiple: Bool = false,
+        on presenter: Presenter?,
+        from view: NSView? = nil,
+        rect: CGRect? = nil
+    ) async -> [URL] {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = multiple
@@ -54,13 +87,14 @@ extension ImagePicker {
     }
 }
 
-extension Alert {
+extension AlertPanel {
     static func show(
         _ message: String,
         info: String = "",
         buttons: [String] = [],
         style: AlertStyle = .warning,
-        suppressible: Bool = false
+        suppressible: Bool = false,
+        on window: Presenter?
     ) async -> (index: Int, suppressed: Bool) {
         let alert = NSAlert()
         alert.messageText = message
@@ -68,7 +102,7 @@ extension Alert {
         alert.alertStyle = NSAlert.Style(style)
         buttons.forEach { alert.addButton(withTitle: $0) }
         alert.showsSuppressionButton = suppressible
-        let response = if let window = NSApp.keyWindow, window.attachedSheet == nil {
+        let response = if let window, window.attachedSheet == nil {
             await alert.beginSheetModal(for: window)
         } else {
             await Modal.run { alert.runModal() }
@@ -88,7 +122,7 @@ extension NSAlert.Style {
 }
 
 extension PasswordPrompt {
-    static func ask(_ name: String, sheet: Bool = true) async -> String? {
+    static func ask(_ name: String, on window: Presenter?) async -> String? {
         let alert = NSAlert()
         alert.messageText = _title(name)
         alert.informativeText = _info
@@ -97,7 +131,7 @@ extension PasswordPrompt {
         alert.addButton(withTitle: String(localized: "OK"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.window.initialFirstResponder = field
-        let response = if sheet, let window = NSApp.mainWindow {
+        let response = if let window {
             await alert.beginSheetModal(for: window)
         } else {
             await Modal.run { alert.runModal() }

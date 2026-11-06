@@ -10,6 +10,7 @@ final class Doc {
     private var parents: [Int: Int] = [:]
     private var owners: (revision: Int, map: [Int: Int])?
     private var marked: (revision: Int, pages: [Int])?
+    var labeled: PageLabels?
 
     init(store: PDFStore, password: String = "") {
         self.store = store

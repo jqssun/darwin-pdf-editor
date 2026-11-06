@@ -1,8 +1,3 @@
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
 @preconcurrency import JavaScriptCore
 
 extension FormScripts {
@@ -205,13 +200,7 @@ extension FormScripts {
     }
 
     func docProperty(_ prop: String) -> JSValue {
-        #if os(macOS)
-        let url = (editor?.host as? NSView)?.window.flatMap { NSDocumentController.shared.document(for: $0)?.fileURL }
-        #else
-        let url = (editor?.host as? UIView).flatMap { view in
-            sequence(first: view as UIResponder, next: \.next).lazy.compactMap { $0 as? ReaderController }.first
-        }?.model.fileURL
-        #endif
+        let url = editor?.model?.fileURL
         let values: [String: Any] = [
             "calculate": calculate, "documentFileName": url?.lastPathComponent ?? "", "external": false,
             "numPages": doc.pageCount, "pageNum": currentPage, "numFields": names.count, "URL": url?.absoluteString ?? ""

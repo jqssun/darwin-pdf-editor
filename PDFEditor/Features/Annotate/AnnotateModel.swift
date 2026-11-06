@@ -204,7 +204,7 @@ enum NoteIcon: String, CaseIterable {
     }
 
     func swatch(_ color: RGBA) -> PlatformImage {
-        .drawn(CGSize(width: 16, height: 16)) { Self.drawer(rawValue, in: $1, color: color.ns)($0) }
+        .drawn(CGSize(width: 16, height: 16)) { Self.drawer(rawValue, in: $1, color: color.platform)($0) }
     }
 }
 
@@ -215,7 +215,7 @@ extension RGBA {
         self.init(rgb.redComponent * 255, rgb.greenComponent * 255, rgb.blueComponent * 255, rgb.alphaComponent * 255)
     }
 
-    var ns: NSColor {
+    var platform: NSColor {
         NSColor(deviceRed: r, green: g, blue: b, alpha: a)
     }
     #else
@@ -225,7 +225,7 @@ extension RGBA {
         self.init(c[0] * 255, c[1] * 255, c[2] * 255, c[3] * 255)
     }
 
-    var ns: UIColor {
+    var platform: UIColor {
         UIColor(red: r, green: g, blue: b, alpha: a)
     }
     #endif
@@ -319,7 +319,7 @@ struct ToolParams: Codable, Equatable {
     static let widths: [Double] = [1, 3, 6, 9, 12, 15, 18]
     static let opacities: [Double] = [0.25, 0.5, 0.75, 1]
 
-    var nsFont: PlatformFont {
+    var platformFont: PlatformFont {
         PlatformFont.member(of: font, size: fontSize, bold: bold, italic: italic)
             ?? PlatformFont(name: font, size: fontSize) ?? .systemFont(ofSize: fontSize)
     }

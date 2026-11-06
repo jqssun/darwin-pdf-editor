@@ -79,7 +79,7 @@ class VertexTool: PageTool, ObservableObject {
         page = hit.page
         index = hit.index
         vertices = [_snap(hit)]
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
@@ -91,7 +91,7 @@ class VertexTool: PageTool, ObservableObject {
             vertices.append(point)
             dragging = true
         }
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
@@ -115,7 +115,7 @@ class VertexTool: PageTool, ObservableObject {
             }
             complete(editor: editor)
         }
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
@@ -140,13 +140,19 @@ class VertexTool: PageTool, ObservableObject {
         vertices = []
         page = nil
         dragging = false
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func deactivate(editor: DocumentEditor) {
-        if page != nil {
-            cancel(editor: editor)
-        }
+        guard page != nil else { return }
+        #if os(iOS)
+        if canComplete { return complete(editor: editor) }
+        #endif
+        cancel(editor: editor)
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .decor && page == self.page && !vertices.isEmpty
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
@@ -177,7 +183,7 @@ class VertexTool: PageTool, ObservableObject {
             let now = tool.vertices
             tool.vertices = old
             tool._record(from: now, editor: editor)
-            editor.redraw(page: tool.index)
+            editor.preview(page: tool.index)
         }
         if grouped { undo.endUndoGrouping() }
     }

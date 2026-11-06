@@ -93,7 +93,7 @@ struct StampStyle: Codable, Hashable {
         if let start, let end, start.visible || end.visible,
            let gradient = CGGradient(
                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-               colors: [start.ns.cgColor, end.ns.cgColor] as CFArray,
+               colors: [start.platform.cgColor, end.platform.cgColor] as CFArray,
                locations: [0, 1]
            )
         {
@@ -108,7 +108,7 @@ struct StampStyle: Codable, Hashable {
         }
         context.restoreGState()
         if let border, border.visible {
-            context.setStrokeColor(border.ns.cgColor)
+            context.setStrokeColor(border.platform.cgColor)
             context.setLineWidth(stroke)
             context.addPath(path)
             context.strokePath()
@@ -116,7 +116,7 @@ struct StampStyle: Codable, Hashable {
         let lines = zip(lines(at: moment), _fonts(height: rect.height)).map { FreeTextLayout.line(
             $0,
             font: $1,
-            color: (textColor ?? .white).ns
+            color: (textColor ?? .white).platform
         ) }
         let metrics = lines.map { line in
             var ascent: CGFloat = 0, descent: CGFloat = 0
@@ -329,10 +329,6 @@ final class StampTool: AnnotatingTool {
 
     var cursor: Cursor {
         .crosshair
-    }
-
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {}

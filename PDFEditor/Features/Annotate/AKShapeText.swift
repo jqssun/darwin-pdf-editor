@@ -79,18 +79,11 @@ enum AKShapeText {
         )
     }
 
-    nonisolated static func rtf(_ text: NSAttributedString) -> Data? {
-        try? text.data(
-            from: NSRange(location: 0, length: text.length),
-            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
-        )
-    }
-
     static func write(_ string: String, into model: inout AKAnnotation) {
         let current = text(of: model)
         let attrs = current.flatMap { $0.length > 0 ? $0.attributes(at: 0, effectiveRange: nil) : nil } ?? typing(of: model)
         let text = NSAttributedString(string: string, attributes: attrs)
-        model["annotationTextRTF"] = string.isEmpty ? nil : rtf(text).map { .data($0) }
+        model["annotationTextRTF"] = string.isEmpty ? nil : text.rtf.map { .data($0) }
         model["attributedString"] = string.isEmpty ? nil : .object(text)
     }
 
@@ -105,7 +98,7 @@ enum AKShapeText {
         let scale = model.scale
         let text = NSMutableAttributedString(attributedString: _scaled(raw, by: scale))
         if let color = model.color("foregroundColorSDR") {
-            text.addAttribute(.foregroundColor, value: color.ns, range: NSRange(location: 0, length: text.length))
+            text.addAttribute(.foregroundColor, value: color.platform, range: NSRange(location: 0, length: text.length))
         }
         let rectangular = kind != .arrow
         let rect = model.rectangle
@@ -249,15 +242,7 @@ enum AKShapeText {
         path.addPath(shape)
         path.addRect(box.insetBy(dx: -1000, dy: -1000))
         var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -origin.x, ty: origin.y + height)
-        let placed = path.copy(using: &flip) ?? path
-        #if os(macOS)
-        let out = NSBezierPath(path: placed)
-        out.windingRule = .evenOdd
-        #else
-        let out = UIBezierPath(cgPath: placed)
-        out.usesEvenOddFillRule = true
-        #endif
-        return out
+        return PlatformBezierPath(evenOdd: path.copy(using: &flip) ?? path)
     }
 
     @discardableResult
@@ -299,6 +284,11 @@ enum AKShapeText {
 
 #if os(macOS)
 extension NSBezierPath {
+    convenience init(evenOdd path: CGPath) {
+        self.init(path: path)
+        windingRule = .evenOdd
+    }
+
     convenience init(path: CGPath) {
         if #available(macOS 14, *) {
             self.init(cgPath: path)
@@ -329,6 +319,13 @@ extension NSBezierPath {
                 break
             }
         }
+    }
+}
+#else
+extension UIBezierPath {
+    convenience init(evenOdd path: CGPath) {
+        self.init(cgPath: path)
+        usesEvenOddFillRule = true
     }
 }
 #endif

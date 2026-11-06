@@ -6,6 +6,10 @@ import UIKit
 #endif
 
 extension DocumentScrollView {
+    var host: DocumentView? {
+        documentView as? DocumentView
+    }
+
     var viewportSize: CGSize {
         _inset(bounds.size)
     }
@@ -29,44 +33,8 @@ extension DocumentScrollView {
 
     static func reader() -> DocumentScrollView {
         let scroll = DocumentScrollView()
-        #if os(macOS)
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        #endif
         scroll.backgroundColor = Theme.current.gap
-        let document = DocumentView(frame: .zero)
-        scroll.documentView = document
-        scroll.onViewportChange = { [weak document] in
-            document?.viewportChanged()
-        }
-        scroll.onMagnifyStart = { [weak document] in
-            document?.model?.cancelFit()
-            #if os(iOS)
-            document?.touch.selection.hide()
-            #endif
-        }
-        scroll.onMagnifyEnd = { [weak document] in
-            document?.magnifyEnded()
-        }
-        scroll.onDragStart = { [weak document] in
-            document?.dragStarted()
-        }
-        scroll.onMoveEnd = { [weak document] in
-            document?.viewportChanged()
-        }
-        #if os(macOS)
-        scroll.onSmartMagnify = { [weak document] point in
-            document?.smartMagnify(at: point)
-        }
-        scroll.onWheel = { [weak document] in
-            document?.turnPage(with: $0) == true
-        }
-        #else
-        scroll.onSwipe = { [weak document] in
-            document?.turnPage(by: $0) == true
-        }
-        #endif
+        scroll.documentView = DocumentView(frame: .zero)
         return scroll
     }
 }

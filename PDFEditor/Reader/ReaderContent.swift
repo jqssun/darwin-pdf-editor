@@ -7,10 +7,8 @@ extension ReaderContentController {
 
     func sync() {
         guard isViewLoaded else { return }
-        if model.editor !== editor || model.contactSheet != sheet {
-            editor = model.editor
-            sheet = model.contactSheet
-            bar.rootView = ModeBar(model: model, editor: editor, sheet: sheet)
+        if bar.rootView.editor !== model.editor || bar.rootView.sheet != model.contactSheet {
+            bar.rootView = ModeBar(model: model, editor: model.editor, sheet: model.contactSheet)
         }
         if model.file == nil {
             grid = nil

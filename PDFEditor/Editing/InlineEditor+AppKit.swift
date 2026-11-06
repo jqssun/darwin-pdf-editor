@@ -77,14 +77,13 @@ extension InlineEditor: NSComboBoxDelegate, NSTextViewDelegate {
         (control as? NSScrollView)?.documentView as? NSTextView
     }
 
-    var _styled: (NSTextStorage, NSRange)? {
-        guard let textView, let storage = textView.textStorage else { return nil }
-        return (storage, textView.selectedRange())
+    var _selection: (String, NSRange)? {
+        textView.map { ($0.string, $0.selectedRange()) }
     }
 
-    func _styling(_ range: NSRange, _ body: () -> Void) {
-        guard let textView, textView.shouldChangeText(in: range, replacementString: nil) else { return }
-        body()
+    func _restyle(_ range: NSRange, _ change: (TextAttributes) -> TextAttributes) {
+        guard let textView, let storage = textView.textStorage, textView.shouldChangeText(in: range, replacementString: nil) else { return }
+        storage.restyle(range, change)
         textView.didChangeText()
     }
 
@@ -233,13 +232,11 @@ private final class KeystrokeFormatter: Formatter {
 }
 
 final class ScaledBox: NSView {
-    var base: CGSize
     private let content: NSView
     private let font: NSFont
 
-    init(content: NSView, base: CGSize, font: NSFont) {
+    init(content: NSView, font: NSFont) {
         self.content = content
-        self.base = base
         self.font = font
         super.init(frame: .zero)
         addSubview(content)
@@ -257,7 +254,7 @@ final class ScaledBox: NSView {
         let scrolled = (content as? NSScrollView)?.contentView.bounds.origin ?? .zero
         super.setFrameSize(size)
         content.frame = bounds
-        let zoom = size.zoom(over: base)
+        let zoom = (superview as? PageHosting)?.zoom ?? 1
         switch content {
         case let control as NSControl:
             control.font = font.resized(max(1, font.pointSize * zoom))

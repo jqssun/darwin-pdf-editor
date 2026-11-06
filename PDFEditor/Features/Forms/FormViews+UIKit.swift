@@ -81,14 +81,14 @@ final class FocusRing: KeyView {
 }
 
 extension UIToolbar {
-    static func fields(send: @escaping (KeyCommand) -> Void, done: @escaping () -> Void) -> UIToolbar {
+    static func fields(move: @escaping (Int) -> Void, done: @escaping () -> Void) -> UIToolbar {
         let bar = UIToolbar()
         bar.items = [
             UIBarButtonItem(primaryAction: UIAction(title: String(localized: "Previous"), image: UIImage(systemName: "chevron.up")) { _ in
-                send(.backtab)
+                move(-1)
             }),
             UIBarButtonItem(primaryAction: UIAction(title: String(localized: "Next"), image: UIImage(systemName: "chevron.down")) { _ in
-                send(.tab)
+                move(1)
             }),
             .flexibleSpace(),
             UIBarButtonItem(systemItem: .done, primaryAction: UIAction { _ in done() })

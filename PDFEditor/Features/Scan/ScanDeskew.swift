@@ -1,10 +1,9 @@
 import CoreImage
 import Foundation
-#if os(iOS)
-import UIKit
-#endif
 
 enum ScanDeskew {
+    private static let context = CIContext()
+
     static func straighten(_ bitmap: ScanBitmap) -> ScanBitmap {
         guard let gray = bitmap.gray, let angle = angle(of: gray), angle != 0, let image = bitmap.image,
               let rotated = _rotate(image, by: Double(angle)), let result = ScanBitmap(rotated, gray: bitmap.isGray, paper: true)
@@ -159,25 +158,14 @@ enum ScanDeskew {
 
     private static func _rotate(_ image: CGImage, by angle: Double) -> CGImage? {
         let input = CIImage(cgImage: image)
-        #if os(macOS)
-        let transform = NSAffineTransform()
-        transform.rotate(byRadians: angle)
-        #else
-        let transform = NSValue(cgAffineTransform: CGAffineTransform(rotationAngle: angle))
-        #endif
-        guard let turn = CIFilter(name: "CIAffineTransform") else { return nil }
-        turn.setValue(input, forKey: kCIInputImageKey)
-        turn.setValue(transform, forKey: kCIInputTransformKey)
-        guard let rotated = turn.outputImage, let crop = CIFilter(name: "CICrop") else { return nil }
+        let rotated = input.transformed(by: CGAffineTransform(rotationAngle: angle))
         let outer = rotated.extent, inner = input.extent
-        crop.setValue(rotated, forKey: kCIInputImageKey)
-        crop.setValue(CIVector(
+        let output = rotated.cropped(to: CGRect(
             x: outer.minX + CGFloat(Int(outer.width - inner.width) / 2),
             y: outer.minY + CGFloat(Int(outer.height - inner.height) / 2),
-            z: inner.width,
-            w: inner.height
-        ), forKey: "inputRectangle")
-        guard let output = crop.outputImage else { return nil }
-        return CIContext().createCGImage(output, from: output.extent)
+            width: inner.width,
+            height: inner.height
+        ))
+        return context.createCGImage(output, from: output.extent)
     }
 }

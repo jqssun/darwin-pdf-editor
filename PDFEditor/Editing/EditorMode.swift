@@ -41,59 +41,55 @@ struct ModeToolbar: View {
 
     var body: some View {
         if let mode = sheet ? .pages : editor.mode {
-            FlowLayout { ModeTools(editor: editor, mode: mode) }
-                .toolStrip()
+            ToolStrip { ModeTools(editor: editor, mode: mode) }
         }
     }
 }
 
-extension View {
-    func toolStrip() -> some View {
-        menuStyle(.borderlessButton)
-            .frame(maxWidth: .infinity)
-            .background(.bar)
+struct ToolStrip<Content: View>: View {
+    private static var spacing: CGFloat {
+        12
     }
-}
 
-struct FlowLayout<Content: View>: View {
-    private let flow: _Flow
+    private static var inset: EdgeInsets {
+        EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+    }
+
     private let content: Content
 
-    init(
-        spacing: CGFloat = 12,
-        lineSpacing: CGFloat = 6,
-        inset: EdgeInsets = EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12),
-        @ViewBuilder content: () -> Content
-    ) {
-        flow = _Flow(spacing: spacing, lineSpacing: lineSpacing, inset: inset)
+    init(@ViewBuilder content: () -> Content) {
         self.content = content()
     }
 
     var body: some View {
-        #if os(iOS)
-        if #available(iOS 16, *) {
-            flow { content }
-        } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: flow.spacing) { content }
-                    .padding(flow.inset)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        #else
-        flow { content }
-        #endif
+        _row
+            .menuStyle(.borderlessButton)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
     }
+
+    #if os(macOS)
+    private var _row: some View {
+        _Flow(spacing: Self.spacing, lineSpacing: 6, inset: Self.inset) { content }
+    }
+    #else
+    private var _row: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Self.spacing) { content }
+                .padding(Self.inset)
+                .frame(maxHeight: .infinity)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.large)
+    }
+    #endif
 }
 
-private struct _Flow {
+#if os(macOS)
+private struct _Flow: SwiftUI.Layout {
     let spacing: CGFloat
     let lineSpacing: CGFloat
     let inset: EdgeInsets
-}
 
-@available(iOS 16, macOS 13, *)
-extension _Flow: SwiftUI.Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let lines = _lines(proposal, subviews)
         guard !lines.isEmpty else { return .zero }
@@ -139,6 +135,7 @@ extension _Flow: SwiftUI.Layout {
         return lines
     }
 }
+#endif
 
 private struct ModeTools: View {
     @ObservedObject var editor: DocumentEditor

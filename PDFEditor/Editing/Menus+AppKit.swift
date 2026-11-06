@@ -97,12 +97,24 @@ extension NSMenu {
             item.submenu = NSMenu(title: title, nodes: children)
             return item
         case let .feed(title, build):
-            return FeedItem(title, build: build)
+            return FeedItem(title) { build(NSApp.mainWindow?.windowController) }
         case let .system(item):
             return item
         case .divider:
             return .separator()
         }
+    }
+}
+
+extension MenuKey.Special {
+    var input: String {
+        let code = switch self {
+        case .pageUp: NSPageUpFunctionKey
+        case .pageDown: NSPageDownFunctionKey
+        case .upArrow: NSUpArrowFunctionKey
+        case .downArrow: NSDownArrowFunctionKey
+        }
+        return UnicodeScalar(code).map { String($0) } ?? ""
     }
 }
 

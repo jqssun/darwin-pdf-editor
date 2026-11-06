@@ -9,10 +9,9 @@ struct CropPanel: View {
         Form {
             Section("Selection") {
                 ForEach(Metric.allCases) { metric in
-                    TextField(metric.title, value: _binding(metric), format: .number.precision(.fractionLength(0 ... 2)))
+                    FormTextField(metric.title, value: _binding(metric), format: .number.precision(.fractionLength(0 ... 2)))
                         .multilineTextAlignment(.trailing)
                         .disabled(marquee.area == nil)
-                        .formLabel(metric.title)
                 }
             }
             MenuPicker("Units", selection: $unit) {

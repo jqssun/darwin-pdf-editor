@@ -38,7 +38,7 @@ final class RedactTool: PageTool {
         switch gesture {
         case let .area(start, _) where hit.index == gesturePage:
             gesture = .area(start: start, end: hit.point)
-            editor.redraw(page: gesturePage)
+            editor.preview(page: gesturePage)
         case .text:
             text.drag(hit, editor: editor)
         default:
@@ -49,7 +49,7 @@ final class RedactTool: PageTool {
     func end(_ hit: PageHit, editor: DocumentEditor) {
         let finished = gesture
         gesture = nil
-        editor.redraw(page: gesturePage)
+        editor.preview(page: gesturePage)
         switch finished {
         case let .area(start, end):
             let rect = CGRect(corners: start, end)
@@ -69,6 +69,12 @@ final class RedactTool: PageTool {
     func deactivate(editor: DocumentEditor) {
         gesture = nil
         text.deactivate(editor: editor)
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        guard layer == .decor, let index = page.index else { return false }
+        let area = if case .area = gesture { index == gesturePage } else { false }
+        return area || text.selection?.indices.contains(index) == true
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {

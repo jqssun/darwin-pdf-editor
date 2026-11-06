@@ -6,45 +6,17 @@ import UIKit
 #endif
 
 final class FindBubble: PlatformView {
-    private let image: CGImage
+    let image: CGImage
 
     init(image: CGImage, frame: CGRect) {
         self.image = image
         super.init(frame: frame)
-        #if os(macOS)
-        wantsLayer = true
-        let shadow = NSShadow()
-        shadow.shadowColor = .black.withAlphaComponent(0.35)
-        shadow.shadowBlurRadius = 3
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        self.shadow = shadow
-        #else
-        isUserInteractionEnabled = false
-        layer.contents = image
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.35
-        layer.shadowRadius = 1.5
-        layer.shadowOffset = CGSize(width: 0, height: 1)
-        #endif
+        _setUp()
     }
 
     required init?(coder: NSCoder) {
         nil
     }
-
-    #if os(macOS)
-    override var wantsUpdateLayer: Bool {
-        true
-    }
-
-    override func updateLayer() {
-        layer?.contents = image
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-    #endif
 
     static func image(_ content: CGImage, overlay: AnnotationOverlay, page: Page, rect: CGRect, scale: CGFloat) -> CGImage? {
         let bounds = CGRect(x: 0, y: 0, width: content.width, height: content.height)
@@ -76,15 +48,7 @@ final class FindBubble: PlatformView {
         layer.add(pulse, forKey: "pulse")
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            #if os(macOS)
-            await NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.3
-                self?.animator().alphaValue = 0
-            }
-            self?.removeFromSuperview()
-            #else
-            UIView.animate(withDuration: 0.3, animations: { self?.alpha = 0 }, completion: { _ in self?.removeFromSuperview() })
-            #endif
+            await self?._fade()
         }
     }
 }

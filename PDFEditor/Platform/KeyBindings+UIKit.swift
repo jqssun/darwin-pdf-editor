@@ -4,57 +4,54 @@ import UIKit
 extension KeyCommand {
     @MainActor
     init?(_ key: UIKey) {
-        let flags = KeyModifiers(key.modifierFlags)
-        guard let row = Self._keys.first(where: { $0.code == key.keyCode && $0.flags == flags }) else { return nil }
-        self = row.command
+        self.init(input: key.charactersIgnoringModifiers, flags: KeyModifiers(key.modifierFlags))
     }
 
     @MainActor
     init?(_ command: UIKeyCommand) {
-        let flags = KeyModifiers(command.modifierFlags)
-        guard let row = Self._keys.first(where: { $0.input == command.input && $0.flags == flags }) else { return nil }
+        self.init(input: command.input, flags: KeyModifiers(command.modifierFlags))
+    }
+
+    private init?(input: String?, flags: KeyModifiers) {
+        guard let row = Self._keys.first(where: { $0.input == input && $0.flags == flags }) else { return nil }
         self = row.command
     }
 
     fileprivate static let _keys = [
-        _Key(.keyboardEscape, UIKeyCommand.inputEscape, [], .cancel),
-        _Key(.keyboardReturnOrEnter, "\r", [], .newline),
-        _Key(.keypadEnter, "\r", [], .newline),
-        _Key(.keyboardTab, "\t", [], .tab),
-        _Key(.keyboardDeleteOrBackspace, UIKeyCommand.inputDelete, [], .deleteBackward),
-        _Key(.keyboardDeleteForward, "\u{7F}", [], .deleteForward),
-        _Key(.keyboardUpArrow, UIKeyCommand.inputUpArrow, [], .move(.up)),
-        _Key(.keyboardDownArrow, UIKeyCommand.inputDownArrow, [], .move(.down)),
-        _Key(.keyboardLeftArrow, UIKeyCommand.inputLeftArrow, [], .move(.left)),
-        _Key(.keyboardRightArrow, UIKeyCommand.inputRightArrow, [], .move(.right)),
-        _Key(.keyboardPageUp, UIKeyCommand.inputPageUp, [], .pageUp),
-        _Key(.keyboardPageDown, UIKeyCommand.inputPageDown, [], .pageDown),
-        _Key(.keyboardHome, UIKeyCommand.inputHome, [], .home),
-        _Key(.keyboardEnd, UIKeyCommand.inputEnd, [], .end),
-        _Key(.keyboardReturnOrEnter, "\r", .shift, .newline),
-        _Key(.keypadEnter, "\r", .shift, .newline),
-        _Key(.keyboardTab, "\t", .shift, .backtab),
-        _Key(.keyboardDeleteOrBackspace, UIKeyCommand.inputDelete, .shift, .deleteBackward),
-        _Key(.keyboardUpArrow, UIKeyCommand.inputUpArrow, .shift, .move(.up, extend: true)),
-        _Key(.keyboardDownArrow, UIKeyCommand.inputDownArrow, .shift, .move(.down, extend: true)),
-        _Key(.keyboardLeftArrow, UIKeyCommand.inputLeftArrow, .shift, .move(.left, extend: true)),
-        _Key(.keyboardRightArrow, UIKeyCommand.inputRightArrow, .shift, .move(.right, extend: true)),
-        _Key(.keyboardPageUp, UIKeyCommand.inputPageUp, .option, .pageUp),
-        _Key(.keyboardPageDown, UIKeyCommand.inputPageDown, .option, .pageDown),
-        _Key(.keyboardPeriod, ".", .command, .cancel),
-        _Key(.keyboardUpArrow, UIKeyCommand.inputUpArrow, .command, .home),
-        _Key(.keyboardDownArrow, UIKeyCommand.inputDownArrow, .command, .end)
+        _Key(UIKeyCommand.inputEscape, [], .cancel),
+        _Key("\r", [], .newline),
+        _Key("\t", [], .tab),
+        _Key(UIKeyCommand.inputDelete, [], .deleteBackward),
+        _Key("\u{7F}", [], .deleteForward),
+        _Key(UIKeyCommand.inputUpArrow, [], .move(.up)),
+        _Key(UIKeyCommand.inputDownArrow, [], .move(.down)),
+        _Key(UIKeyCommand.inputLeftArrow, [], .move(.left)),
+        _Key(UIKeyCommand.inputRightArrow, [], .move(.right)),
+        _Key(UIKeyCommand.inputPageUp, [], .pageUp),
+        _Key(UIKeyCommand.inputPageDown, [], .pageDown),
+        _Key(UIKeyCommand.inputHome, [], .home),
+        _Key(UIKeyCommand.inputEnd, [], .end),
+        _Key("\r", .shift, .newline),
+        _Key("\t", .shift, .backtab),
+        _Key(UIKeyCommand.inputDelete, .shift, .deleteBackward),
+        _Key(UIKeyCommand.inputUpArrow, .shift, .move(.up, extend: true)),
+        _Key(UIKeyCommand.inputDownArrow, .shift, .move(.down, extend: true)),
+        _Key(UIKeyCommand.inputLeftArrow, .shift, .move(.left, extend: true)),
+        _Key(UIKeyCommand.inputRightArrow, .shift, .move(.right, extend: true)),
+        _Key(UIKeyCommand.inputPageUp, .option, .pageUp),
+        _Key(UIKeyCommand.inputPageDown, .option, .pageDown),
+        _Key(".", .command, .cancel),
+        _Key(UIKeyCommand.inputUpArrow, .command, .home),
+        _Key(UIKeyCommand.inputDownArrow, .command, .end)
     ]
 }
 
 private struct _Key {
-    let code: UIKeyboardHIDUsage
     let input: String
     let flags: KeyModifiers
     let command: KeyCommand
 
-    init(_ code: UIKeyboardHIDUsage, _ input: String, _ flags: KeyModifiers, _ command: KeyCommand) {
-        self.code = code
+    init(_ input: String, _ flags: KeyModifiers, _ command: KeyCommand) {
         self.input = input
         self.flags = flags
         self.command = command
@@ -103,31 +100,6 @@ extension KeyModifiers {
         if contains(.option) { out.insert(.alternate) }
         if contains(.command) { out.insert(.command) }
         return out
-    }
-}
-
-extension PointerEvent {
-    @MainActor
-    init(_ touch: UITouch, in view: UIView, event: UIEvent?) {
-        self.init(location: touch.preciseLocation(in: view))
-        windowLocation = touch.preciseLocation(in: nil)
-        modifierFlags = KeyModifiers(event?.modifierFlags ?? [])
-        clickCount = [.began, .ended].contains(touch.phase) ? max(touch.tapCount, 1) : 1
-        timestamp = touch.timestamp
-        isPressed = ![.ended, .cancelled].contains(touch.phase)
-        isTouch = touch.type == .direct
-        if touch.type == .pencil {
-            device = .stylus
-            pressure = touch.maximumPossibleForce > 0 ? touch.force / touch.maximumPossibleForce : 1
-        }
-    }
-
-    @MainActor
-    init(_ gesture: UIGestureRecognizer, in view: UIView) {
-        self.init(location: gesture.location(in: view))
-        windowLocation = gesture.location(in: nil)
-        modifierFlags = KeyModifiers(gesture.modifierFlags)
-        timestamp = ProcessInfo.processInfo.systemUptime
     }
 }
 #endif

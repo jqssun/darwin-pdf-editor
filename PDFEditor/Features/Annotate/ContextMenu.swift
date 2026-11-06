@@ -51,7 +51,7 @@ enum ContextMenu {
         case "FreeText":
             return basic + [Arrange.rotateItem([annot], editor: editor)]
         case "Stamp":
-            return (ImageStamp.isImage(annot) ? [_save(annot)] : []) + basic + [Arrange.rotateItem([annot], editor: editor)]
+            return (ImageStamp.isImage(annot) ? [_save(annot, editor: editor)] : []) + basic + [Arrange.rotateItem([annot], editor: editor)]
         case "Line":
             let ends = annot.endings
             guard ends.start != ends.end else { return basic }
@@ -84,10 +84,10 @@ enum ContextMenu {
         .action(String(localized: "Delete")) { editor.remove(annots, name: String(localized: "Delete")) }
     }
 
-    private static func _save(_ annot: Annot) -> MenuNode {
+    private static func _save(_ annot: Annot, editor: DocumentEditor) -> MenuNode {
         .action(String(localized: "Save…")) {
             guard let image = ImageStamp.image(of: annot), let index = annot.page?.index else { return }
-            image.save(page: index)
+            image.save(page: index, editor: editor)
         }
     }
 }

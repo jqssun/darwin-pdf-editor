@@ -87,10 +87,6 @@ final class ContentTool: PageTool {
         .crosshair
     }
 
-    var creates: Bool {
-        false
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         gesture = nil
         guard let rect = rects.value(hit.page) else { return }
@@ -108,6 +104,10 @@ final class ContentTool: PageTool {
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         gesture = nil
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .decor && rects.value(page) != nil
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
@@ -149,6 +149,10 @@ final class EnhanceTool: PointerBacked {
         for page in pages {
             enhanced[page] = true
         }
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .under ? enhanced[page] == nil && previews?.value(page) != nil : pointer.draws(layer, on: page)
     }
 
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {

@@ -2,6 +2,8 @@
 import AppKit
 import SwiftUI
 
+typealias AppTarget = PDFEditorApp
+
 @main
 @MainActor
 final class PDFEditorApp: NSObject, NSApplicationDelegate {
@@ -17,7 +19,7 @@ final class PDFEditorApp: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make()
-        ContinuityCamera.shared.install(open: PDFFileDocument.open(untitled:))
+        ContinuityCamera.shared.install(open: open(untitled:))
     }
 
     func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
@@ -25,8 +27,22 @@ final class PDFEditorApp: NSObject, NSApplicationDelegate {
         return true
     }
 
+    var presenter: Presenter? {
+        NSApp.mainWindow
+    }
+
     @objc func showSettings(_ sender: Any?) {
         settings.makeKeyAndOrderFront(nil)
+    }
+
+    func open(untitled data: Data) {
+        let controller = NSDocumentController.shared
+        guard let type = controller.defaultType,
+              let document = try? controller.makeUntitledDocument(ofType: type) as? PDFFileDocument else { return }
+        document.data = data
+        controller.addDocument(document)
+        document.makeWindowControllers()
+        document.showWindows()
     }
 
     private static func _settings() -> NSWindow {

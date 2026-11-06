@@ -134,7 +134,7 @@ final class TouchSelection {
     }
 
     private var _ends: (start: Caret, end: Caret)? {
-        guard let spans = view?.editor?.selectTool.selection?.spans, let first = spans.keys.min(), let last = spans.keys.max(),
+        guard let spans = view?.editor?.selectTool.spans, let first = spans.keys.min(), let last = spans.keys.max(),
               let low = spans[first]?.map(\.location).min(), let high = spans[last]?.map(NSMaxRange).max() else { return nil }
         return (Caret(page: first, index: low), Caret(page: last, index: high))
     }

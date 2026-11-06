@@ -31,10 +31,6 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         .arrow
     }
 
-    var creates: Bool {
-        false
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         if let crop { return crop.begin(hit) }
         gesturePage = hit.index
@@ -61,14 +57,14 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         default:
             return
         }
-        editor.redraw(page: gesturePage)
+        editor.preview(page: gesturePage)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         if let crop { return crop.end(hit, editor: editor) }
         let finished = gesture
         gesture = nil
-        editor.redraw(page: gesturePage)
+        editor.preview(page: gesturePage)
         switch finished {
         case let .frame(drag):
             guard let selected, frame != drag.original else { return }
@@ -78,7 +74,8 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
             let rect = CGRect(corners: start, end)
             let index = gesturePage
             Task {
-                guard let picked = await Self._choose(String(localized: "Choose an image to insert in a page.")) else { return }
+                let message = String(localized: "Choose an image to insert in a page.")
+                guard let picked = await _choose(message, at: rect, page: index) else { return }
                 insert(picked, in: rect.width > 8 && rect.height > 8 ? rect : nil, at: start, index: index)
             }
         case nil:
@@ -141,6 +138,18 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         deselect()
     }
 
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        switch layer {
+        case .under:
+            return crop != nil && selected?.page == page
+        case .marks:
+            return false
+        case .decor:
+            let adding = if case .add = gesture { page.index == gesturePage } else { false }
+            return adding || selected?.page == page
+        }
+    }
+
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard crop != nil, let selected, selected.page == page else { return }
         cover?.draw(over: selected.image.frame.insetBy(dx: -1, dy: -1), in: context)
@@ -165,11 +174,11 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     }
 
     func select(_ image: ContentImage, on page: Page, index: Int) {
-        if let selected { session.editor.redraw(page: selected.index) }
+        if let selected { session.editor.preview(page: selected.index) }
         selected = Selection(index: index, page: page, image: image)
         frame = image.frame
         preview = session.content(of: page).flatMap { ImageCodec.picture(image, in: $0) }
-        session.editor.redraw(page: index)
+        session.editor.preview(page: index)
         session.changed()
     }
 
@@ -177,7 +186,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         guard let selected else { return }
         self.selected = nil
         preview = nil
-        session.editor.redraw(page: selected.index)
+        session.editor.preview(page: selected.index)
         session.changed()
     }
 
@@ -212,7 +221,8 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     }
 
     func replace() async {
-        guard selected != nil, let picked = await Self._choose(String(localized: "Choose an image to replace the selected one.")),
+        let message = String(localized: "Choose an image to replace the selected one.")
+        guard let picking = selected, let picked = await _choose(message, at: picking.image.frame, page: picking.index),
               let selected else { return }
         let target = _oriented(picked.size, on: selected.page).fitted(in: selected.image.frame)
         _commit(selected.page, index: selected.index, name: String(localized: "Replace Image")) {
@@ -241,7 +251,7 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         crop.delegate = self
         self.crop = crop
         cover = PageCover(selected.page) { try ContentEditing.delete(selected.image, in: content) }
-        session.editor.redraw(page: selected.index)
+        session.editor.preview(page: selected.index)
         session.changed()
     }
 
@@ -266,13 +276,13 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
     func export() {
         guard let selected, let content = session.content(of: selected.page), let picture = ImageCodec.picture(selected.image, in: content)
         else { return }
-        picture.save(page: selected.index)
+        picture.save(page: selected.index, editor: session.editor)
     }
 
     private func _endCrop() {
         crop = nil
         cover = nil
-        if let selected { session.editor.redraw(page: selected.index) }
+        if let selected { session.editor.preview(page: selected.index) }
         session.changed()
     }
 
@@ -301,7 +311,8 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         }
     }
 
-    private static func _choose(_ message: String) async -> (image: CGImage, size: CGSize)? {
-        await ImagePicker.image(message: message, prompt: String(localized: "Insert")).flatMap(ContentClipboard.picture)
+    private func _choose(_ message: String, at rect: CGRect, page: Int) async -> (image: CGImage, size: CGSize)? {
+        await ImagePicker.image(message: message, prompt: String(localized: "Insert"), editor: session.editor, at: rect, page: page)
+            .flatMap(ContentClipboard.picture)
     }
 }

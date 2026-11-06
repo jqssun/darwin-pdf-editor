@@ -12,9 +12,11 @@ final class ContentFont {
     let subtype: String
     let ascent: Double
     let descent: Double
-    let extent: Extent
     let vertical: Bool
     private(set) lazy var program: Data? = file.flatMap { try? store.decoded($0) }
+    private(set) lazy var extent = Self._extent(dict, base: base, widths: widths, store: store)
+    private let dict: [String: PDFValue]
+    private let base: String
     private let file: PDFValue?
     private let store: PDFObjects
     private let widths: [UInt32: Double]
@@ -31,10 +33,12 @@ final class ContentFont {
 
     init(_ dict: [String: PDFValue], store: PDFObjects) throws {
         let raw = store.resolve(dict["BaseFont"]).name ?? ""
+        self.dict = dict
+        base = raw
         name = raw.count > 7 && raw.dropFirst(6).first == "+" ? String(raw.dropFirst(7)) : raw
         subtype = store.resolve(dict["Subtype"]).name ?? "Type1"
         let isType0 = subtype == "Type0"
-        let descendant = isType0 ? store.dict(store.resolve(dict["DescendantFonts"]).array?.first) : [:]
+        let descendant = Self._descendant(dict, store: store) ?? [:]
         let descriptor = store.dict((isType0 ? descendant : dict)["FontDescriptor"])
         scale = subtype == "Type3" ? (store.resolve(dict["FontMatrix"]).numbers?.first ?? 0.001) : 0.001
         let flags = store.resolve(descriptor["Flags"]).int ?? 0
@@ -96,7 +100,6 @@ final class ContentFont {
         let defaults = store.resolve(descendant["DW2"]).numbers ?? []
         defaultVertical = defaults.count == 2 ? defaults : [880, -1000]
         system = widths.isEmpty ? FontResolver.font(named: name, size: 1000) : nil
-        extent = Self._extent(dict, base: raw, descendant: isType0 ? descendant : nil, widths: widths, store: store)
     }
 
     func codes(_ data: Data) -> [Code] {
@@ -170,13 +173,12 @@ final class ContentFont {
         let scale: Double
     }
 
-    private static func _extent(
-        _ dict: [String: PDFValue],
-        base: String,
-        descendant: [String: PDFValue]?,
-        widths: [UInt32: Double],
-        store: PDFObjects
-    ) -> Extent {
+    private static func _descendant(_ dict: [String: PDFValue], store: PDFObjects) -> [String: PDFValue]? {
+        store.resolve(dict["Subtype"]).name == "Type0" ? store.dict(store.resolve(dict["DescendantFonts"]).array?.first) : nil
+    }
+
+    private static func _extent(_ dict: [String: PDFValue], base: String, widths: [UInt32: Double], store: PDFObjects) -> Extent {
+        let descendant = _descendant(dict, store: store)
         let builtin = descendant == nil ? Self.builtins[Self.substitutions[base.replacingOccurrences(of: " ", with: "")] ?? base] : nil
         var ascent = descendant == nil ? builtin.map { $0.ascent / 1000 } ?? 0.95 : 0
         var descent = descendant == nil ? builtin.map { $0.descent / 1000 } ?? -0.35 : 0

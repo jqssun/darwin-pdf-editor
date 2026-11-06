@@ -45,9 +45,8 @@ private struct CalibrateBanner: View {
         case .second:
             Text("Select the second point of the segment").foregroundStyle(.secondary)
         case .length:
-            TextField("Distance", text: $tool.text)
+            FormTextField("Distance", text: $tool.text)
                 .onSubmit { tool.apply(editor: editor) }
-                .formLabel("Distance")
             HStack {
                 Button("Apply") { tool.apply(editor: editor) }
                 Button("Cancel") { tool.restart(editor: editor) }

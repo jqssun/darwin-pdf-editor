@@ -23,15 +23,8 @@ struct Cursor: Hashable {
     static let resizeUpDown = resize(along: CGVector(dx: 0, dy: 1))
     static let invisible = Cursor(shape: .hidden)
 
-    @MainActor static var current = Cursor.arrow
-
     static func resize(along axis: CGVector) -> Cursor {
         Cursor(shape: .resize(CGFloat(axis.sector) * .pi / 4 + .pi / 2))
-    }
-
-    @MainActor
-    func set() {
-        Cursor.current = self
     }
 
     @MainActor

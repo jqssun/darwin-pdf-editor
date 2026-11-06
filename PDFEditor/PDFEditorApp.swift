@@ -7,19 +7,12 @@ extension PDFEditorApp {
 struct SettingsView: View {
     @AppStorage(PrivateKey.defaultsKey) private var prefix = PrivateKey.fallback
     @AppStorage(AKCompat.defaultsKey) private var compat = true
-    #if os(iOS)
-    @AppStorage(DocumentView.pencilOnlyKey) private var pencilOnly = false
-    #endif
     @State private var draft = PrivateKey.prefix
 
     var body: some View {
         Form {
-            #if os(iOS)
-            Toggle("Draw with Apple Pencil only", isOn: $pencilOnly)
-            #endif
             Toggle("Preview compatibility", isOn: $compat)
-            TextField("Private Key Prefix", text: $draft)
-                .formLabel("Private Key Prefix")
+            FormTextField("Private Key Prefix", text: $draft)
             Text(
                 "Private keys are written as \(prefix)_Name, a second-class name per ISO 32000 Annex E. Use four ASCII characters except whitespace, # and delimiters."
             )

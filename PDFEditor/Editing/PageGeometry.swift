@@ -60,6 +60,12 @@ extension CGSize {
         let fit = CGSize(width: width * scale, height: height * scale)
         return CGRect(x: rect.midX - fit.width / 2, y: rect.midY - fit.height / 2, width: fit.width, height: fit.height)
     }
+
+    func fit(in rect: CGRect) -> CGAffineTransform {
+        guard width > 0, height > 0 else { return .identity }
+        let fit = fitted(in: rect)
+        return CGAffineTransform(translationX: fit.minX, y: fit.minY).scaledBy(x: fit.width / width, y: fit.height / height)
+    }
 }
 
 extension CGPoint {

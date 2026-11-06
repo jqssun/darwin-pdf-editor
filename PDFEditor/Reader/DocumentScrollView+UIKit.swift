@@ -2,16 +2,12 @@
 import UIKit
 
 final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
-    var onViewportChange: (() -> Void)?
-    var onMagnifyStart: (() -> Void)?
-    var onMagnifyEnd: (() -> Void)?
-    var onDragStart: (() -> Void)?
-    var onMoveEnd: (() -> Void)?
-    var onSwipe: ((CGVector) -> Bool)?
-    var isAdjusting = false
     let lineScroll: CGFloat = 10
+    let settleDelay: CFTimeInterval = 0
     private(set) var isLiveMagnifying = false
-    private var size = CGSize.zero
+    private(set) var isAnimatingZoom = false
+    private var zooms = 0
+    private var keyboard: CGFloat = 0
 
     var documentView: UIView? {
         didSet {
@@ -26,7 +22,6 @@ final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
         super.init(frame: frame)
         delegate = self
         alwaysBounceVertical = true
-        panGestureRecognizer.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
     }
 
     required init?(coder: NSCoder) {
@@ -38,16 +33,20 @@ final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     var _insets: UIEdgeInsets {
-        var inset = adjustedContentInset
-        inset.bottom -= contentInset.bottom
-        return inset
+        let all = adjustedContentInset, own = contentInset
+        return UIEdgeInsets(
+            top: all.top - own.top,
+            left: all.left - own.left,
+            bottom: all.bottom - own.bottom,
+            right: all.right - own.right
+        )
     }
 
-    func avoid(_ keyboard: CGRect) {
+    func avoid(_ frame: CGRect) {
         guard let screen = window?.screen else { return }
-        let room = max(0, bounds.intersection(convert(keyboard, from: screen.coordinateSpace)).height - _insets.bottom)
-        contentInset.bottom = room
-        verticalScrollIndicatorInsets.bottom = room
+        keyboard = max(0, bounds.intersection(convert(frame, from: screen.coordinateSpace)).height - _insets.bottom)
+        verticalScrollIndicatorInsets.bottom = keyboard
+        _center()
     }
 
     var magnification: CGFloat {
@@ -69,23 +68,44 @@ final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     var clip: CGRect {
-        let origin = _origin
-        return CGRect(
-            x: (contentOffset.x - origin.x) / zoomScale,
-            y: (contentOffset.y - origin.y) / zoomScale,
+        CGRect(
+            x: contentOffset.x / zoomScale,
+            y: contentOffset.y / zoomScale,
             width: bounds.width / zoomScale,
             height: bounds.height / zoomScale
         )
     }
 
     func scrollClip(to origin: CGPoint) {
-        let base = _origin
         let inset = adjustedContentInset
-        let x = base.x + origin.x * zoomScale
-        let y = base.y + origin.y * zoomScale
         let maxX = max(-inset.left, contentSize.width - bounds.width + inset.right)
         let maxY = max(-inset.top, contentSize.height - bounds.height + inset.bottom)
-        contentOffset = CGPoint(x: min(max(x, -inset.left), maxX), y: min(max(y, -inset.top), maxY))
+        contentOffset = CGPoint(x: min(max(origin.x * zoomScale, -inset.left), maxX), y: min(max(origin.y * zoomScale, -inset.top), maxY))
+    }
+
+    func adjust(_ body: () -> Void) {
+        body()
+    }
+
+    func animate(_ animation: ZoomAnimation, done: @escaping () -> Void) {
+        let end = animation.step(1)
+        let apply = { [self] in
+            magnification = end.magnification
+            scrollClip(to: end.origin)
+        }
+        zooms += 1
+        guard animation.duration > 0 else {
+            isAnimatingZoom = false
+            apply()
+            return done()
+        }
+        let current = zooms
+        isAnimatingZoom = true
+        UIView.animate(withDuration: animation.duration, animations: apply) { [weak self] _ in
+            guard let self, current == zooms else { return }
+            isAnimatingZoom = false
+            done()
+        }
     }
 
     var documentSize: CGSize {
@@ -103,20 +123,13 @@ final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.size != size else { return }
-        size = bounds.size
         _center()
-        onViewportChange?()
+        host?.viewportChanged()
     }
 
     override func adjustedContentInsetDidChange() {
         super.adjustedContentInsetDidChange()
-        _center()
-        onViewportChange?()
-    }
-
-    private var _origin: CGPoint {
-        documentView?.frame.origin ?? .zero
+        setNeedsLayout()
     }
 
     private func _center() {
@@ -124,59 +137,56 @@ final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
         let scale = zoomScale
         let content = CGSize(width: documentView.bounds.width * scale, height: documentView.bounds.height * scale)
         let pixel = backingScale
-        let inset = adjustedContentInset
-        let room = CGSize(width: bounds.width - inset.left - inset.right, height: bounds.height - inset.top - inset.bottom)
+        let system = _insets
+        let room = CGSize(width: bounds.width - system.left - system.right, height: bounds.height - system.top - system.bottom)
         let dx = content.width < room.width ? ((room.width - content.width) / 2 * pixel).rounded() / pixel : 0
         let dy = content.height < room.height ? ((room.height - content.height) / 2 * pixel).rounded() / pixel : 0
         if contentSize != content { contentSize = content }
-        let center = CGPoint(x: dx + content.width / 2, y: dy + content.height / 2)
+        let center = CGPoint(x: content.width / 2, y: content.height / 2)
         if documentView.center != center { documentView.center = center }
+        let inset = UIEdgeInsets(top: dy, left: dx, bottom: dy + keyboard, right: dx)
+        if contentInset != inset { contentInset = inset }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         documentView
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        onViewportChange?()
-    }
-
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        _center()
-        onViewportChange?()
+        setNeedsLayout()
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         isLiveMagnifying = true
-        onMagnifyStart?()
+        host?.magnifyStarted()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         guard isLiveMagnifying else { return }
         isLiveMagnifying = false
-        onMagnifyEnd?()
+        host?.magnifyEnded()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         let v = panGestureRecognizer.velocity(in: self)
-        if onSwipe?(abs(v.x) > abs(v.y) ? CGVector(dx: v.x, dy: 0) : CGVector(dx: 0, dy: v.y)) == true {
+        if host?.turnPage(by: abs(v.x) > abs(v.y) ? CGVector(dx: v.x, dy: 0) : CGVector(dx: 0, dy: v.y)) == true {
             panGestureRecognizer.isEnabled = false
             panGestureRecognizer.isEnabled = true
             return
         }
-        onDragStart?()
+        host?.dragStarted()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { onMoveEnd?() }
+        if !decelerate { host?.viewportChanged() }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        onMoveEnd?()
+        host?.viewportChanged()
     }
 
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
-        onMoveEnd?()
+        host?.viewportChanged()
     }
 }
 #endif

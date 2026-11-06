@@ -34,10 +34,6 @@ final class ContentTextTool: NSObject, PageTool {
         .iBeam
     }
 
-    var creates: Bool {
-        false
-    }
-
     var undo: UndoManager? {
         editing?.undo
     }
@@ -62,10 +58,12 @@ final class ContentTextTool: NSObject, PageTool {
         return _block(at: hit) == nil && _near(hit) != nil ? .arrow : nil
     }
 
+    #if os(iOS)
     func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
         guard let editing else { return true }
         return editing.page == hit.page && editing.owns(hit.point) || _block(at: hit) != nil || _near(hit) != nil
     }
+    #endif
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         if let editing, editing.page == hit.page, editing.owns(hit.point) {
@@ -101,11 +99,11 @@ final class ContentTextTool: NSObject, PageTool {
             let end = free ? hit.point : _snapped(hit.point, snap, zoom: hit.zoom)
             gesture = .add(index: index, start: start, end: end, snap: snap)
             _guide(index, free ? [] : snap?.guides(CGRect(corners: start, end)) ?? [])
-            editor.redraw(page: index)
+            editor.preview(page: index)
         case let .frame(drag, limit, snap, _):
             guard let editing, editing.page == hit.page,
                   let lines = editing.drag(drag, limit: limit, snap: free ? nil : snap, to: editing.local(hit.point)) else { return }
-            session.editor.redraw(page: editing.index)
+            session.editor.preview(page: editing.index)
             _guide(editing.index, lines)
         case let .turn(from, before):
             guard let editing, editing.page == hit.page else { return }
@@ -125,7 +123,7 @@ final class ContentTextTool: NSObject, PageTool {
         _guide(0, [])
         switch finished {
         case let .add(index, start, end, _):
-            editor.redraw(page: index)
+            editor.preview(page: index)
             let angle = CGFloat(hit.page.rotation) * .pi / 180
             let back = CGAffineTransform(rotationAngle: -angle)
             let rect = CGRect(corners: start.applying(back), end.applying(back))
@@ -151,7 +149,7 @@ final class ContentTextTool: NSObject, PageTool {
 
     func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
         guard let editing, !editing.focused else { return false }
-        if let step = KeyCommand.nudges[key] {
+        if let step = key.nudge {
             _nudge(step)
             return true
         }
@@ -186,6 +184,19 @@ final class ContentTextTool: NSObject, PageTool {
         }
         guard let editing, editing.page == page else { return }
         editing.draw(in: context)
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        switch layer {
+        case .under:
+            return editing?.page == page && editing?.block != nil
+        case .marks:
+            return false
+        case .decor:
+            let adding = if case let .add(index, _, _, _) = gesture { index == page.index } else { false }
+            return adding || guides.map { $0.index == page.index } == true || hovered.map { $0.index == page.index } == true
+                || editing?.page == page
+        }
     }
 
     func drawUnder(on page: Page, zoom: CGFloat, in context: CGContext) {
@@ -298,7 +309,7 @@ final class ContentTextTool: NSObject, PageTool {
         let old = hovered
         hovered = next
         for index in Set([old?.index, next?.index].compactMap(\.self)) {
-            session.editor.redraw(page: index)
+            session.editor.preview(page: index)
         }
     }
 
@@ -327,9 +338,9 @@ final class ContentTextTool: NSObject, PageTool {
     }
 
     private func _guide(_ index: Int, _ lines: [(CGPoint, CGPoint)]) {
-        if let guides { session.editor.redraw(page: guides.index) }
+        if let guides { session.editor.preview(page: guides.index) }
         guides = lines.isEmpty ? nil : (index, lines)
-        if !lines.isEmpty { session.editor.redraw(page: index) }
+        if !lines.isEmpty { session.editor.preview(page: index) }
     }
 
     private func _bearing(_ point: CGPoint) -> CGFloat {
@@ -340,14 +351,14 @@ final class ContentTextTool: NSObject, PageTool {
     private func _turn(to angle: CGFloat, around center: CGPoint? = nil) {
         guard let editing else { return }
         editing.turn(to: angle, around: center ?? editing.center)
-        session.editor.redraw(page: editing.index)
+        session.editor.preview(page: editing.index)
     }
 
     private func _nudge(_ step: CGVector) {
         guard let editing else { return }
         let before = editing.place
         editing.shift(by: step)
-        session.editor.redraw(page: editing.index)
+        session.editor.preview(page: editing.index)
         _record(before, name: String(localized: "Move"))
     }
 
@@ -367,14 +378,14 @@ final class ContentTextTool: NSObject, PageTool {
         editing.place = place
         editing.reflow()
         editing.layout()
-        session.editor.redraw(page: editing.index)
+        session.editor.preview(page: editing.index)
     }
 
     private func _focus(_ caret: Int?) {
         guard let editing else { return }
         editing.focus(caret)
         _sync()
-        session.editor.redraw(page: editing.index)
+        session.editor.preview(page: editing.index)
         session.changed()
     }
 
@@ -412,7 +423,7 @@ final class ContentTextTool: NSObject, PageTool {
         cover = nil
         session.editor.host?.unhost(editing.canvas)
         session.typing = ContentTextStyle.stored
-        session.editor.redraw(page: editing.index)
+        session.editor.preview(page: editing.index)
         session.changed()
         return editing
     }
@@ -435,10 +446,9 @@ final class ContentTextTool: NSObject, PageTool {
         host.host(box.canvas, over: hit.page.cropBox, page: hit.index)
         _attach(box)
         box.canvas.onDetach = { [weak self] in self?.commit() }
-        let geometry = PageGeometry(page: hit.page, zoom: hit.zoom)
         box.canvas.passes = { [weak self] in
             guard let editing = self?.editing else { return false }
-            let point = geometry.pagePoint($0)
+            let point = PageGeometry(page: editing.page, zoom: editing.zoom).pagePoint($0)
             return editing.focused ? editing.grip(at: point) != nil || editing.turns(at: point) : editing.owns(point)
         }
         editing = box
@@ -448,75 +458,24 @@ final class ContentTextTool: NSObject, PageTool {
         _focus(focus ? caret : nil)
     }
 
-    private func _sync() {
-        if let style = editing?.style { session.typing = style }
+    func _sync() {
+        if let style = editing?.style, style != session.typing { session.typing = style }
     }
 
-    private func _layout() {
+    func _layout() {
         guard let editing, editing.layout() else { return }
-        session.editor.redraw(page: editing.index)
+        session.editor.preview(page: editing.index)
     }
 
-    private func _typed() {
+    func _typed() {
         dirty = true
         _layout()
     }
 
-    private func _substitute(_ text: String?, for font: Any?) -> PlatformFont? {
+    func _substitute(_ text: String?, for font: Any?) -> PlatformFont? {
         guard let text, !text.isEmpty, let font = font as? PlatformFont, !FontResolver.canDisplay(text, with: font) else { return nil }
         let named = FontResolver.font(named: font.fontName, size: font.pointSize)
         return named.flatMap { FontResolver.canDisplay(text, with: $0) ? $0 : nil }
             ?? PlatformFont(name: EditSettings.defaultFontName, size: font.pointSize)
     }
 }
-
-#if os(macOS)
-extension ContentTextTool: NSTextViewDelegate {
-    private func _attach(_ box: ContentTextBox) {
-        box.view.delegate = self
-    }
-
-    func textDidChange(_ notification: Notification) {
-        _typed()
-    }
-
-    func textViewDidChangeSelection(_ notification: Notification) {
-        _sync()
-    }
-
-    func textView(_ view: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
-        if let font = _substitute(text, for: view.typingAttributes[.font]) { view.typingAttributes[.font] = font }
-        return true
-    }
-
-    func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard KeyCommand(selector) == .cancel else { return false }
-        commit()
-        return true
-    }
-
-    func undoManager(for view: NSTextView) -> UndoManager? {
-        editing?.undo
-    }
-}
-#else
-extension ContentTextTool: UITextViewDelegate {
-    private func _attach(_ box: ContentTextBox) {
-        box.view.delegate = self
-        box.view.onCancel = { [weak self] in self?.commit() }
-    }
-
-    func textViewDidChange(_ view: UITextView) {
-        _typed()
-    }
-
-    func textViewDidChangeSelection(_ view: UITextView) {
-        _sync()
-    }
-
-    func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        if let font = _substitute(text, for: view.typingAttributes[.font]) { view.typingAttributes[.font] = font }
-        return true
-    }
-}
-#endif

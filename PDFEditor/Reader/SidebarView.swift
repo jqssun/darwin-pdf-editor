@@ -25,9 +25,6 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 
 struct SidebarView: View {
     @ObservedObject var model: ReaderModel
-    #if os(iOS)
-    @State private var editing = EditMode.inactive
-    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,9 +35,7 @@ struct SidebarView: View {
             }
             .pickerStyle(.menu)
             .labelsHidden()
-            #if os(iOS)
-            .selecting($editing, shown: model.sidebarTab == .annotations || model.sidebarTab == .bookmarks)
-            #endif
+            .selectButton(shown: model.sidebarTab == .annotations || model.sidebarTab == .bookmarks)
             .padding(8)
             if let editor = model.editor {
                 switch model.sidebarTab {
@@ -53,10 +48,7 @@ struct SidebarView: View {
                 Spacer()
             }
         }
-        #if os(iOS)
-        .environment(\.editMode, $editing)
-        .onChange(of: model.sidebarTab) { _ in editing = .inactive }
-        #endif
+        .sidebarEditing(reset: model.sidebarTab)
     }
 }
 
@@ -74,14 +66,10 @@ private struct ThumbnailList: View {
                     .frame(maxWidth: .infinity)
                     .padding(4)
                     .tapSelects { model.go(to: index) }
-                    .rowMenu { MenuNodes(nodes: LabelCommand.nodes(at: index, editor: editor)) }
+                    .rowMenu(index, in: [], _menu)
             }
             .listStyle(.sidebar)
-            #if os(macOS)
-            .contextMenu(forSelectionType: Int.self) { picked in
-                if let page = picked.min() { MenuNodes(nodes: LabelCommand.nodes(at: page, editor: editor)) }
-            }
-            #endif
+            .selectionMenu(Int.self, _menu)
             .task(id: model.currentPage) { proxy.scrollTo(model.currentPage) }
         }
         .task(id: model.documentGeneration) { feed.attach(model, scale: scale) }
@@ -90,6 +78,10 @@ private struct ThumbnailList: View {
 
     private var _selection: Binding<Int?> {
         Binding { model.currentPage } set: { if let page = $0 { model.go(to: page) } }
+    }
+
+    private func _menu(_ picked: Set<Int>) -> MenuNodes {
+        MenuNodes(nodes: picked.min().map { LabelCommand.nodes(at: $0, editor: editor) } ?? [])
     }
 }
 
@@ -133,8 +125,10 @@ final class ThumbnailFeed: ObservableObject {
 
     let delivered = PassthroughSubject<Int, Never>()
     private let token = DeliveryToken()
+    private let annotated = RenderCache(budget: 16 << 20)
     private var store: RenderStore?
     private var shown: Set<Int> = []
+    private var ahead: Set<Int> = []
     private var scheduler: ViewportScheduler?
     private var scale: CGFloat?
     private weak var model: ReaderModel?
@@ -152,11 +146,14 @@ final class ThumbnailFeed: ObservableObject {
         self.model = model
         self.scale = scale
         store = model.sheet
+        ahead = []
+        annotated.removeAll { _ in true }
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: file.lanes(Self.lanes), cache: model.sheet)
         changes = model.editor?.pageChanged.sink { [weak self] index in
-            guard let self, shown.contains(index) else { return }
-            delivered.send(index)
+            guard let self else { return }
+            annotated.removeAll { $0.page == index }
+            if shown.contains(index) { delivered.send(index) }
         }
         _request()
         shown.forEach(delivered.send)
@@ -164,12 +161,23 @@ final class ThumbnailFeed: ObservableObject {
 
     func show(_ index: Int) -> CGImage? {
         shown.insert(index)
+        ahead.remove(index)
         _request()
         return image(index)
     }
 
     func hide(_ index: Int) {
         shown.remove(index)
+        _request()
+    }
+
+    func prefetch(_ indices: [Int]) {
+        ahead.formUnion(indices)
+        _request()
+    }
+
+    func cancel(_ indices: [Int]) {
+        ahead.subtract(indices)
         _request()
     }
 
@@ -182,20 +190,25 @@ final class ThumbnailFeed: ObservableObject {
     }
 
     func image(_ index: Int) -> CGImage? {
-        guard let content = store?.image(for: .thumbnail(page: index)) else { return nil }
+        let key = RenderKey.thumbnail(page: index)
+        guard let content = store?.image(for: key) else { return nil }
+        if let image = annotated.image(for: key) { return image }
         guard let editor = model?.editor, let page = editor.doc.page(at: index), page.annots.contains(where: \.isVisible),
               let context = CGContext.paper(width: content.width, height: content.height) else { return content }
         let size = page.displaySize
         context.draw(content, in: CGRect(x: 0, y: 0, width: content.width, height: content.height))
         context.scaleBy(x: CGFloat(content.width) / size.width, y: CGFloat(content.height) / size.height)
         PageDrawing.annotate(page, with: editor.renderer, in: context)
-        return context.makeImage() ?? content
+        guard let image = context.makeImage() else { return content }
+        annotated.insert(image, for: key)
+        return image
     }
 
     private func _request() {
         guard let model, let scheduler, let store, let scale else { return }
         let sizes = model.pageSizes
-        let jobs = shown.sorted().filter { sizes.indices.contains($0) && store.image(for: .thumbnail(page: $0)) == nil }.map {
+        let wanted = shown.sorted() + ahead.sorted()
+        let jobs = wanted.filter { sizes.indices.contains($0) && store.image(for: .thumbnail(page: $0)) == nil }.map {
             RenderJob(request: .thumbnail(page: $0, size: sizes[$0], box: Self.box, scale: scale), priority: .thumbnail)
         }
         let token = token
@@ -230,21 +243,17 @@ private struct AnnotationList: View {
         let annots = editor.doc.pages.flatMap { $0.annots.filter(PointerTool.selectable) }
         ScrollViewReader { proxy in
             let selection = _selection(annots)
+            let menu = { (picked: Set<Annot>) in
+                MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
+            }
             List(annots, id: \.self, selection: selection) { annot in
                 AnnotationRow(annot: annot, editor: editor)
                     .tapSelects { selection.wrappedValue = [annot] }
-                    .rowMenu {
-                        let picked = selection.wrappedValue.targets(annot)
-                        MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
-                    }
+                    .rowMenu(annot, in: selection.wrappedValue, menu)
             }
             .listStyle(.sidebar)
-            #if os(macOS)
-            .contextMenu(forSelectionType: Annot.self) { picked in
-                MenuNodes(nodes: ContextMenu.annotations(annots.filter(picked.contains), editor: editor))
-            }
-            .onDeleteCommand { editor.pointer.delete(editor: editor) }
-            #endif
+            .selectionMenu(Annot.self, menu)
+            .deleteCommand { editor.pointer.delete(editor: editor) }
             .task(id: editor.pointer.selection) { if let first = editor.pointer.selection.first { proxy.scrollTo(first) } }
         }
     }
@@ -334,7 +343,7 @@ private struct BookmarkList: View {
                     .padding(.vertical, 2)
                     .tapSelects { selection.wrappedValue = [index] }
                     .contextMenu {
-                        Button("Delete") { _delete(_menuTargets(index, chosen)) }
+                        Button("Delete") { _delete(chosen.menuTargets(index)) }
                             .disabled(!allowed)
                     }
                     .swipeActions {
@@ -345,17 +354,7 @@ private struct BookmarkList: View {
             }
         }
         .listStyle(.sidebar)
-        #if os(macOS)
-        .onDeleteCommand(perform: chosen.isEmpty || !allowed ? nil : { _delete(chosen) })
-        #endif
-    }
-
-    private func _menuTargets(_ index: Int, _ chosen: IndexSet) -> IndexSet {
-        #if os(iOS)
-        chosen.targets(index)
-        #else
-        [index]
-        #endif
+        .deleteCommand(chosen.isEmpty || !allowed ? nil : { _delete(chosen) })
     }
 
     private func _delete(_ gone: IndexSet) {
@@ -368,36 +367,6 @@ private struct BookmarkList: View {
             if let added = marks.first(where: { next.contains($0) && !picked.contains($0) }) { model.go(to: added) }
             picked = next
         }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func rowMenu(@ViewBuilder _ menu: () -> some View) -> some View {
-        #if os(iOS)
-        contextMenu { menu() }
-        #else
-        self
-        #endif
-    }
-
-    #if os(iOS)
-    func selecting(_ mode: Binding<EditMode>, shown: Bool) -> some View {
-        HStack {
-            self
-            Spacer()
-            if shown {
-                let title: LocalizedStringKey = mode.wrappedValue.isEditing ? "Done" : "Select"
-                Button(title) { withAnimation { mode.wrappedValue = mode.wrappedValue.isEditing ? .inactive : .active } }
-            }
-        }
-    }
-    #endif
-}
-
-private extension SetAlgebra {
-    func targets(_ item: Element) -> Self {
-        contains(item) ? self : Self([item])
     }
 }
 

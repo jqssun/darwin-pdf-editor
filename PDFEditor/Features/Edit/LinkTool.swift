@@ -45,14 +45,6 @@ final class LinkTool: PageTool {
         .crosshair
     }
 
-    var creates: Bool {
-        false
-    }
-
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        !picking
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         gesturePage = hit.index
         if picking {
@@ -138,6 +130,18 @@ final class LinkTool: PageTool {
         text.deactivate(editor: editor)
     }
 
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        switch layer {
+        case .under:
+            return false
+        case .marks:
+            return text.draws(.marks, on: page)
+        case .decor:
+            let area = if case .area = gesture { page.index == gesturePage } else { false }
+            return area || page.annots.contains { $0.subtype == "Link" } || selected?.page == page
+        }
+    }
+
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
         text.drawMarks(on: page, zoom: zoom, active: active, in: context)
     }
@@ -164,15 +168,15 @@ final class LinkTool: PageTool {
         let previous = selectedIndex
         selected = link
         selectedIndex = index
-        session.editor.redraw(page: previous)
-        session.editor.redraw(page: index)
+        session.editor.preview(page: previous)
+        session.editor.preview(page: index)
         session.changed()
     }
 
     func deselect() {
         guard selected != nil else { return }
         selected = nil
-        session.editor.redraw(page: selectedIndex)
+        session.editor.preview(page: selectedIndex)
         session.changed()
     }
 

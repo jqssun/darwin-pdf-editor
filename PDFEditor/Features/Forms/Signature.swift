@@ -20,12 +20,6 @@ enum SignatureDefaults {
 }
 
 extension Signature {
-    func fit(in rect: CGRect) -> CGAffineTransform {
-        guard size.width > 0, size.height > 0 else { return .identity }
-        let fit = size.fitted(in: rect)
-        return CGAffineTransform(translationX: fit.minX, y: fit.minY).scaledBy(x: fit.width / size.width, y: fit.height / size.height)
-    }
-
     func thumbnail(height: CGFloat) -> PlatformImage {
         let ratio = size.height > 0 ? size.width / size.height : 1
         let box = CGSize(width: max(1, height * ratio), height: height)
@@ -92,7 +86,7 @@ final class InkSignature: NSObject, Signature {
     }
 
     func draw(in rect: CGRect, context: CGContext) {
-        let transform = fit(in: rect)
+        let transform = size.fit(in: rect)
         Self.stroke(
             paths.map { $0.map { InkPoint(point: $0.point.applying(transform), width: $0.width * transform.a) } },
             color: color,
@@ -175,7 +169,7 @@ final class TextSignature: NSObject, Signature {
     }
 
     func draw(in rect: CGRect, context: CGContext) {
-        let transform = fit(in: rect)
+        let transform = size.fit(in: rect)
         let line = _line(size: SignatureDefaults.fontSize)
         let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
         context.saveGState()
@@ -224,7 +218,7 @@ final class ImageSignature: NSObject, Signature {
     func draw(in rect: CGRect, context: CGContext) {
         context.saveGState()
         context.interpolationQuality = .high
-        context.draw(image, in: CGRect(origin: .zero, size: size).applying(fit(in: rect)))
+        context.draw(image, in: CGRect(origin: .zero, size: size).applying(size.fit(in: rect)))
         context.restoreGState()
     }
 }

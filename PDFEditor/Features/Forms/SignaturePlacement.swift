@@ -72,10 +72,6 @@ final class SignatureTool: PageTool {
         .crosshair
     }
 
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        false
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         if let widget = hit.page.annots
             .last(where: { $0.isWidget && $0.isVisible && $0.field.kind == .signature && $0.rect.contains(hit.point) })

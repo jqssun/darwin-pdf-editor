@@ -11,8 +11,6 @@ final class ReaderContentController: NSViewController {
     var shown: NSView?
     var grid: ContactGrid?
     private(set) lazy var loading = Self._spinner()
-    weak var editor: DocumentEditor?
-    var sheet = false
 
     init(model: ReaderModel) {
         self.model = model

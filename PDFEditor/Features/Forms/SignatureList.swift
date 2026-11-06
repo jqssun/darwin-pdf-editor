@@ -1,20 +1,30 @@
 import SwiftUI
 
 struct SignatureList: View {
-    static func present(editor: DocumentEditor) {
-        _present { editor.use(SignatureTool($0)) }
+    static func present(editor: DocumentEditor, from anchor: PopoverAnchor) {
+        if let view = anchor.view, view.window != nil {
+            _present(from: view, rect: view.bounds) { editor.use(SignatureTool($0)) }
+        } else if let view = editor.host as? PlatformView {
+            _present(from: view, rect: nil) { editor.use(SignatureTool($0)) }
+        }
     }
 
-    static func present(into widget: Annot, editor: DocumentEditor) {
+    static func present(into widget: Annot, editor: DocumentEditor, from view: PlatformView) {
         var extra: [MenuNode] = [.action(String(localized: "Sign with Certificate…")) { DigitalSigning.sign(widget, editor: editor) }]
         if !SignaturePlacement.signatures(in: widget).isEmpty {
             extra.append(.action(String(localized: "Clear")) { SignaturePlacement.clear(widget, editor: editor) })
         }
-        _present(extra: extra) { SignaturePlacement.place($0, into: widget, editor: editor) }
+        _present(from: view, rect: view.bounds, extra: extra) { SignaturePlacement.place($0, into: widget, editor: editor) }
     }
 
-    private static func _present(extra: [MenuNode] = [], pick: @escaping (any Signature) -> Void) {
-        Popover.show { close in
+    private static func _present(
+        from view: PlatformView,
+        rect: CGRect?,
+        extra: [MenuNode] = [],
+        pick: @escaping (any Signature) -> Void
+    ) {
+        let presenter = view.presenter
+        Popover.show(from: view, rect: rect) { close in
             let closing = extra.map { node -> MenuNode in
                 guard case let .action(title, enabled, checked, run) = node else { return node }
                 return .action(title, enabled: enabled, checked: checked) {
@@ -22,7 +32,7 @@ struct SignatureList: View {
                     run()
                 }
             }
-            return SignatureList(store: .shared, extra: closing) { signature in
+            return SignatureList(store: .shared, presenter: presenter, extra: closing) { signature in
                 close()
                 pick(signature)
             }
@@ -30,6 +40,7 @@ struct SignatureList: View {
     }
 
     @ObservedObject var store: SignatureStore
+    let presenter: Presenter?
     var extra: [MenuNode] = []
     let pick: (any Signature) -> Void
 
@@ -78,7 +89,7 @@ struct SignatureList: View {
     }
 
     private func _create(saving: Bool) {
-        SignatureEditorPanel.run { signature in
+        SignatureEditorPanel.run(on: presenter) { signature in
             if saving {
                 store.add(signature)
             }
@@ -87,7 +98,7 @@ struct SignatureList: View {
     }
 
     private func _edit(_ signature: any Signature) {
-        SignatureEditorPanel.run(editing: signature) { edited in
+        SignatureEditorPanel.run(editing: signature, on: presenter) { edited in
             store.replace(signature, with: edited)
         }
     }

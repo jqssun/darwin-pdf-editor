@@ -18,10 +18,6 @@ class InlineTool: ObservableObject {
         .iBeam
     }
 
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        false
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         if finish(hit) { return }
         guard hit.event.timestamp == 0 || endedAt.map({ hit.event.timestamp > $0 }) != false else { return }
@@ -56,9 +52,13 @@ class InlineTool: ObservableObject {
             #endif
             commit(inline)
         }
-        inline.onSelect = { [weak self] in self?.objectWillChange.send() }
+        inline.onSelect = { [weak self] in self?.selected() }
         field = inline
         inline.show(in: host, selecting: selecting)
+    }
+
+    func selected() {
+        objectWillChange.send()
     }
 }
 
@@ -66,6 +66,7 @@ class InlineTool: ObservableObject {
 final class TextBoxTool: InlineTool, AnnotatingTool {
     let kind: ToolKind
     private var editing: Annot?
+    private var shown: ToolParams?
 
     init(_ kind: ToolKind = .text, settings: AnnotateSettings) {
         self.kind = kind
@@ -92,14 +93,22 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         return params
     }
 
+    override func selected() {
+        let next = format
+        guard next != shown else { return }
+        shown = next
+        objectWillChange.send()
+    }
+
     func format(_ next: ToolParams, editor: DocumentEditor) {
         let old = format
         guard let field else {
             settings[kind] = next
             return
         }
+        defer { selected() }
         field.restyle(paragraphs: next.alignment != old.alignment) { next.restyle($0, from: old) }
-        field.background = next.fill.ns
+        field.background = next.fill.platform
         guard let editing else {
             settings[kind] = next
             return
@@ -127,10 +136,10 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         let inline = InlineEditor(
             style: .rich,
             text: "",
-            font: params.nsFont,
+            font: params.platformFont,
             rect: rect,
             page: hit.index,
-            look: .freeText(color: params.color.ns, background: (existing.map { $0.fill ?? .clear } ?? params.fill).ns)
+            look: .freeText(color: params.color.platform, background: (existing.map { $0.fill ?? .clear } ?? params.fill).platform)
         )
         inline.rich = text
         inline.typing = text.length > 0 ? text.attributes(at: 0, effectiveRange: nil) : typing
@@ -208,7 +217,7 @@ final class NoteTool: InlineTool, AnnotatingTool {
             font: .standard,
             rect: Self.popupRect(beside: note?.rect ?? Self.noteRect(at: point), in: page.cropBox),
             page: page.index ?? 0,
-            look: .freeText(color: .black, background: RGBA.noteBackground.ns)
+            look: .freeText(color: .black, background: RGBA.noteBackground.platform)
         )
         edit(inline, editor: editor) { [weak self, weak editor] inline in
             guard let self, let editor else { return }

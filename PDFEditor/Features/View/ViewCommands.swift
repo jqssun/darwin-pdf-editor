@@ -71,7 +71,8 @@ extension ReaderController {
                 but you might be able to view it in other applications.
                 """),
                 action: String(localized: "OK"),
-                suppression: ViewCommands.cropAlertKey
+                suppression: ViewCommands.cropAlertKey,
+                on: editor.presenter
             )
             if confirmed { crop() }
         }
@@ -99,8 +100,9 @@ extension ReaderController {
             let zoom = physicalZoom
             let page = model.pageSizes.indices.contains(model.currentPage) ? model.pageSizes[model.currentPage] : .zero
             return MenuState(
-                enabled: zoom != nil && model.editor != nil,
-                checked: zoom.map { abs($0 - model.zoom) * min(page.width, page.height) < 0.5 } == true
+                enabled: model.editor != nil,
+                checked: zoom.map { abs($0 - model.zoom) * min(page.width, page.height) < 0.5 } == true,
+                hidden: zoom == nil
             )
         case #selector(zoomToSelection(_:)):
             return MenuState(enabled: model.editor?.marquee.area != nil)

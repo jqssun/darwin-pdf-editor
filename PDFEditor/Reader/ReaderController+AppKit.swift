@@ -5,8 +5,8 @@ import SwiftUI
 
 @MainActor
 final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarItemValidation {
-    static var main: ReaderController? {
-        NSApp.mainWindow?.windowController as? ReaderController
+    static func of(_ owner: NSResponder?) -> ReaderController? {
+        owner.flatMap { sequence(first: $0, next: \.nextResponder).lazy.compactMap { $0 as? ReaderController }.first }
     }
 
     let model: ReaderModel
@@ -14,16 +14,12 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     private let split = NSSplitViewController()
     let sidebar: NSSplitViewItem
     private let inspector: NSSplitViewItem
-    var changes: Set<AnyCancellable> = []
-    var editorChanges: AnyCancellable?
-    weak var editor: DocumentEditor?
+    let binding = ReaderBinding()
     private weak var modes: NSToolbarItemGroup?
     private weak var sheet: NSToolbarItemGroup?
     private weak var info: NSToolbarItemGroup?
     private weak var selection: NSToolbarItemGroup?
     private weak var search: NSSearchToolbarItem?
-    var scheduled = false
-    var alerting = false
 
     init(document: PDFFileDocument) {
         let model = ReaderModel()
@@ -58,7 +54,7 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         window.center()
         window.delegate = self
         _observe()
-        _open(document)
+        _open(document, on: nil)
     }
 
     @available(*, unavailable)
@@ -69,7 +65,7 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     func reload() {
         guard let document = document as? PDFFileDocument else { return }
         model.close()
-        _open(document)
+        _open(document, on: nil)
     }
 
     override func synchronizeWindowTitleWithDocumentName() {
@@ -82,31 +78,23 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     }
 
     private func _observe() {
-        model.objectWillChange
-            .sink { [weak self] in self?._schedule() }
-            .store(in: &changes)
-        model.showInspector
-            .sink { [weak self] shows in
-                guard let self, inspector.isCollapsed == shows else { return }
-                inspector.animator().isCollapsed = !shows
-            }
-            .store(in: &changes)
-        sidebar.publisher(for: \.isCollapsed)
-            .dropFirst()
-            .sink { UserDefaults.standard.set(!$0, forKey: Self.sidebarKey) }
-            .store(in: &changes)
-        inspector.publisher(for: \.isCollapsed)
-            .sink { [weak self] _ in self?._syncInfo() }
-            .store(in: &changes)
-        model.$query
-            .sink { [weak self] query in
-                guard let field = self?.search?.searchField, field.stringValue != query else { return }
-                field.stringValue = query
-            }
-            .store(in: &changes)
-        model.findRequested
-            .sink { [weak self] in self?.search?.beginSearchInteraction() }
-            .store(in: &changes)
+        binding.bind(self)
+        binding.keep(sidebar.publisher(for: \.isCollapsed).dropFirst().sink { UserDefaults.standard.set(!$0, forKey: Self.sidebarKey) })
+        binding.keep(inspector.publisher(for: \.isCollapsed).sink { [weak self] _ in self?._syncInfo() })
+    }
+
+    func _showInspector(_ shows: Bool) {
+        guard inspector.isCollapsed == shows else { return }
+        inspector.animator().isCollapsed = !shows
+    }
+
+    func _setQuery(_ query: String) {
+        guard let field = search?.searchField, field.stringValue != query else { return }
+        field.stringValue = query
+    }
+
+    func _focusSearch() {
+        search?.beginSearchInteraction()
     }
 
     func _syncControls() {

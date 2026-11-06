@@ -4,20 +4,16 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-extension UIApplication {
-    var activeScene: UIWindowScene? {
-        let window = UIResponder.focused.flatMap { sequence(first: $0, next: \.next).lazy.compactMap { $0 as? UIWindow }.first }
-        if let scene = window?.windowScene { return scene }
-        let scenes = connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+extension UIView {
+    var presenter: Presenter? {
+        window?.rootViewController
     }
 }
 
 extension UIViewController {
-    static var top: UIViewController? {
-        let scene = UIApplication.shared.activeScene
-        var top = (scene?.keyWindow ?? scene?.windows.first)?.rootViewController
-        while let next = top?.presentedViewController, !next.isBeingDismissed {
+    var top: UIViewController {
+        var top = self
+        while let next = top.presentedViewController, !next.isBeingDismissed {
             top = next
         }
         return top
@@ -36,120 +32,125 @@ extension UIViewController {
         guard isBeingPresented, let coordinator = transitionCoordinator else { return presenter.dismiss(animated: true, completion: done) }
         coordinator.animate(alongsideTransition: nil) { _ in presenter.dismiss(animated: true, completion: done) }
     }
-
-    func anchor(_ presented: UIViewController) {
-        guard let popover = presented.popoverPresentationController else { return }
-        let base: UIView = view.window ?? view
-        popover.sourceView = base
-        if let spot = (view.window as? TouchWindow)?.spot {
-            popover.sourceRect = CGRect(origin: spot, size: .zero).insetBy(dx: -1, dy: -1)
-        } else {
-            popover.sourceRect = CGRect(x: base.bounds.midX, y: base.bounds.midY, width: 0, height: 0)
-            popover.permittedArrowDirections = []
-        }
-    }
 }
 
-final class TouchWindow: UIWindow {
-    private(set) var spot: CGPoint?
-
-    override func sendEvent(_ event: UIEvent) {
-        if let touch = event.allTouches?.first(where: { $0.phase == .began }) { spot = touch.location(in: self) }
-        super.sendEvent(event)
-    }
-}
-
-private final class _Host<Content: View>: UIHostingController<Content> {
-    override init(rootView: Content) {
-        super.init(rootView: rootView)
-        if #available(iOS 16, *) { sizingOptions = .preferredContentSize } else { _fit() }
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        if #unavailable(iOS 16) { _fit() }
-    }
-
-    private func _fit() {
-        let size = view.intrinsicContentSize
-        if preferredContentSize != size { preferredContentSize = size }
+extension UIPopoverPresentationController {
+    func anchor(_ view: UIView, _ rect: CGRect?) {
+        sourceView = view
+        sourceRect = rect ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+        if rect == nil { permittedArrowDirections = [] }
     }
 }
 
 extension Sheet {
-    static func show(_ content: some View) -> SheetHandle {
-        let host = _Host(rootView: content)
+    static func show(_ content: some View, on presenter: Presenter?) -> SheetHandle {
+        let host = SizingHost(rootView: content, sizing: .preferredContentSize)
         host.modalPresentationStyle = .formSheet
         host.isModalInPresentation = true
         let sheet = SheetHandle { [weak host] done in
             guard let host else { return done() }
             host.dismissAfterTransition(done)
         }
-        UIViewController.top?.presentAfterTransition(host) { !sheet.isClosed }
+        presenter?.top.presentAfterTransition(host) { !sheet.isClosed }
         return sheet
     }
 }
 
 extension Popover {
-    static func show(_ content: (@escaping () -> Void) -> some View) {
-        guard let top = UIViewController.top else { return }
+    static func show(from view: UIView, rect: CGRect?, _ content: (@escaping () -> Void) -> some View) {
+        guard let top = view.presenter?.top else { return }
         weak var shown: UIViewController?
-        let host = _Host(rootView: content { shown?.presentingViewController?.dismiss(animated: true) })
+        let host = SizingHost(rootView: content { shown?.presentingViewController?.dismiss(animated: true) }, sizing: .preferredContentSize)
         shown = host
         host.modalPresentationStyle = .popover
-        top.anchor(host)
+        host.popoverPresentationController?.anchor(view, rect)
         host.popoverPresentationController?.adaptiveSheetPresentationController.detents = [.medium(), .large()]
         top.presentAfterTransition(host)
     }
 }
 
+struct _AnchorView: UIViewRepresentable {
+    let anchor: PopoverAnchor
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        anchor.view = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        anchor.view = view
+    }
+}
+
 extension ImagePicker {
-    static func urls(message: String? = nil, prompt: String? = nil, multiple: Bool = false) async -> [URL] {
-        guard let top = UIViewController.top else { return [] }
+    static func urls(
+        message: String? = nil,
+        prompt: String? = nil,
+        multiple: Bool = false,
+        on presenter: Presenter?,
+        from view: UIView? = nil,
+        rect: CGRect? = nil
+    ) async -> [URL] {
+        guard let presenter else { return [] }
         let sources = [String(localized: "Photo Library"), String(localized: "Files")]
-        guard let source = await _choose(message, sources, from: top) else { return [] }
+        guard let source = await _choose(message, sources, on: presenter.top, from: view, rect: rect) else { return [] }
         guard source == 0 else {
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
             picker.allowsMultipleSelection = multiple
-            return await DocumentPicker.present(picker)
+            return await DocumentPicker.present(picker, on: presenter)
         }
-        return await withCheckedContinuation { continuation in
-            top.presentAfterTransition(_Photos(multiple) { continuation.resume(returning: $0) }.picker)
-        }
+        return await _Photos.present(multiple: multiple, on: presenter)
     }
 
-    private static func _choose(_ message: String?, _ titles: [String], from top: UIViewController) async -> Int? {
+    private static func _choose(
+        _ message: String?,
+        _ titles: [String],
+        on top: UIViewController,
+        from view: UIView?,
+        rect: CGRect?
+    ) async -> Int? {
         await withCheckedContinuation { continuation in
             let sheet = UIAlertController(title: message, message: nil, preferredStyle: .actionSheet)
             for (index, title) in titles.enumerated() {
                 sheet.addAction(UIAlertAction(title: title, style: .default) { _ in continuation.resume(returning: index) })
             }
             sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { _ in continuation.resume(returning: nil) })
-            top.anchor(sheet)
+            sheet.popoverPresentationController?.anchor(view ?? top.view, rect)
             top.presentAfterTransition(sheet)
         }
     }
 }
 
 @MainActor
-final class DocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+class PickerDelegate: NSObject, UIAdaptivePresentationControllerDelegate {
     private var done: CheckedContinuation<[URL], Never>?
 
-    static func present(_ picker: UIDocumentPickerViewController) async -> [URL] {
-        guard let top = UIViewController.top else { return [] }
-        let delegate = DocumentPicker()
-        picker.delegate = delegate
-        picker.presentationController?.delegate = delegate
-        let urls = await withCheckedContinuation { done in
-            delegate.done = done
+    func _present(_ picker: UIViewController, on presenter: Presenter?) async -> [URL] {
+        guard let top = presenter?.top else { return [] }
+        picker.presentationController?.delegate = self
+        return await withCheckedContinuation { done in
+            self.done = done
             top.presentAfterTransition(picker)
         }
-        withExtendedLifetime(delegate) {}
-        return urls
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        _finish([])
+    }
+
+    func _finish(_ urls: [URL]) {
+        done?.resume(returning: urls)
+        done = nil
+    }
+}
+
+final class DocumentPicker: PickerDelegate, UIDocumentPickerDelegate {
+    static func present(_ picker: UIDocumentPickerViewController, on presenter: Presenter?) async -> [URL] {
+        let delegate = DocumentPicker()
+        picker.delegate = delegate
+        return await delegate._present(picker, on: presenter)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -159,83 +160,63 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptivePresen
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         _finish([])
     }
-
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        _finish([])
-    }
-
-    private func _finish(_ urls: [URL]) {
-        done?.resume(returning: urls)
-        done = nil
-    }
 }
 
-@MainActor
-private final class _Photos: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
-    let picker: PHPickerViewController
-    private var done: (([URL]) -> Void)?
-    private var keep: _Photos?
-
-    init(_ multiple: Bool, done: @escaping ([URL]) -> Void) {
+private final class _Photos: PickerDelegate, PHPickerViewControllerDelegate {
+    static func present(multiple: Bool, on presenter: Presenter) async -> [URL] {
         var config = PHPickerConfiguration()
         config.filter = .images
         config.selectionLimit = multiple ? 0 : 1
-        picker = PHPickerViewController(configuration: config)
-        self.done = done
-        super.init()
-        keep = self
-        picker.delegate = self
-        picker.presentationController?.delegate = self
+        let picker = PHPickerViewController(configuration: config)
+        let delegate = _Photos()
+        picker.delegate = delegate
+        return await delegate._present(picker, on: presenter)
     }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        let providers = results.map(\.itemProvider)
+        let folder = Self._folder()
+        let loads = results.map { result in Task { await Self._load(result.itemProvider, into: folder) } }
         Task {
             var urls: [URL] = []
-            for provider in providers {
-                if let url = await Self._load(provider) { urls.append(url) }
+            for load in loads {
+                if let url = await load.value { urls.append(url) }
             }
             _finish(urls)
         }
     }
 
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        _finish([])
+    private static func _folder() -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Photos", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
-    private func _finish(_ urls: [URL]) {
-        done?(urls)
-        done = nil
-        keep = nil
-    }
-
-    private static func _load(_ provider: NSItemProvider) async -> URL? {
+    private static func _load(_ provider: NSItemProvider, into folder: URL) async -> URL? {
         await withCheckedContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
-                continuation.resume(returning: url.flatMap(_copy))
+                continuation.resume(returning: url.flatMap { _copy($0, into: folder) })
             }
         }
     }
 
-    private nonisolated static func _copy(_ url: URL) -> URL? {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let target = folder.appendingPathComponent(url.lastPathComponent)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
-              (try? FileManager.default.copyItem(at: url, to: target)) != nil else { return nil }
-        return target
+    private nonisolated static func _copy(_ url: URL, into folder: URL) -> URL? {
+        let target = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(url.pathExtension)
+        return (try? FileManager.default.copyItem(at: url, to: target)) != nil ? target : nil
     }
 }
 
-extension Alert {
+extension AlertPanel {
     static func show(
         _ message: String,
         info: String = "",
         buttons: [String] = [],
         style: AlertStyle = .warning,
-        suppressible: Bool = false
+        suppressible: Bool = false,
+        on presenter: Presenter?
     ) async -> (index: Int, suppressed: Bool) {
-        guard let top = UIViewController.top else { return (-1, false) }
+        guard let top = presenter?.top else { return (-1, false) }
         let titles = buttons.isEmpty ? [String(localized: "OK")] : buttons
         let cancel = titles.firstIndex(of: String(localized: "Cancel"))
         return await withCheckedContinuation { continuation in
@@ -259,8 +240,8 @@ extension Alert {
 }
 
 extension PasswordPrompt {
-    static func ask(_ name: String, sheet: Bool = true) async -> String? {
-        await UIAlertController.prompt(_title(name), message: _info) {
+    static func ask(_ name: String, on presenter: Presenter?) async -> String? {
+        await UIAlertController.prompt(_title(name), message: _info, on: presenter) {
             $0.isSecureTextEntry = true
             $0.textContentType = .password
         }
@@ -271,9 +252,10 @@ extension UIAlertController {
     static func prompt(
         _ title: String,
         message: String,
+        on presenter: Presenter?,
         field: @escaping (UITextField) -> Void
     ) async -> String? {
-        guard let host = UIViewController.top else { return nil }
+        guard let host = presenter?.top else { return nil }
         return await withCheckedContinuation { continuation in
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
             alert.addTextField(configurationHandler: field)

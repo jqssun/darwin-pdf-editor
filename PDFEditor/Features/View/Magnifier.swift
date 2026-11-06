@@ -24,8 +24,7 @@ final class Magnifier {
     private var grab: CGVector?
     private var pinch: (level: CGFloat, sum: CGFloat)?
     private var link: FrameLink?
-    private var rendering = false
-    private var stale = false
+    private let pass = Offload()
 
     init(_ view: DocumentView) {
         self.view = view
@@ -52,13 +51,14 @@ final class Magnifier {
         return true
     }
 
-    func key(_ characters: String, modifiers: KeyModifiers) -> Bool {
+    func key(_ command: KeyCommand?, _ characters: String, modifiers: KeyModifiers) -> Bool {
         guard isShown, modifiers.isDisjoint(with: [.command, .control, .option]), let model = view.model else { return false }
-        let step: CGFloat
-        switch characters {
-        case "\u{1b}":
+        if command == .cancel {
             model.magnifies = false
             return true
+        }
+        let step: CGFloat
+        switch characters {
         case "+", "=": step = 0.25
         case "-", "_": step = -0.25
         default: return false
@@ -204,10 +204,6 @@ final class Magnifier {
 
     private func _render() {
         guard let lens = _lens, let space = _space, let model = view.model, let file = model.file, view.window != nil else { return }
-        guard !rendering else {
-            stale = true
-            return
-        }
         let level = _level
         let scale = view.backingScale
         let middle = view.convert(center, from: space)
@@ -230,20 +226,13 @@ final class Magnifier {
             request.space = view.renderSpace
             return (frame, request)
         }
-        rendering = true
         let requests = pieces.map(\.1)
-        Task { [weak self] in
-            let images = await Task.detached { requests.map { file.render($0) { false } } }.value
+        pass.run({ requests.map { file.render($0) { false } } }) { [weak self] images in
             guard let self else { return }
-            rendering = false
             lens.show(_compose(pieces, images: images, area: area, level: level, scale: scale))
             #if os(macOS)
             panel?.invalidateShadow()
             #endif
-            if stale {
-                stale = false
-                _render()
-            }
         }
     }
 
@@ -280,6 +269,7 @@ final class Magnifier {
             overlay.drawAll(page, over: local, scale: level * scale, height: target.height, in: context)
             context.restoreGState()
         }
+        _tone(context)
         return context.makeImage()
     }
 }
@@ -295,7 +285,10 @@ extension Magnifier {
     }
 
     func key(_ event: NSEvent) -> Bool {
-        key(event.charactersIgnoringModifiers ?? "", modifiers: KeyModifiers(event.modifierFlags))
+        let modifiers = KeyModifiers(event.modifierFlags)
+        return isShown && KeyBindings.claim(event) { self.key($0, "", modifiers: modifiers) } text: {
+            self.key(nil, $0, modifiers: modifiers)
+        }
     }
 
     func magnify(_ event: NSEvent) -> Bool {
@@ -315,6 +308,8 @@ extension Magnifier {
     private func _point(_ event: NSEvent) -> CGPoint? {
         _space?.convert(event.locationInWindow, from: nil)
     }
+
+    private func _tone(_ context: CGContext) {}
 
     private func _open() {
         guard let window = view.window, let clip = _clip else { return }
@@ -359,8 +354,32 @@ extension Magnifier {
         }
     }
 }
+
+extension LensView {
+    private var _host: NSView {
+        self
+    }
+
+    private func _setUp() {
+        wantsLayer = true
+        layer?.cornerRadius = 7.5
+        layer?.masksToBounds = true
+    }
+
+    override var wantsUpdateLayer: Bool {
+        true
+    }
+
+    override func updateLayer() {
+        layer?.backgroundColor = Theme.current.gap.cgColor
+    }
+}
 #else
 extension Magnifier {
+    func key(_ key: UIKey) -> Bool {
+        self.key(KeyCommand(key), key.charactersIgnoringModifiers, modifiers: KeyModifiers(key.modifierFlags))
+    }
+
     fileprivate func pan(_ gesture: UIPanGestureRecognizer) {
         guard let space = _space else { return }
         let point = gesture.location(in: space)
@@ -381,6 +400,10 @@ extension Magnifier {
         default:
             pinch = nil
         }
+    }
+
+    private func _tone(_ context: CGContext) {
+        Theme.current.apply(to: context)
     }
 
     private func _open() {
@@ -406,24 +429,13 @@ extension Magnifier {
         UIView.animate(withDuration: 0.1, delay: 0, options: .curveEaseOut) { lens.frame = frame }
     }
 }
-#endif
 
-private final class LensView: PlatformView {
-    private let content = BitmapView()
-    private let ring = LensRing()
-    #if os(iOS)
-    private let clip = UIView()
-    weak var owner: Magnifier?
-    #endif
+extension LensView {
+    private var _host: UIView {
+        clip
+    }
 
-    override init(frame frameRect: CGRect) {
-        super.init(frame: frameRect)
-        #if os(macOS)
-        wantsLayer = true
-        layer?.cornerRadius = 7.5
-        layer?.masksToBounds = true
-        let host: NSView = self
-        #else
+    private func _setUp() {
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.3
         layer.shadowRadius = 8
@@ -433,28 +445,8 @@ private final class LensView: PlatformView {
         fill(clip)
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(_pan(_:))))
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(_pinch(_:))))
-        let host: UIView = clip
-        #endif
-        content.gravity = .center
-        for view in [content, ring] {
-            view.autoresizingMask = [.width, .height]
-            host.addSubview(view)
-        }
     }
 
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    #if os(macOS)
-    override var wantsUpdateLayer: Bool {
-        true
-    }
-
-    override func updateLayer() {
-        layer?.backgroundColor = Theme.current.gap.cgColor
-    }
-    #else
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 7.5, cornerHeight: 7.5, transform: nil)
@@ -467,17 +459,37 @@ private final class LensView: PlatformView {
     @objc private func _pinch(_ gesture: UIPinchGestureRecognizer) {
         owner?.pinch(gesture)
     }
+}
+#endif
+
+private final class LensView: PlatformView {
+    private let content = BitmapView()
+    private let ring = LensRing()
+    #if os(iOS)
+    private let clip = UIView()
+    weak var owner: Magnifier?
     #endif
+
+    override init(frame frameRect: CGRect) {
+        super.init(frame: frameRect)
+        _setUp()
+        content.gravity = .center
+        _host.fill(content)
+        _host.fill(ring)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
 
     func show(_ image: CGImage?) {
         #if os(macOS)
         content.contentFilters = Theme.current.filters
+        needsDisplay = true
         #else
-        content.theme = Theme.current
         clip.backgroundColor = Theme.current.gap
         #endif
         content.image = image
-        needsDisplay = true
     }
 }
 
@@ -496,13 +508,16 @@ private final class LensRing: PlatformView {
     #endif
 
     override func draw(_ dirtyRect: CGRect) {
-        let path = PlatformBezierPath(roundedRect: bounds.insetBy(dx: 2.5, dy: 2.5), xRadius: 5, yRadius: 5)
-        PlatformColor.black.setStroke()
-        path.lineWidth = 5
-        path.stroke()
-        PlatformColor(srgbRed: 238 / 255, green: 237 / 255, blue: 242 / 255, alpha: 1).setStroke()
-        path.lineWidth = 3
-        path.stroke()
+        guard let context = CGContext.current else { return }
+        let path = CGPath(roundedRect: bounds.insetBy(dx: 2.5, dy: 2.5), cornerWidth: 5, cornerHeight: 5, transform: nil)
+        context.addPath(path)
+        context.setLineWidth(5)
+        context.setStrokeColor(CGColor(gray: 0, alpha: 1))
+        context.strokePath()
+        context.addPath(path)
+        context.setLineWidth(3)
+        context.setStrokeColor(CGColor(srgbRed: 238 / 255, green: 237 / 255, blue: 242 / 255, alpha: 1))
+        context.strokePath()
     }
 }
 

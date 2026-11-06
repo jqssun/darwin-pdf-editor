@@ -21,13 +21,7 @@ final class InlineEditor: NSObject {
     typealias Filter = @MainActor (_ text: String, _ range: NSRange, _ change: String) -> (text: String, caret: Int)?
 
     struct Look {
-        #if os(macOS)
-        private static let _ink: (text: PlatformColor, paper: PlatformColor) = (.textColor, .textBackgroundColor)
-        #else
-        private static let _ink: (text: PlatformColor, paper: PlatformColor) = (.label, .systemBackground)
-        #endif
-
-        static let form = Look(color: _ink.text, background: _ink.paper.withAlphaComponent(0.9), inset: CGSize(width: 2, height: 0))
+        static let form = Look(color: .text, background: .textBackground.withAlphaComponent(0.9), inset: CGSize(width: 2, height: 0))
 
         let color: PlatformColor
         let background: PlatformColor?
@@ -56,17 +50,15 @@ final class InlineEditor: NSObject {
         self.rect = rect
         self.page = page
         control = Self._control(style, text: text, alignment: alignment, look: look)
-        box = ScaledBox(content: control, base: rect.size, font: font)
+        box = ScaledBox(content: control, font: font)
         super.init()
         _setUp(style, text: text, font: font, alignment: alignment, look: look)
     }
 
     func restyle(paragraphs: Bool, _ change: (TextAttributes) -> TextAttributes) {
-        guard case let (storage, selected)? = _styled else { return }
-        let range = paragraphs ? (storage.string as NSString).paragraphRange(for: selected) : selected
-        if range.length > 0 {
-            _styling(range) { storage.restyle(range, change) }
-        }
+        guard case let (string, selected)? = _selection else { return }
+        let range = paragraphs ? (string as NSString).paragraphRange(for: selected) : selected
+        if range.length > 0 { _restyle(range, change) }
         typing = change(typing)
         onSelect?()
     }
@@ -82,9 +74,9 @@ final class InlineEditor: NSObject {
         _end(.commit)
     }
 
-    func close() {
+    func close(refocus: Bool = true) {
         ended = true
-        host?.unhost(box)
+        host?.unhost(box, refocus: refocus)
     }
 
     func command(_ key: KeyCommand, multiline: Bool) -> Bool {
@@ -119,7 +111,6 @@ final class InlineEditor: NSObject {
     func _resize() {
         guard let resize, let host else { return }
         rect = resize(rich, typing)
-        box.base = rect.size
         host.host(box, over: rect, page: page)
     }
 
@@ -130,9 +121,32 @@ final class InlineEditor: NSObject {
     }
 }
 
-extension CGSize {
-    func zoom(over base: CGSize) -> CGFloat {
-        base.width * base.height > 0 ? sqrt(width * height / (base.width * base.height)) : 1
+extension NSAttributedString {
+    var rtf: Data? {
+        try? data(from: NSRange(location: 0, length: length), documentAttributes: [.documentType: DocumentType.rtf])
+    }
+
+    func scaled(by factor: CGFloat) -> NSAttributedString {
+        let out = NSMutableAttributedString(attributedString: self)
+        out.restyle(NSRange(location: 0, length: out.length)) { $0.scaled(by: factor) }
+        return out
+    }
+}
+
+extension TextAttributes {
+    func scaled(by factor: CGFloat) -> TextAttributes {
+        var out = self
+        if let font = self[.font] as? PlatformFont { out[.font] = font.withSize(font.pointSize * factor) }
+        if let style = (self[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
+            style.minimumLineHeight *= factor
+            style.maximumLineHeight *= factor
+            style.firstLineHeadIndent *= factor
+            style.headIndent *= factor
+            style.lineSpacing *= factor
+            out[.paragraphStyle] = style
+        }
+        if let kern = self[.kern] as? CGFloat { out[.kern] = kern * factor }
+        return out
     }
 }
 

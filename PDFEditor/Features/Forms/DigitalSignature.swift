@@ -31,7 +31,14 @@ enum DigitalSignature {
         let identity: SecIdentity
     }
 
+    struct Signed {
+        let field: String
+        let contents: Data
+        let range: [Int]
+    }
+
     private static let placeholder = "[0 9999999999 9999999999 9999999999]"
+    private static let hexDigits = Array("0123456789ABCDEF".utf8)
 
     static func dictionary(for field: Field, identity: SecIdentity, date: Date, marker: Data) -> [String: PDFValue] {
         let capacity = 8192 + 4 * (identity.certificate.map { (SecCertificateCopyData($0) as Data).count } ?? 2048)
@@ -62,7 +69,7 @@ enum DigitalSignature {
 
     static func sign(_ data: Data, _ pending: Pending) throws -> Data {
         var out = data
-        let tag = Data(("<" + pending.marker.map { String(format: "%02X", $0) }.joined()).utf8)
+        let tag = Data("<".utf8) + _hex(pending.marker)
         guard let open = out.range(of: tag, options: .backwards),
               let slot = out.range(of: Data(placeholder.utf8), options: .backwards, in: max(0, open.lowerBound - 4096) ..< open.lowerBound),
               let close = out[open.upperBound...].firstIndex(of: UInt8(ascii: ">"))
@@ -71,23 +78,31 @@ enum DigitalSignature {
         var range = "[0 \(start) \(end) \(out.count - end)"
         range += String(repeating: " ", count: placeholder.count - range.count - 1) + "]"
         out.replaceSubrange(slot, with: Data(range.utf8))
-        let der = try _cms(out[..<start] + out[end...], identity: pending.identity)
+        let der = try _cms([out[..<start], out[end...]], identity: pending.identity)
         guard der.count * 2 <= end - start - 2
         else { throw Failure(errorDescription: String(localized: "Signature is too large for its reserved space.")) }
-        let hex = der.map { String(format: "%02X", $0) }.joined()
-        out.replaceSubrange(start + 1 ..< start + 1 + hex.utf8.count, with: Data(hex.utf8))
+        let hex = _hex(der)
+        out.replaceSubrange(start + 1 ..< start + 1 + hex.count, with: hex)
         return out
     }
 
     static func checks(in doc: Doc) -> [SignatureCheck] {
         guard let data = doc.store.reader?.bytes else { return [] }
+        return checks(signed(in: doc), in: data)
+    }
+
+    static func signed(in doc: Doc) -> [Signed] {
         let store = doc.store
         return doc.fields.filter { $0.type == "Sig" }.compactMap { field in
             guard let sig = field.value?.dict,
                   let range = store.resolve(sig["ByteRange"]).array?.compactMap({ store.resolve($0).int }), range.count == 4,
                   let contents = store.resolve(sig["Contents"]).data else { return nil }
-            return _check(field.name, contents: contents, range: range, in: data)
+            return Signed(field: field.name, contents: contents, range: range)
         }
+    }
+
+    static func checks(_ signed: [Signed], in data: Data) -> [SignatureCheck] {
+        signed.compactMap { _check($0.field, contents: $0.contents, range: $0.range, in: data) }
     }
 
     static func keychain<T>(_ type: CFString) -> [T] {
@@ -108,7 +123,7 @@ enum DigitalSignature {
         guard a == 0, b > 0, c > b, d >= 0, c + d <= data.count else { return nil }
         let bytes = [UInt8](contents)
         guard let info = Node(bytes[...]),
-              let verdict = _verify(info, content: data[..<b] + data[c ..< c + d], policy: SecPolicyCreateBasicX509(), depth: 0)
+              let verdict = _verify(info, content: [data[..<b], data[c ..< c + d]], policy: SecPolicyCreateBasicX509(), depth: 0)
         else { return SignatureCheck(field: field, signer: nil, date: nil, intact: false, trusted: false, complete: false) }
         let tail = data[(c + d)...]
         return SignatureCheck(
@@ -121,21 +136,43 @@ enum DigitalSignature {
         )
     }
 
+    private enum Tag {
+        static let integer: UInt8 = 0x02
+        static let octets: UInt8 = 0x04
+        static let null: UInt8 = 0x05
+        static let oid: UInt8 = 0x06
+        static let utcTime: UInt8 = 0x17
+        static let genTime: UInt8 = 0x18
+        static let sequence: UInt8 = 0x30
+        static let set: UInt8 = 0x31
+        // constructed octet string
+        static let chunks: UInt8 = 0x24
+        static let keyID: UInt8 = 0x80
+        static let context0: UInt8 = 0xA0
+        static let context1: UInt8 = 0xA1
+        static let context3: UInt8 = 0xA3
+        static let constructed: UInt8 = 0x20
+        static let highNumber: UInt8 = 0x1F
+    }
+
     private struct Node {
+        static let nesting = 32
+
         let tag: UInt8
         let raw: ArraySlice<UInt8>
         let body: ArraySlice<UInt8>
 
         init?(_ bytes: ArraySlice<UInt8>, depth: Int = 0) {
             var pos = bytes.startIndex
-            guard depth < 32, pos < bytes.endIndex, bytes[pos] != 0, bytes[pos] & 0x1F != 0x1F else { return nil }
+            guard depth < Self.nesting, pos < bytes.endIndex, bytes[pos] != 0, bytes[pos] & Tag.highNumber != Tag.highNumber
+            else { return nil }
             tag = bytes[pos]
             pos += 1
             guard pos < bytes.endIndex else { return nil }
             let first = Int(bytes[pos])
             pos += 1
             if first == 0x80 {
-                guard tag & 0x20 != 0 else { return nil }
+                guard tag & Tag.constructed != 0 else { return nil }
                 var end = pos
                 while end + 1 < bytes.endIndex, bytes[end] != 0 || bytes[end + 1] != 0 {
                     guard let child = Node(bytes[end...], depth: depth + 1) else { return nil }
@@ -159,7 +196,7 @@ enum DigitalSignature {
         }
 
         var items: [Node] {
-            guard tag & 0x20 != 0 else { return [] }
+            guard tag & Tag.constructed != 0 else { return [] }
             var out: [Node] = []
             var rest = body
             while !rest.isEmpty {
@@ -171,11 +208,18 @@ enum DigitalSignature {
         }
 
         var octets: [UInt8] {
-            tag == 0x24 ? items.flatMap(\.body) : Array(body)
+            tag == Tag.chunks ? items.flatMap(\.body) : Array(body)
         }
 
-        var der: [UInt8] {
-            _der(tag, tag & 0x20 == 0 ? Array(body) : items.flatMap(\.der))
+        func der(_ depth: Int = 0) -> [UInt8]? {
+            guard depth < Self.nesting else { return nil }
+            guard tag & Tag.constructed != 0 else { return _der(tag, Array(body)) }
+            var out: [UInt8] = []
+            for item in items {
+                guard let child = item.der(depth + 1) else { return nil }
+                out += child
+            }
+            return _der(tag, out)
         }
 
         func item(_ index: Int) -> Node? {
@@ -206,13 +250,13 @@ enum DigitalSignature {
         init?(_ cert: SecCertificate) {
             let der = [UInt8](SecCertificateCopyData(cert) as Data)
             guard let fields = Node(der[...])?.item(0)?.items else { return nil }
-            let skip = fields.first?.tag == 0xA0 ? 1 : 0
+            let skip = fields.first?.tag == Tag.context0 ? 1 : 0
             guard fields.count > skip + 5 else { return nil }
             (serial, issuer, subject) = (fields[skip], fields[skip + 2], fields[skip + 4])
             algorithm = Array(fields[skip + 5].item(0)?.item(0)?.body ?? [])
             let times = fields[skip + 3].items.compactMap(_date)
             validity = times.count == 2 && times[0] <= times[1] ? times[0] ... times[1] : nil
-            let ext = fields.first { $0.tag == 0xA3 }?.item(0)?.items.first { $0.matches(OID.ski) }
+            let ext = fields.first { $0.tag == Tag.context3 }?.item(0)?.items.first { $0.matches(OID.ski) }
             ski = ext?.items.last.flatMap { Node($0.octets[...]) }.map { Array($0.body) }
         }
     }
@@ -263,28 +307,42 @@ enum DigitalSignature {
         let rsa: [UInt8]
         let ec: [UInt8]?
         let pkcs1: SecKeyAlgorithm?
-        let digest: (Data) -> [UInt8]
+        let digest: @Sendable ([Data]) -> [UInt8]
 
-        static var all: [Scheme] {
-            [
-                Scheme(hash: OID.md5, rsa: OID.md5RSA, ec: nil, pkcs1: nil) { Array(Insecure.MD5.hash(data: $0)) },
-                Scheme(hash: OID.sha1, rsa: OID.sha1RSA, ec: OID.sha1EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA1) { Array(Insecure.SHA1.hash(data: $0)) },
-                Scheme(hash: OID.sha256, rsa: OID.sha256RSA, ec: OID.sha256EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA256) { Array(SHA256.hash(data: $0)) },
-                Scheme(hash: OID.sha384, rsa: OID.sha384RSA, ec: OID.sha384EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA384) { Array(SHA384.hash(data: $0)) },
-                Scheme(hash: OID.sha512, rsa: OID.sha512RSA, ec: OID.sha512EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA512) { Array(SHA512.hash(data: $0)) }
-            ]
-        }
+        static let all = [
+            Scheme(hash: OID.md5, rsa: OID.md5RSA, ec: nil, pkcs1: nil) { _digest(Insecure.MD5.self, $0) },
+            Scheme(hash: OID.sha1, rsa: OID.sha1RSA, ec: OID.sha1EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA1) { _digest(Insecure.SHA1.self, $0) },
+            Scheme(hash: OID.sha256, rsa: OID.sha256RSA, ec: OID.sha256EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA256) { _digest(SHA256.self, $0) },
+            Scheme(hash: OID.sha384, rsa: OID.sha384RSA, ec: OID.sha384EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA384) { _digest(SHA384.self, $0) },
+            Scheme(hash: OID.sha512, rsa: OID.sha512RSA, ec: OID.sha512EC, pkcs1: .rsaSignatureDigestPKCS1v15SHA512) { _digest(SHA512.self, $0) }
+        ]
 
         func verify(_ key: SecKey, scheme: [UInt8], hashed: [UInt8], signature: [UInt8]) -> Bool {
             let input: (SecKeyAlgorithm, [UInt8])
             if scheme == OID.rsa || scheme == rsa {
-                input = pkcs1.map { ($0, hashed) } ?? (.rsaSignatureDigestPKCS1v15Raw, _der(0x30, _id(hash, null: true) + _der(0x04, hashed)))
+                input = pkcs1.map { ($0, hashed) }
+                    ?? (.rsaSignatureDigestPKCS1v15Raw, _der(Tag.sequence, _id(hash, null: true) + _der(Tag.octets, hashed)))
             } else if let ec, scheme == ec || scheme == OID.ec || OID.curves.contains(scheme) {
                 input = (.ecdsaSignatureDigestX962, hashed)
             } else {
                 return false
             }
             return SecKeyVerifySignature(key, input.0, Data(input.1) as CFData, Data(signature) as CFData, nil)
+        }
+    }
+
+    private static func _digest<H: HashFunction>(_: H.Type, _ parts: [Data]) -> [UInt8] {
+        var hash = H()
+        for part in parts {
+            hash.update(data: part)
+        }
+        return Array(hash.finalize())
+    }
+
+    private static func _hex(_ bytes: some Sequence<UInt8>) -> Data {
+        bytes.reduce(into: Data()) { out, byte in
+            out.append(hexDigits[Int(byte >> 4)])
+            out.append(hexDigits[Int(byte & 0x0F)])
         }
     }
 
@@ -304,15 +362,15 @@ enum DigitalSignature {
     }
 
     private static func _oid(_ arcs: [UInt8]) -> [UInt8] {
-        _der(0x06, arcs)
+        _der(Tag.oid, arcs)
     }
 
     private static func _id(_ oid: [UInt8], null: Bool) -> [UInt8] {
-        _der(0x30, _oid(oid) + (null ? [0x05, 0x00] : []))
+        _der(Tag.sequence, _oid(oid) + (null ? [Tag.null, 0x00] : []))
     }
 
     private static func _attribute(_ type: [UInt8], _ value: [UInt8]) -> [UInt8] {
-        _der(0x30, _oid(type) + _der(0x31, value))
+        _der(Tag.sequence, _oid(type) + _der(Tag.set, value))
     }
 
     private static func _set(_ items: [[UInt8]]) -> [UInt8] {
@@ -322,13 +380,13 @@ enum DigitalSignature {
     private static func _time(_ date: Date) -> [UInt8] {
         let text = PDFDate.string(from: date).dropFirst(2)
         let utc = (1950 ..< 2050).contains(Int(text.prefix(4)) ?? 2000)
-        return _der(utc ? 0x17 : 0x18, Array((utc ? text.dropFirst(2) : text).utf8))
+        return _der(utc ? Tag.utcTime : Tag.genTime, Array((utc ? text.dropFirst(2) : text).utf8))
     }
 
     private static func _date(_ node: Node) -> Date? {
-        let utc = node.tag == 0x17
+        let utc = node.tag == Tag.utcTime
         let digits = node.body.dropLast()
-        guard utc || node.tag == 0x18, digits.count == (utc ? 12 : 14), node.body.last == UInt8(ascii: "Z"),
+        guard utc || node.tag == Tag.genTime, digits.count == (utc ? 12 : 14), node.body.last == UInt8(ascii: "Z"),
               digits.allSatisfy({ (0x30 ... 0x39).contains($0) }) else { return nil }
         let text = String(decoding: digits, as: UTF8.self)
         guard utc else { return PDFDate.formatter.date(from: text) }
@@ -345,7 +403,7 @@ enum DigitalSignature {
         return chain
     }
 
-    private static func _cms(_ content: Data, identity: SecIdentity) throws -> [UInt8] {
+    private static func _cms(_ content: [Data], identity: SecIdentity) throws -> [UInt8] {
         var key: SecKey?
         SecIdentityCopyPrivateKey(identity, &key)
         guard let cert = identity.certificate, let key, let parts = Cert(cert) else { throw Failure(status: errSecParam) }
@@ -353,58 +411,60 @@ enum DigitalSignature {
         let attributes = _set([
             _attribute(OID.contentType, _oid(OID.data)),
             _attribute(OID.signingTime, _time(Date())),
-            _attribute(OID.messageDigest, _der(0x04, Array(SHA256.hash(data: content))))
+            _attribute(OID.messageDigest, _der(Tag.octets, _digest(SHA256.self, content)))
         ])
         var error: Unmanaged<CFError>?
         let algorithm: SecKeyAlgorithm = ec ? .ecdsaSignatureMessageX962SHA256 : .rsaSignatureMessagePKCS1v15SHA256
-        guard let signature = SecKeyCreateSignature(key, algorithm, Data(_der(0x31, attributes)) as CFData, &error) else {
+        guard let signature = SecKeyCreateSignature(key, algorithm, Data(_der(Tag.set, attributes)) as CFData, &error) else {
             throw Failure(errorDescription: error?.takeRetainedValue().localizedDescription)
         }
+        let version = _der(Tag.integer, [1])
         let digest = _id(OID.sha256, null: true)
         let signer: [[UInt8]] = [
-            [0x02, 0x01, 0x01],
-            _der(0x30, Array(parts.issuer.raw) + Array(parts.serial.raw)),
+            version,
+            _der(Tag.sequence, Array(parts.issuer.raw) + Array(parts.serial.raw)),
             digest,
-            _der(0xA0, attributes),
+            _der(Tag.context0, attributes),
             ec ? _id(OID.sha256EC, null: false) : _id(OID.sha256RSA, null: true),
-            _der(0x04, [UInt8](signature as Data))
+            _der(Tag.octets, [UInt8](signature as Data))
         ]
         let signed: [[UInt8]] = [
-            [0x02, 0x01, 0x01],
-            _der(0x31, digest),
-            _der(0x30, _oid(OID.data)),
-            _der(0xA0, _set(_chain(cert).map { [UInt8](SecCertificateCopyData($0) as Data) })),
-            _der(0x31, _der(0x30, signer.flatMap(\.self)))
+            version,
+            _der(Tag.set, digest),
+            _der(Tag.sequence, _oid(OID.data)),
+            _der(Tag.context0, _set(_chain(cert).map { [UInt8](SecCertificateCopyData($0) as Data) })),
+            _der(Tag.set, _der(Tag.sequence, signer.flatMap(\.self)))
         ]
-        return _der(0x30, _oid(OID.signedData) + _der(0xA0, _der(0x30, signed.flatMap(\.self))))
+        return _der(Tag.sequence, _oid(OID.signedData) + _der(Tag.context0, _der(Tag.sequence, signed.flatMap(\.self))))
     }
 
     private static func _signer(_ sid: Node, in certs: [SecCertificate]) -> SecCertificate? {
         let ids = sid.items
         let matches = { (cert: SecCertificate) -> Bool in
             guard let parts = Cert(cert) else { return false }
-            if sid.tag == 0x80 { return parts.ski.map { sid.body.elementsEqual($0) } ?? false }
+            if sid.tag == Tag.keyID { return parts.ski.map { sid.body.elementsEqual($0) } ?? false }
             return ids.count == 2 && parts.issuer.raw.elementsEqual(ids[0].raw) && parts.serial.body.elementsEqual(ids[1].body)
         }
         return certs.first(where: matches) ?? keychain(kSecClassCertificate).first(where: matches)
     }
 
-    private static func _verify(_ info: Node, content: Data, policy: SecPolicy, depth: Int) -> Verdict? {
+    private static func _verify(_ info: Node, content: [Data], policy: SecPolicy, depth: Int) -> Verdict? {
         guard info.matches(OID.signedData),
               let signed = info.item(1)?.item(0)?.items, signed.count >= 4,
               let fields = signed.last?.item(0)?.items, fields.count >= 5 else { return nil }
-        let certs = signed.first { $0.tag == 0xA0 }?.items.compactMap {
+        let certs = signed.first { $0.tag == Tag.context0 }?.items.compactMap {
             SecCertificateCreateWithData(nil, Data($0.raw) as CFData)
         } ?? []
-        let attributes = fields[3].tag == 0xA0 ? fields[3] : nil
+        let (sid, digestAlgorithm) = (fields[1], fields[2])
+        let attributes = fields[3].tag == Tag.context0 ? fields[3] : nil
         let shift = attributes == nil ? 0 : 1
-        guard fields.count >= 5 + shift, let hash = fields[2].item(0), let scheme = fields[3 + shift].item(0) else { return nil }
+        guard fields.count >= 5 + shift, let hash = digestAlgorithm.item(0), let scheme = fields[3 + shift].item(0) else { return nil }
         let signature = fields[4 + shift].octets
         let date = attributes?.attribute(OID.signingTime).flatMap(_date)
-        guard let cert = _signer(fields[1], in: certs) else {
+        guard let cert = _signer(sid, in: certs) else {
             return Verdict(cert: nil, date: date, intact: false, trust: nil)
         }
-        let unsigned = fields.last?.tag == 0xA1 ? fields.last : nil
+        let unsigned = fields.last?.tag == Tag.context1 ? fields.last : nil
         let stamp = unsigned?.attribute(OID.timeStampToken, single: false).flatMap { _stamp($0, signature: signature, depth: depth + 1) }
         var trust: SecTrust?
         SecTrustCreateWithCertificates(([cert] + certs) as CFArray, policy, &trust)
@@ -415,21 +475,23 @@ enum DigitalSignature {
             let digest = algorithm.digest(content)
             let bound = attributes == nil || attributes?.attribute(OID.contentType)?.body.elementsEqual(signed[2].item(0)?.body ?? []) == true
                 && attributes?.attribute(OID.messageDigest)?.octets == digest
-            let message = attributes.map { algorithm.digest(Data([0x31] + $0.der.dropFirst())) } ?? digest
-            intact = bound && algorithm.verify(key, scheme: Array(scheme.body), hashed: message, signature: signature)
+            let message = attributes == nil ? digest : attributes?.der().map { algorithm.digest([Data([Tag.set] + $0.dropFirst())]) }
+            intact = bound && message.map { algorithm.verify(key, scheme: Array(scheme.body), hashed: $0, signature: signature) } == true
         }
         return Verdict(cert: cert, date: date, intact: intact, trust: trust)
     }
 
     private static func _stamp(_ token: Node, signature: [UInt8], depth: Int) -> Date? {
-        // fractional genTime rejected like apple tsaSupport
         guard depth <= 8, let signed = token.item(1)?.item(0)?.items, signed.count >= 4, signed.last?.items.count == 1,
               signed[2].matches(OID.tstInfo), let tst = signed[2].item(1)?.item(0)?.octets,
-              let info = Node(tst[...])?.items, info.count >= 5, info[4].tag == 0x18, let time = _date(info[4]),
-              let algorithm = Scheme.all.first(where: { [OID.sha1, OID.sha256].contains($0.hash) && info[2].item(0)?.matches($0.hash) == true }),
-              info[2].item(1)?.octets == algorithm.digest(Data(signature)),
+              let info = Node(tst[...])?.items, info.count >= 5 else { return nil }
+        let (imprint, genTime) = (info[2], info[4])
+        // fractional genTime rejected like apple tsaSupport
+        guard genTime.tag == Tag.genTime, let time = _date(genTime),
+              let algorithm = Scheme.all.first(where: { [OID.sha1, OID.sha256].contains($0.hash) && imprint.item(0)?.matches($0.hash) == true }),
+              imprint.item(1)?.octets == algorithm.digest([Data(signature)]),
               let policy = SecPolicyCreateWithProperties(kSecPolicyAppleTimeStamping, nil),
-              let verdict = _verify(token, content: Data(tst), policy: policy, depth: depth), verdict.intact,
+              let verdict = _verify(token, content: [Data(tst)], policy: policy, depth: depth), verdict.intact,
               let trust = verdict.trust, verdict.cert.flatMap(Cert.init)?.validity?.contains(time) == true
         else { return nil }
         var error: CFError?

@@ -41,7 +41,7 @@ struct InkPressure {
 
     static func factor(_ event: PointerEvent, pressure: PointerEvent?) -> CGFloat {
         let raw: CGFloat = switch event.device {
-        case .pointer: 1
+        case .mouse, .finger: 1
         case .stylus: event.pressure
         case .forceTouch: pressure.map { $0.stage == 0 ? 0 : $0.stage == 1 ? $0.pressure : 1 } ?? 0
         }

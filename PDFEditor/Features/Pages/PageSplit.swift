@@ -17,10 +17,6 @@ final class SplitTool: PageTool {
         .resizeLeftRight
     }
 
-    var creates: Bool {
-        false
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         dragging = nil
         let size = hit.page.displaySize
@@ -41,6 +37,10 @@ final class SplitTool: PageTool {
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         dragging = nil
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .decor && cuts.value(page) != nil
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {

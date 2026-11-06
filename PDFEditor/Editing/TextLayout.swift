@@ -1,3 +1,4 @@
+#if os(iOS)
 import PDFKit
 
 final class TextLayout {
@@ -165,3 +166,4 @@ final class TextLayout {
         rects.reduce(.null) { $0.union($1) }
     }
 }
+#endif

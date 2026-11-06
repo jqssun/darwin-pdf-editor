@@ -1,6 +1,14 @@
 #if os(macOS)
 import AppKit
 
+struct InputState {
+    var lastDrag: NSEvent?
+
+    func textChanged() {}
+
+    func toolChanged(_ tool: PageTool) {}
+}
+
 extension DocumentView {
     var scroller: DocumentScrollView? {
         enclosingScrollView as? DocumentScrollView
@@ -36,9 +44,19 @@ extension DocumentView {
         addSubview(page, positioned: .below, relativeTo: nil)
     }
 
+    var cursor: Cursor {
+        .current
+    }
+
     func cursorChanged() {
         window?.invalidateCursorRects(for: self)
     }
+
+    func _showSelection(on index: Int, tool: PageTool? = nil) {
+        pages[index]?.overlay.marks.needsDisplay = true
+    }
+
+    func _zoomStarted() {}
 
     func hasFocus(in view: NSView) -> Bool {
         (window?.firstResponder as? NSView)?.isDescendant(of: view) == true
@@ -75,7 +93,7 @@ extension DocumentView {
 
     override func mouseDragged(with event: NSEvent) {
         if magnifier.drag(event) { return }
-        lastDrag = event
+        input.lastDrag = event
         autoscroll(with: event)
         guard dragTool(_event(event)) else { return }
         _hover(event)
@@ -112,7 +130,7 @@ extension DocumentView {
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: magnifier.isShown ? .invisible : model?.editor?.tool.cursor ?? .arrow)
+        addCursorRect(bounds, cursor: restingCursor)
     }
 
     override func viewDidChangeBackingProperties() {
@@ -121,23 +139,23 @@ extension DocumentView {
     }
 
     private func _beginAutoscroll(_ event: NSEvent) {
-        lastDrag = event
+        input.lastDrag = event
         startAutoscroll()
     }
 
     func autoscrollTick() {
-        guard NSEvent.pressedMouseButtons & 1 != 0, let event = lastDrag else { return _endAutoscroll() }
+        guard NSEvent.pressedMouseButtons & 1 != 0, let event = input.lastDrag else { return _endAutoscroll() }
         guard autoscroll(with: event) else { return }
         dragTool(_event(event))
     }
 
     private func _endAutoscroll() {
         stopAutoscroll()
-        lastDrag = nil
+        input.lastDrag = nil
     }
 
     private func _hover(_ event: NSEvent) {
-        hover(_event(event), covered: _covered(event))
+        hover(_event(event), covered: _covered(event))?.set()
     }
 
     private func _covered(_ event: NSEvent) -> Bool {

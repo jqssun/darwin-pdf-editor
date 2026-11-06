@@ -193,9 +193,9 @@ enum AKExtras {
         switch kind {
         case .textBox:
             let text = annot.attributedText
-            model["annotationTextRTF"] = AKShapeText.rtf(text).map { .data($0) }
+            model["annotationTextRTF"] = text.rtf.map { .data($0) }
             let attributes = text.length > 0 ? text.attributes(at: 0, effectiveRange: nil) : annot.textAttributes
-            model["typingAttributesRTF"] = AKShapeText.rtf(NSAttributedString(string: "a", attributes: attributes)).map { .data($0) }
+            model["typingAttributesRTF"] = NSAttributedString(string: "a", attributes: attributes).rtf.map { .data($0) }
         case .arrow:
             guard let arrow = annot.akArrow else { break }
             model["startPoint"] = .point(arrow.start)
@@ -211,7 +211,7 @@ enum AKExtras {
         }
         guard kind.holdsText, !MeasureArt.isMeasurement(annot) else { return }
         if model["typingAttributesRTF"] == nil {
-            model["typingAttributesRTF"] = AKShapeText.rtf(NSAttributedString(string: "a", attributes: AKShapeText.defaults))
+            model["typingAttributesRTF"] = NSAttributedString(string: "a", attributes: AKShapeText.defaults).rtf
                 .map { .data($0) }
         }
         let text = AKShapeText.text(of: model)

@@ -74,12 +74,12 @@ final class ImageCrop: ObservableObject {
                 y: min(max(hit.point.y, limit.minY), limit.maxY)
             ))
         }
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         grab = nil
-        editor.redraw(page: index)
+        editor.preview(page: index)
         if !dragged, outside { commit(editor: editor) }
     }
 
@@ -104,7 +104,7 @@ final class ImageCrop: ObservableObject {
         beeps = true
         zoom = value
         (image, area) = next
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     static func zoomed(_ image: CGRect, _ area: CGRect, by scale: CGFloat, within bounds: CGRect) -> (image: CGRect, area: CGRect)? {

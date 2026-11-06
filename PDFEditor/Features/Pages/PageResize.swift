@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor
 enum PageResize {
     static func present(_ editor: DocumentEditor, current: Int) {
-        Sheet.present { PageResizeSheet(editor: editor, current: current, close: $0) }
+        Sheet.present(on: editor.presenter) { PageResizeSheet(editor: editor, current: current, close: $0) }
     }
 
     static func resize(_ page: Page, to size: CGSize) throws {
@@ -56,57 +56,41 @@ private struct PageResizeSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Page Resize")
-                .font(.headline)
+        Dialog(
+            String(localized: "Page Resize"),
+            confirm: "Apply",
+            enabled: !_pages.isEmpty,
+            status: working ? "Updating Page Size…" : nil,
+            width: 340,
+            onCancel: close,
+            onConfirm: _apply
+        ) {
             if mixed {
                 Label("Match varying page sizes for a cleaner document.", systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
-            GroupBox("New page size") {
-                VStack(alignment: .leading) {
-                    MenuPicker("Page Size", selection: $paper) {
-                        ForEach(PaperSize.presets) { Text($0.title).tag($0) }
-                        Divider()
-                        Text("Custom Size").tag(PaperSize.custom)
-                    }
-                    .labelsHidden()
-                    if paper == .custom {
-                        HStack(spacing: 4) {
-                            PaperFields(size: $custom, unit: unit)
-                            MenuPicker("Units", selection: $unit) {
-                                Text("Inches").tag(UnitLength.inches)
-                                Text("Millimeter").tag(UnitLength.millimeters)
-                                Text("Centimeter").tag(UnitLength.centimeters)
-                            }
-                            .labelsHidden()
-                            .fixedSize()
+            DialogGroup("New page size") {
+                MenuPicker("Page Size", selection: $paper, hidesLabel: true) {
+                    ForEach(PaperSize.presets) { Text($0.title).tag($0) }
+                    Divider()
+                    Text("Custom Size").tag(PaperSize.custom)
+                }
+                if paper == .custom {
+                    HStack(spacing: 4) {
+                        PaperFields(size: $custom, unit: unit)
+                        MenuPicker("Units", selection: $unit, hidesLabel: true) {
+                            Text("Inches").tag(UnitLength.inches)
+                            Text("Millimeter").tag(UnitLength.millimeters)
+                            Text("Centimeter").tag(UnitLength.centimeters)
                         }
+                        .fixedSize()
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            GroupBox("Apply to pages") {
+            DialogGroup("Apply to pages") {
                 PageRangePicker(range: $range, from: $from, to: $to, count: editor.doc.pageCount)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack {
-                if working {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Updating Page Size…")
-                }
-                Spacer()
-                Button("Cancel", role: .cancel, action: close)
-                    .keyboardShortcut(.cancelAction)
-                Button("Apply", action: _apply)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(_pages.isEmpty)
-            }
-            .disabled(working)
         }
-        .padding(20)
-        .sheetWidth(380)
     }
 
     private var _pages: [Int] {
@@ -130,15 +114,8 @@ private struct PageResizeSheet: View {
                 Platform.beep()
             }
             close()
-            #if os(macOS)
-            guard done, let window = NSApp.mainWindow else { return }
-            let alert = NSAlert()
-            alert.messageText = String(localized: "The page size in the document is updated")
-            alert.beginSheetModal(for: window)
-            #else
             guard done else { return }
-            Task { _ = await Alert.show(String(localized: "The page size in the document is updated")) }
-            #endif
+            Task { _ = await AlertPanel.show(String(localized: "The page size in the document is updated"), on: editor.presenter) }
         }
     }
 }

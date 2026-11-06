@@ -18,7 +18,7 @@ struct MenuKey: ExpressibleByStringLiteral {
         self.init(key)
     }
 
-    enum Special {
+    enum Special: CaseIterable {
         case pageUp
         case pageDown
         case upArrow
@@ -26,23 +26,7 @@ struct MenuKey: ExpressibleByStringLiteral {
     }
 
     static func special(_ key: Special, _ modifiers: KeyModifiers = []) -> MenuKey {
-        #if os(macOS)
-        let code = switch key {
-        case .pageUp: NSPageUpFunctionKey
-        case .pageDown: NSPageDownFunctionKey
-        case .upArrow: NSUpArrowFunctionKey
-        case .downArrow: NSDownArrowFunctionKey
-        }
-        return MenuKey(UnicodeScalar(code).map { String($0) } ?? "", modifiers)
-        #else
-        let input = switch key {
-        case .pageUp: UIKeyCommand.inputPageUp
-        case .pageDown: UIKeyCommand.inputPageDown
-        case .upArrow: UIKeyCommand.inputUpArrow
-        case .downArrow: UIKeyCommand.inputDownArrow
-        }
-        return MenuKey(input, modifiers)
-        #endif
+        MenuKey(key.input, modifiers)
     }
 }
 
@@ -50,7 +34,7 @@ enum MenuNode {
     case action(String, enabled: Bool = true, checked: Bool = false, run: () -> Void)
     case command(String, Selector, key: MenuKey? = nil, tag: Int = 0, symbol: String? = nil)
     case submenu(String, validate: Selector? = nil, enabled: Bool = true, [MenuNode])
-    case feed(String, @MainActor () -> [MenuNode])
+    case feed(String, @MainActor (PlatformResponder?) -> [MenuNode])
     #if os(macOS)
     case system(NSMenuItem)
     #endif
@@ -64,11 +48,26 @@ extension MenuNode {
     }
 }
 
+struct MenuState {
+    var enabled = true
+    var checked: Bool?
+    var title: String?
+    var hidden: Bool?
+}
+
+final class MenuSender: NSObject {
+    let tag: Int
+
+    init(tag: Int) {
+        self.tag = tag
+    }
+}
+
 extension MenuSender {
     @MainActor
     static func tag(of sender: Any?) -> Int {
-        if let sender = sender as? MenuSender { return sender.tag }
         #if os(macOS)
+        if let sender = sender as? MenuSender { return sender.tag }
         return (sender as? NSMenuItem)?.tag ?? 0
         #else
         return (sender as? UICommand)?.propertyList as? Int ?? 0
@@ -76,11 +75,12 @@ extension MenuSender {
     }
 
     @MainActor
-    static func send(_ action: Selector, tag: Int) {
+    static func send(_ action: Selector, tag: Int, from owner: PlatformView?) {
         #if os(macOS)
         NSApp.sendAction(action, to: nil, from: MenuSender(tag: tag))
         #else
-        UIApplication.shared.sendAction(action, to: nil, from: MenuSender(tag: tag), for: nil)
+        let command = UICommand(action: action, propertyList: tag)
+        command.send(to: owner?.firstResponder.resolve(command))
         #endif
     }
 }
@@ -109,14 +109,14 @@ struct MenuNodes: View {
                 }
             case let .command(title, action, _, tag, symbol):
                 Button {
-                    MenuSender.send(action, tag: tag)
+                    MenuSender.send(action, tag: tag, from: nil)
                 } label: {
                     if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
                 }
             case let .submenu(title, _, enabled, children):
                 Menu(title) { MenuNodes(nodes: children) }.disabled(!enabled)
             case let .feed(title, build):
-                Menu(title) { MenuNodes(nodes: build()) }
+                Menu(title) { MenuNodes(nodes: build(nil)) }
             #if os(macOS)
             case .system:
                 EmptyView()

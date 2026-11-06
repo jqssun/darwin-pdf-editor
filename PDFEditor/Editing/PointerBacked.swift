@@ -10,16 +10,8 @@ extension PointerBacked {
         pointer.cursor
     }
 
-    var creates: Bool {
-        pointer.creates
-    }
-
     func hover(_ hit: PageHit?, editor: DocumentEditor) -> Cursor? {
         pointer.hover(hit, editor: editor)
-    }
-
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        pointer.grabs(hit, editor: editor)
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -44,6 +36,10 @@ extension PointerBacked {
 
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
         pointer.drawMarks(on: page, zoom: zoom, active: active, in: context)
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        pointer.draws(layer, on: page)
     }
 
     func hides(_ annotation: Annot) -> Bool {

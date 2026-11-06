@@ -137,14 +137,13 @@ private struct InfoField: View {
 
     var body: some View {
         let stored = editor.doc.info(key) ?? ""
-        TextField(title, text: $draft, prompt: Text("-"))
+        FormTextField(title, text: $draft, prompt: Text("-"))
             .multilineTextAlignment(.trailing)
             .focused($focused)
             .onSubmit(_commit)
             .onChange(of: focused) { if $0 { editor.pending[key] = _commit } else { _end() } }
             .task(id: stored) { draft = stored }
             .onDisappear(perform: _end)
-            .formLabel(title)
     }
 
     private func _end() {
@@ -182,7 +181,9 @@ private struct SecurityView: View {
                 HStack {
                     Text("Permissions")
                     Spacer()
-                    Button("Edit") { Task { await ExportActions(editor: editor, name: model.fileName).editPermissions() } }
+                    Button("Edit") {
+                        Task { await ExportActions(editor).editPermissions() }
+                    }
                 }
             }
         }

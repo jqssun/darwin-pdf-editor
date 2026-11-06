@@ -15,6 +15,7 @@ struct StampPicker: View {
     @State private var date = false
     @State private var time = false
     @State private var preset = 1
+    @State private var source = PopoverAnchor()
 
     private let columns = [GridItem(.adaptive(minimum: 130), spacing: 8)]
 
@@ -33,14 +34,12 @@ struct StampPicker: View {
                     if tab == .custom {
                         Text("Image Stamps").font(.headline)
                         _imageGrid
+                        Divider()
+                        _creator
                     }
                 }
             }
-            .frame(height: tab == .custom ? 260 : 200)
-            if tab == .custom {
-                Divider()
-                _creator
-            }
+            .frame(height: 400)
         }
         .padding()
         .frame(width: 320)
@@ -85,11 +84,14 @@ struct StampPicker: View {
             HStack {
                 Button("Add Image…") {
                     Task {
-                        if let picture = await ImagePicker.image(message: String(localized: "Choose an image for a new stamp.")) {
+                        let message = String(localized: "Choose an image for a new stamp.")
+                        let view = source.view
+                        if let picture = await ImagePicker.image(message: message, on: editor.presenter, from: view, rect: view?.bounds) {
                             images.add(picture)
                         }
                     }
                 }
+                .popoverAnchor(source)
                 Button("Paste") {
                     if let picture = Clipboard.general.image {
                         images.add(picture)
@@ -153,8 +155,11 @@ struct StampPicker: View {
         .fixedSize()
     }
 
-    static func present(editor: DocumentEditor, settings: AnnotateSettings = .shared) {
-        Popover.show { close in StampPicker(editor: editor, settings: settings, images: .shared, done: close) }
+    static func present(editor: DocumentEditor, settings: AnnotateSettings, from anchor: PopoverAnchor) {
+        guard let view = anchor.view else { return }
+        Popover.show(from: view, rect: view.bounds) { close in
+            StampPicker(editor: editor, settings: settings, images: .shared, done: close)
+        }
     }
 
     private func _pick(_ stamp: StampChoice) {
@@ -165,21 +170,13 @@ struct StampPicker: View {
 }
 
 private extension View {
-    @ViewBuilder func reorders(_ stamp: ImageStamp, in images: ImageStamps) -> some View {
-        if #available(iOS 16, *) {
-            draggable(stamp.id).dropDestination(for: String.self) { ids, _ in
-                guard let source = ids.first.flatMap(images.stamp) else { return false }
-                images.move(source, to: stamp)
-                return true
+    func reorders(_ stamp: ImageStamp, in images: ImageStamps) -> some View {
+        onDrag { NSItemProvider(object: stamp.id as NSString) }.onDrop(of: [.utf8PlainText], isTargeted: nil) { providers in
+            providers.first?.loadObject(ofClass: NSString.self) { id, _ in
+                guard let id = id as? String else { return }
+                Task { @MainActor in images.stamp(id).map { images.move($0, to: stamp) } }
             }
-        } else {
-            onDrag { NSItemProvider(object: stamp.id as NSString) }.onDrop(of: [.utf8PlainText], isTargeted: nil) { providers in
-                providers.first?.loadObject(ofClass: NSString.self) { id, _ in
-                    guard let id = id as? String else { return }
-                    Task { @MainActor in images.stamp(id).map { images.move($0, to: stamp) } }
-                }
-                return true
-            }
+            return true
         }
     }
 }

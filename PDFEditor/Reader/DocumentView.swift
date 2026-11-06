@@ -7,9 +7,7 @@ import UIKit
 #endif
 
 final class DocumentView: PlatformView {
-    static let pencilOnlyKey = "PDFEditor.input.pencilOnly"
     private static let zoomDuration: CFTimeInterval = 0.25
-    private static let settleDelay: CFTimeInterval = 0.25
     private static let arrowLines: CGFloat = 5
 
     private(set) var model: ReaderModel?
@@ -18,26 +16,19 @@ final class DocumentView: PlatformView {
     private(set) var zoom: CGFloat = 1
     private var scale: CGFloat = 0
     private var generation: Int?
-    private var pages: [Int: PageView] = [:]
+    private(set) var pages: [Int: PageView] = [:]
     private var spare: [PageView] = []
     private var pendingDetails: [Int: RenderRequest] = [:]
     private var throttle = ScrollThrottle()
     private var settleTimer: Timer?
-    private var zoomAnimation: ZoomAnimation?
-    private var zoomLink: FrameLink?
-    private var zoomDeadline: Timer?
+    private var detailBudget = 0
     private var anchor: CGPoint?
     private var isRelayouting = false
     private var reportScheduled = false
     private var editorChanges: Set<AnyCancellable> = []
     var windowChanges: Set<AnyCancellable> = []
     var autoscrollTimer: Timer?
-    #if os(macOS)
-    var lastDrag: NSEvent?
-    #else
-    let touch = TouchState()
-    let keys = KeyPresses()
-    #endif
+    var input = InputState()
     private(set) var hosted: [(view: PlatformView, page: Int, rect: CGRect)] = []
     private var bubbles: [PlatformView] = []
     private var flashes = 0
@@ -88,22 +79,23 @@ final class DocumentView: PlatformView {
         if !hasFocus(in: self) { takeFocus() }
     }
 
-    func grabs(_ hit: PageHit, with tool: PageTool? = nil) -> Bool {
-        guard let editor = model?.editor else { return false }
-        return (tool ?? editor.tool).grabs(hit, editor: editor)
-    }
-
     @discardableResult
-    func beginTool(_ event: PointerEvent, with tool: PageTool? = nil) -> Bool {
+    func beginTool(_ event: PointerEvent) -> Bool {
         guard let editor = model?.editor, let hit = hit(event) else { return false }
-        (tool ?? editor.tool).begin(hit, editor: editor)
+        editor.tool.begin(hit, editor: editor)
         return true
     }
 
     @discardableResult
     func dragTool(_ event: PointerEvent, with tool: PageTool? = nil) -> Bool {
-        guard let editor = model?.editor, let hit = hit(event) else { return false }
-        (tool ?? editor.tool).drag(hit, editor: editor)
+        dragTool([event], with: tool)
+    }
+
+    @discardableResult
+    func dragTool(_ events: [PointerEvent], with tool: PageTool? = nil) -> Bool {
+        let hits = events.compactMap(hit)
+        guard let editor = model?.editor, !hits.isEmpty else { return false }
+        (tool ?? editor.tool).drag(hits, editor: editor)
         return true
     }
 
@@ -144,49 +136,46 @@ final class DocumentView: PlatformView {
         return PageHit(page: page, index: spot.index, point: spot.point, zoom: zoom, event: event)
     }
 
-    func hover(_ event: PointerEvent, covered: Bool) {
-        guard !magnifier.isShown else { return Cursor.invisible.set() }
-        guard let editor = model?.editor else { return }
-        if let cursor = editor.tool.hover(covered ? nil : hit(event), editor: editor) {
-            cursor.set()
-        } else if !covered {
-            editor.tool.cursor.set()
-        }
+    var restingCursor: Cursor {
+        magnifier.isShown ? .invisible : editor?.tool.cursor ?? .arrow
+    }
+
+    func hover(_ event: PointerEvent, covered: Bool) -> Cursor? {
+        guard !magnifier.isShown else { return .invisible }
+        guard let editor = model?.editor else { return nil }
+        return editor.tool.hover(covered ? nil : hit(event), editor: editor) ?? (covered ? nil : editor.tool.cursor)
     }
 
     func textSelectionChanged(on indices: Set<Int>) {
-        #if os(macOS)
-        indices.forEach { pages[$0]?.overlay.marks.needsDisplay = true }
-        #else
-        indices.forEach { _tint($0) }
-        touch.textChanged()
-        #endif
+        indices.forEach { _showSelection(on: $0) }
+        input.textChanged()
         magnifier.refresh()
     }
 
-    #if os(iOS)
-    private func _tint(_ index: Int, tool: PageTool? = nil) {
-        guard let view = pages[index], let editor = model?.editor else { return }
-        let tool = tool ?? editor.tool
-        let shows = tool === editor.pointer || tool === editor.marquee
-        view.selection = shows ? editor.doc.page(at: index).map(editor.selectTool.rects(on:)) ?? [] : []
+    func redraw(page index: Int) {
+        guard let view = pages[index], let tool = model?.editor?.tool else { return }
+        view.overlay.redrawAnnotations()
+        _accessorize(view, tool: tool)
+        magnifier.refresh()
     }
-    #endif
+
+    func preview(page index: Int, rect: CGRect?) {
+        guard let view = pages[index], let tool = model?.editor?.tool else { return }
+        view.overlay.redrawTool(rect)
+        _accessorize(view, tool: tool)
+    }
 
     private func _redrawMarks() {
         pages.values.forEach { $0.overlay.marks.needsDisplay = true }
     }
 
     func isHosted(_ view: PlatformView) -> Bool {
-        (hosted.map(\.view) + pages.values.compactMap(\.accessory)).contains { view.isDescendant(of: $0) }
+        hosted.contains { view.isDescendant(of: $0.view) } || pages.values.contains { $0.accessory.map(view.isDescendant) == true }
     }
 
-    func sync(to model: ReaderModel) {
+    func sync(to model: ReaderModel, force: Bool = false) {
         self.model = model
-        guard let scroll = scroller, zoomAnimation == nil else { return }
-        #if os(iOS)
-        if scroll.isLiveMagnifying { return }
-        #endif
+        guard let scroll = scroller, !scroll.isAnimatingZoom, !scroll.isLiveMagnifying else { return }
         var changed = false
         if generation != model.documentGeneration {
             generation = model.documentGeneration
@@ -196,7 +185,7 @@ final class DocumentView: PlatformView {
                 editor.pageChanged
                     .sink { [weak self] index in
                         guard let self, let page = pages[index], let tool = self.model?.editor?.tool else { return }
-                        page.overlay.needsDisplay = true
+                        page.overlay.redraw()
                         _accessorize(page, tool: tool)
                         magnifier.refresh()
                     }
@@ -210,15 +199,14 @@ final class DocumentView: PlatformView {
                 editor.$tool
                     .sink { [weak self] tool in
                         guard let self else { return }
+                        input.toolChanged(tool)
                         cursorChanged()
-                        for page in pages.values {
-                            page.overlay.needsDisplay = true
+                        for (index, page) in pages {
+                            page.overlay.redraw()
                             page.accessory = nil
                             _accessorize(page, tool: tool)
+                            _showSelection(on: index, tool: tool)
                         }
-                        #if os(iOS)
-                        pages.keys.forEach { _tint($0, tool: tool) }
-                        #endif
                     }
                     .store(in: &editorChanges)
             }
@@ -227,12 +215,13 @@ final class DocumentView: PlatformView {
             pendingDetails = [:]
             throttle = ScrollThrottle()
             frames = []
+            detailBudget = 0
             changed = true
         }
         if zoom != model.zoom {
             model.scheduler?.cancelAll()
         }
-        if frames != model.frames || zoom != model.zoom || scroll.magnification != 1 {
+        if frames != model.frames || zoom != model.zoom || force {
             _relayout(model, scroll)
             changed = true
         }
@@ -267,13 +256,24 @@ final class DocumentView: PlatformView {
         let visible = shown
         guard !visible.isEmpty else { return }
         let bitmap = CGSize(width: window.frame.width * 5 / 3, height: window.frame.height * 5 / 3)
-        model.cache.details.limit(to: Int(bitmap.width * bitmap.height * scale * scale) * 6)
+        let budget = Int(bitmap.width * bitmap.height * scale * scale) * 6
+        if budget != detailBudget {
+            detailBudget = budget
+            model.cache.details.limit(to: budget)
+        }
         let reach = min(visible.height / 3, max(0, (bitmap.height - visible.height) / 2))
         let extended = visible.insetBy(dx: 0, dy: -reach)
         let shown = PageLayout.intersectingFrames(frames, region: extended)
-        _updatePages(shown, cache: model.cache)
-        _expose(shown, visible: visible, extended: extended)
-        let screen = _screenJobs(shown, extended: extended, bitmap: bitmap, scroll: scroll, cache: model.cache)
+        _updatePages(shown, cache: model.cache, recycles: !scroll.isAnimatingZoom)
+        if !scroll.isLiveMagnifying, !scroll.isAnimatingZoom { _expose(shown, visible: visible, extended: extended) }
+        let screen = _screenJobs(
+            shown,
+            needed: visible.insetBy(dx: 0, dy: -reach / 2),
+            extended: extended,
+            bitmap: bitmap,
+            scroll: scroll,
+            cache: model.cache
+        )
         let current = _visiblePage(model) ?? model.currentPage
         let thumbnails = _thumbnailJobs(shown, current: current, sizes: model.pageSizes, cache: model.cache)
         let token = token
@@ -292,25 +292,23 @@ final class DocumentView: PlatformView {
         let pinned = _pagePoint(point)
 
         isRelayouting = true
-        scroll.isAdjusting = true
-        defer {
-            isRelayouting = false
-            scroll.isAdjusting = false
-        }
+        defer { isRelayouting = false }
         frames = model.frames
         zoom = model.zoom
-        if scroll.magnification != 1 {
-            scroll.magnification = 1
-        }
-        scroll.minMagnification = PageLayout.minZoom / zoom
-        scroll.maxMagnification = PageLayout.maxZoom / zoom
-        scroll.documentSize = model.contentSize
-        if let pinned, let rect = frames[page: pinned.index]?.rect {
-            let pixel = max(scale, 1)
-            scroll.scrollClip(to: CGPoint(
-                x: ((rect.minX + pinned.local.x * zoom - onScreen.x) * pixel).rounded() / pixel,
-                y: ((rect.minY + pinned.local.y * zoom - onScreen.y) * pixel).rounded() / pixel
-            ))
+        scroll.adjust {
+            if scroll.magnification != 1 {
+                scroll.magnification = 1
+            }
+            scroll.minMagnification = PageLayout.minZoom / zoom
+            scroll.maxMagnification = PageLayout.maxZoom / zoom
+            scroll.documentSize = model.contentSize
+            if let pinned, let rect = frames[page: pinned.index]?.rect {
+                let pixel = max(scale, 1)
+                scroll.scrollClip(to: CGPoint(
+                    x: ((rect.minX + pinned.local.x * zoom - onScreen.x) * pixel).rounded() / pixel,
+                    y: ((rect.minY + pinned.local.y * zoom - onScreen.y) * pixel).rounded() / pixel
+                ))
+            }
         }
         for (index, page) in pages {
             if let frame = frames[page: index] { page.place(frame.rect, zoom: zoom) }
@@ -339,9 +337,9 @@ final class DocumentView: PlatformView {
         return (frame.index, PageGeometry(page: page, zoom: zoom).pagePoint(local))
     }
 
-    private func _updatePages(_ shown: [PageFrame], cache: RenderStore) {
+    private func _updatePages(_ shown: [PageFrame], cache: RenderStore, recycles: Bool) {
         let keep = Set(shown.map(\.index))
-        for (index, page) in pages where !keep.contains(index) {
+        for (index, page) in pages where recycles && !keep.contains(index) {
             pages[index] = nil
             pendingDetails[index] = nil
             throttle.forget(page: index)
@@ -363,9 +361,7 @@ final class DocumentView: PlatformView {
             if let tool = model?.editor?.tool { _accessorize(page, tool: tool) }
             insertPage(page)
             pages[frame.index] = page
-            #if os(iOS)
-            _tint(frame.index)
-            #endif
+            _showSelection(on: frame.index)
         }
         _mark()
     }
@@ -516,6 +512,11 @@ final class DocumentView: PlatformView {
 }
 
 extension DocumentView {
+    func magnifyStarted() {
+        model?.cancelFit()
+        _zoomStarted()
+    }
+
     func magnifyEnded() {
         guard let model, let scroll = scroller else { return }
         let seen = _viewport
@@ -559,14 +560,18 @@ extension DocumentView {
     private func _bake(anchor point: CGPoint, refits: Bool = false) {
         guard let model, let scroll = scroller else { return }
         anchor = point
-        _hold()
+        _hold(scroll.settleDelay)
         model.setZoom(zoom * scroll.magnification, refit: refits)
-        sync(to: model)
+        sync(to: model, force: true)
+        guard !scroll.isLiveMagnifying else { return }
+        for item in hosted where item.view is PinchHidden && item.view.isHidden {
+            _place(item.view, page: item.page, rect: item.rect)
+        }
     }
 
-    private func _hold() {
+    private func _hold(_ delay: CFTimeInterval) {
         settleTimer?.invalidate()
-        let timer = Timer(timeInterval: Self.settleDelay, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.settleTimer = nil
                 self?.viewportChanged()
@@ -587,59 +592,16 @@ extension DocumentView {
         let from = scroll.magnification
         let clip = scroll.clip
         let onScreen = CGPoint(x: (point.x - clip.minX) * from, y: (point.y - clip.minY) * from)
-        _stopZoomAnimation()
-        zoomAnimation = ZoomAnimation(
-            start: CACurrentMediaTime(),
-            duration: duration,
+        let animation = ZoomAnimation(
             from: from,
             to: PageLayout.clamp(target) / zoom,
             anchor: point,
             onScreen: onScreen,
             target: screen ?? onScreen,
-            refits: refits
+            duration: isOnScreen ? duration : 0
         )
-        guard isOnScreen else {
-            _advanceZoom(progress: 1)
-            return
-        }
-        zoomLink = FrameLink(self, tick: _stepZoom)
-        let deadline = Timer(timeInterval: duration + 0.1, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?._advanceZoom(progress: 1)
-            }
-        }
-        RunLoop.main.add(deadline, forMode: .common)
-        zoomDeadline = deadline
-    }
-
-    private func _stepZoom() {
-        guard let animation = zoomAnimation else { return }
-        _advanceZoom(progress: min(1, (CACurrentMediaTime() - animation.start) / animation.duration))
-    }
-
-    private func _advanceZoom(progress: CGFloat) {
-        guard let animation = zoomAnimation, let scroll = scroller else { return }
-        let eased = progress * progress * (3 - 2 * progress)
-        let magnification = animation.from + (animation.to - animation.from) * eased
-        let screen = CGPoint(
-            x: animation.onScreen.x + (animation.target.x - animation.onScreen.x) * eased,
-            y: animation.onScreen.y + (animation.target.y - animation.onScreen.y) * eased
-        )
-        scroll.isAdjusting = true
-        scroll.magnification = magnification
-        scroll.scrollClip(to: CGPoint(x: animation.anchor.x - screen.x / magnification, y: animation.anchor.y - screen.y / magnification))
-        scroll.isAdjusting = false
-        guard progress >= 1 else { return }
-        _stopZoomAnimation()
-        _bake(anchor: animation.anchor, refits: animation.refits)
-    }
-
-    private func _stopZoomAnimation() {
-        zoomLink?.invalidate()
-        zoomLink = nil
-        zoomDeadline?.invalidate()
-        zoomDeadline = nil
-        zoomAnimation = nil
+        _zoomStarted()
+        scroll.animate(animation) { [weak self] in self?._bake(anchor: point, refits: refits) }
     }
 
     private func _anchorPageCenter(in clip: CGRect) -> CGPoint {
@@ -674,6 +636,7 @@ extension DocumentView {
 
     private func _screenJobs(
         _ shown: [PageFrame],
+        needed: CGRect,
         extended: CGRect,
         bitmap: CGSize,
         scroll: DocumentScrollView,
@@ -683,7 +646,7 @@ extension DocumentView {
         if scroll.isDragging {
             throttle.scrolled(to: extended.origin, at: now)
         }
-        let held = scroll.isLiveMagnifying || zoomAnimation != nil || settleTimer != nil || (scroll.isDecelerating && !scroll.isDragging)
+        let held = scroll.isLiveMagnifying || scroll.isAnimatingZoom || settleTimer != nil || (scroll.isDecelerating && !scroll.isDragging)
         var requests: [(area: CGFloat, request: RenderRequest)] = []
         for frame in shown {
             let target = held ? nil : scroll.isDragging ? throttle.target(for: frame.index, around: extended, at: now) : extended
@@ -694,7 +657,7 @@ extension DocumentView {
                 continue
             }
             let previous = pendingDetails[frame.index]?.key
-            guard let request = _detail(for: frame, target: target, bitmap: bitmap, cache: cache) else { continue }
+            guard let request = _detail(for: frame, needed: needed, target: target, bitmap: bitmap, cache: cache) else { continue }
             if request.key != previous {
                 throttle.redrew(page: frame.index, at: now)
             }
@@ -721,9 +684,10 @@ extension DocumentView {
         pendingDetails[index] != nil || pages[index]?.detailKey != nil
     }
 
-    private func _detail(for frame: PageFrame, target: CGRect, bitmap: CGSize, cache: RenderStore) -> RenderRequest? {
+    private func _detail(for frame: PageFrame, needed: CGRect, target: CGRect, bitmap: CGSize, cache: RenderStore) -> RenderRequest? {
         guard let page = pages[frame.index] else { return nil }
-        let seen = frame.rect.intersection(target).offsetBy(dx: -frame.rect.minX, dy: -frame.rect.minY)
+        let wanted = frame.rect.intersection(needed)
+        let seen = (wanted.isNull ? frame.rect.intersection(target) : wanted).offsetBy(dx: -frame.rect.minX, dy: -frame.rect.minY)
         let scaleTag = Self._scaleTag(scale)
         if page.detailCovers(seen, zoomMillis: _zoomMillis, scaleTag: scaleTag) {
             pendingDetails[frame.index] = nil
@@ -870,7 +834,7 @@ extension DocumentView {
     }
 
     var isZooming: Bool {
-        zoomAnimation != nil
+        scroller?.isAnimatingZoom == true
     }
 
     func page(near point: CGPoint) -> (view: PageView, spot: (index: Int, point: CGPoint))? {
@@ -878,6 +842,9 @@ extension DocumentView {
         return (view, spot)
     }
 }
+
+@MainActor
+protocol PinchHidden: PlatformView {}
 
 extension DocumentView: PageHosting {
     var topLeft: (index: Int, point: CGPoint)? {
@@ -925,9 +892,9 @@ extension DocumentView: PageHosting {
         _place(view, page: page, rect: rect)
     }
 
-    func unhost(_ view: PlatformView) {
+    func unhost(_ view: PlatformView, refocus: Bool) {
         hosted.removeAll { $0.view === view }
-        let focused = hasFocus(in: view)
+        let focused = refocus && hasFocus(in: view)
         view.removeFromSuperview()
         if focused { takeFocus() }
     }

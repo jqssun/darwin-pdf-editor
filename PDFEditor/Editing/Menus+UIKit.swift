@@ -1,31 +1,33 @@
 #if os(iOS)
 import UIKit
 
-@MainActor
-protocol MenuValidating: AnyObject {
-    func menuState(for action: Selector, tag: Int) -> MenuState
-}
-
 extension UIMenu {
-    convenience init(title: String = "", nodes: [MenuNode]) {
-        self.init(title: title, children: Self.elements(nodes, main: false))
+    convenience init(title: String = "", nodes: [MenuNode], from owner: UIResponder) {
+        self.init(title: title, children: Self._elements(nodes, from: owner.firstResponder, main: false, enabled: true))
     }
 
-    static func elements(_ nodes: [MenuNode], main: Bool, enabled: Bool = true) -> [UIMenuElement] {
+    static func elements(_ nodes: [MenuNode], main: Bool) -> [UIMenuElement] {
+        _elements(nodes, from: nil, main: main, enabled: true)
+    }
+
+    static func deferred(from owner: UIResponder?, _ build: @escaping @MainActor (UIResponder?) -> [MenuNode]) -> UIDeferredMenuElement {
+        .uncached { [weak owner] done in
+            done(MainActor.assumeIsolated {
+                let start = owner?.firstResponder ?? UIResponder.focused
+                return _elements(build(start), from: start, main: false, enabled: true)
+            })
+        }
+    }
+
+    private static func _elements(_ nodes: [MenuNode], from start: UIResponder?, main: Bool, enabled: Bool) -> [UIMenuElement] {
         let groups = nodes.split { if case .divider = $0 { true } else { false } }.map {
-            $0.compactMap { _element($0, main: main, enabled: enabled) }
+            $0.compactMap { _element($0, from: start, main: main, enabled: enabled) }
         }
         guard groups.count > 1 else { return groups.first ?? [] }
         return groups.map { UIMenu(options: .displayInline, children: $0) }
     }
 
-    static func deferred(_ build: @escaping @MainActor () -> [MenuNode]) -> UIDeferredMenuElement {
-        .uncached { done in
-            done(MainActor.assumeIsolated { elements(build(), main: false) })
-        }
-    }
-
-    private static func _element(_ node: MenuNode, main: Bool, enabled: Bool) -> UIMenuElement? {
+    private static func _element(_ node: MenuNode, from start: UIResponder?, main: Bool, enabled: Bool) -> UIMenuElement? {
         switch node {
         case let .action(title, allowed, checked, run):
             return UIAction(title: title, attributes: allowed && enabled ? [] : .disabled, state: checked ? .on : .off) { _ in run() }
@@ -33,25 +35,29 @@ extension UIMenu {
             let image = symbol.flatMap { UIImage(systemName: $0) }
             if main {
                 guard let key, !key.key.isEmpty else { return UICommand(title: title, image: image, action: action, propertyList: tag) }
-                return UIKeyCommand(title: title, image: image, action: action, input: key.key, modifierFlags: key.modifiers.flags, propertyList: tag)
+                let command = UIKeyCommand(
+                    title: title,
+                    image: image,
+                    action: action,
+                    input: key.key,
+                    modifierFlags: key.modifiers.flags,
+                    propertyList: tag
+                )
+                command.wantsPriorityOverSystemBehavior = key.navigates
+                return command
             }
-            let sender = MenuSender(tag: tag)
-            let found = UIResponder.resolve(action, sender: sender)
-            guard found.state.hidden != true else { return nil }
-            let target = found.target
-            return UIAction(
-                title: found.state.title ?? title,
-                image: image,
-                attributes: target != nil && enabled ? [] : .disabled,
-                state: found.state.checked == true ? .on : .off
-            ) { _ in
-                UIApplication.shared.sendAction(action, to: target, from: sender, for: nil)
+            let command = UICommand(title: title, image: image, action: action, propertyList: tag)
+            let target = start?.resolve(command)
+            guard !command.attributes.contains(.hidden) else { return nil }
+            let allowed = target != nil && enabled && !command.attributes.contains(.disabled)
+            return UIAction(title: command.title, image: image, attributes: allowed ? [] : .disabled, state: command.state) { _ in
+                command.send(to: target)
             }
         case let .submenu(title, validate, allowed, children):
-            let valid = main || validate.map { UIResponder.resolve($0, sender: nil).target != nil } ?? true
-            return UIMenu(title: title, children: elements(children, main: main, enabled: allowed && enabled && valid))
+            let valid = main || validate.map { start?.target(forAction: $0, withSender: UICommand(action: $0)) != nil } ?? true
+            return UIMenu(title: title, children: _elements(children, from: start, main: main, enabled: allowed && enabled && valid))
         case let .feed(title, build):
-            return UIMenu(title: title, children: [deferred(build)])
+            return UIMenu(title: title, children: [deferred(from: start, build)])
         case .divider:
             return nil
         }
@@ -65,7 +71,7 @@ enum EditMenuItems {
 
     static func show(_ nodes: [MenuNode], in view: UIView, rect: CGRect) {
         runs = []
-        let items = _items(nodes, in: view, rect: rect)
+        let items = _items(nodes, from: view.firstResponder, in: view, rect: rect)
         _install(on: type(of: view))
         UIMenuController.shared.menuItems = items
         UIMenuController.shared.showMenu(from: view, rect: rect)
@@ -75,21 +81,21 @@ enum EditMenuItems {
         _index(action).map { $0 < runs.count } ?? false
     }
 
-    private static func _items(_ nodes: [MenuNode], in view: UIView, rect: CGRect) -> [UIMenuItem] {
+    private static func _items(_ nodes: [MenuNode], from start: UIResponder?, in view: UIView, rect: CGRect) -> [UIMenuItem] {
         nodes.compactMap { node in
             switch node {
             case let .action(title, enabled, _, run):
-                enabled ? _item(title, run) : nil
+                return enabled ? _item(title, run) : nil
             case let .command(title, action, _, tag, _):
-                UIResponder.resolve(action, sender: MenuSender(tag: tag)).target.map { target in
-                    _item(title) { UIApplication.shared.sendAction(action, to: target, from: MenuSender(tag: tag), for: nil) }
-                }
+                let command = UICommand(title: title, action: action, propertyList: tag)
+                guard let target = start?.resolve(command), !command.attributes.contains(.hidden) else { return nil }
+                return _item(command.title) { command.send(to: target) }
             case let .submenu(title, _, enabled, children):
-                enabled ? _item(title + "\u{2026}") { show(children, in: view, rect: rect) } : nil
+                return enabled ? _item(title + "\u{2026}") { show(children, in: view, rect: rect) } : nil
             case let .feed(title, build):
-                _item(title + "\u{2026}") { show(build(), in: view, rect: rect) }
+                return _item(title + "\u{2026}") { show(build(start), in: view, rect: rect) }
             case .divider:
-                nil
+                return nil
             }
         }
     }
@@ -123,13 +129,22 @@ enum EditMenuItems {
 }
 
 extension UIBarButtonItem {
-    static func more(_ build: @escaping @MainActor () -> [MenuNode]) -> UIBarButtonItem {
+    static func menu(
+        _ title: String,
+        symbol: String,
+        from owner: UIResponder,
+        build: @escaping @MainActor () -> [MenuNode]
+    ) -> UIBarButtonItem {
         UIBarButtonItem(
-            title: String(localized: "More"),
-            image: UIImage(systemName: "ellipsis.circle"),
+            title: title,
+            image: UIImage(systemName: symbol),
             primaryAction: nil,
-            menu: UIMenu(children: [UIMenu.deferred(build)])
+            menu: UIMenu(children: [UIMenu.deferred(from: owner) { _ in build() }])
         )
+    }
+
+    static func more(from owner: UIResponder, _ build: @escaping @MainActor () -> [MenuNode]) -> UIBarButtonItem {
+        menu(String(localized: "More"), symbol: "ellipsis.circle", from: owner, build: build)
     }
 }
 
@@ -138,11 +153,12 @@ extension UICommand {
         if let checked = state.checked { self.state = checked ? .on : .off }
         if let title = state.title { self.title = title }
         guard state.hidden == true else { return }
-        if #available(iOS 16, *) {
-            attributes.insert(.hidden)
-        } else {
-            attributes.insert(.disabled)
-        }
+        attributes.insert(.hidden)
+        if #unavailable(iOS 16) { attributes.insert(.disabled) }
+    }
+
+    func send(to target: UIResponder?) {
+        UIApplication.shared.sendAction(action, to: target, from: self, for: nil)
     }
 }
 
@@ -155,25 +171,40 @@ extension UIResponder {
         return _first
     }
 
-    static var firstResponder: UIResponder? {
-        focused ?? UIViewController.top
+    var firstResponder: UIResponder {
+        guard let focused = Self.focused, let window = _window, focused._window === window else { return self }
+        return focused
     }
 
-    static func resolve(_ action: Selector, sender: Any?) -> (target: UIResponder?, state: MenuState) {
-        var next = firstResponder
-        while let responder = next {
-            if let validating = responder as? MenuValidating, responder.responds(to: action) {
-                let state = validating.menuState(for: action, tag: MenuSender.tag(of: sender))
-                return (state.enabled ? responder : nil, state)
-            }
-            if responder.canPerformAction(action, withSender: sender) { return (responder, MenuState()) }
-            next = responder.next
-        }
-        return (nil, MenuState(enabled: false))
+    private var _window: UIWindow? {
+        sequence(first: self, next: \.next).lazy.compactMap { $0 as? UIWindow }.first
+    }
+
+    func resolve(_ command: UICommand) -> UIResponder? {
+        let target = target(forAction: command.action, withSender: command) as? UIResponder
+        target?.validate(command)
+        return target
     }
 
     @objc private func _claim(_ sender: Any?) {
         UIResponder._first = self
+    }
+}
+
+extension MenuKey.Special {
+    var input: String {
+        switch self {
+        case .pageUp: UIKeyCommand.inputPageUp
+        case .pageDown: UIKeyCommand.inputPageDown
+        case .upArrow: UIKeyCommand.inputUpArrow
+        case .downArrow: UIKeyCommand.inputDownArrow
+        }
+    }
+}
+
+private extension MenuKey {
+    var navigates: Bool {
+        Special.allCases.contains { $0.input == key }
     }
 }
 #endif

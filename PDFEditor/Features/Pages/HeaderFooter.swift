@@ -65,7 +65,7 @@ enum HeaderFooter {
 
         func text(_ string: String) -> NSAttributedString {
             NSAttributedString(string: string, attributes: [
-                .font: platformFont, .foregroundColor: color.ns, .paragraphStyle: NSParagraphStyle.default.aligned(alignment.ns)
+                .font: platformFont, .foregroundColor: color.platform, .paragraphStyle: NSParagraphStyle.default.aligned(alignment.ns)
             ])
         }
 

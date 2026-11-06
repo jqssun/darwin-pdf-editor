@@ -166,25 +166,21 @@ struct PageRangeSheet<Extra: View>: View {
     @State private var to = 1
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title)
-                .font(.headline)
+        Dialog(
+            title,
+            confirm: "Apply",
+            enabled: !_pages.isEmpty,
+            width: 300,
+            spacing: 16,
+            onCancel: { dismiss() },
+            onConfirm: {
+                apply(_pages)
+                dismiss()
+            }
+        ) {
             PageRangePicker(range: $range, from: $from, to: $to, count: count)
             extra()
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Apply") {
-                    apply(_pages)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(_pages.isEmpty)
-            }
         }
-        .padding(20)
-        .frame(width: 340)
         .onAppear {
             from = current + 1
             to = count

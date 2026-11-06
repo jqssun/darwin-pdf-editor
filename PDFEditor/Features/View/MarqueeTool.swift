@@ -39,10 +39,6 @@ final class MarqueeTool: PageTool, ObservableObject {
         .crosshair
     }
 
-    var creates: Bool {
-        false
-    }
-
     var area: (page: Int, rect: CGRect)? {
         guard let page, let rect, rect.width > 0, rect.height > 0 else { return nil }
         return (page, rect)
@@ -153,12 +149,16 @@ final class MarqueeTool: PageTool, ObservableObject {
         set(nil, on: nil)
     }
 
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .marks && editor?.selectTool.draws(.marks, on: page) == true
+    }
+
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
         editor?.selectTool.drawMarks(on: page, zoom: zoom, active: active, in: context)
     }
 
     func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
-        guard let area, let step = KeyCommand.nudges[key], let page = editor.doc.page(at: area.page) else { return false }
+        guard let area, let step = key.nudge, let page = editor.doc.page(at: area.page) else { return false }
         let (h, v) = (step.dx, step.dy)
         let move = switch page.rotation {
         case 90: CGVector(dx: -v, dy: h)
@@ -274,7 +274,7 @@ final class MarqueeTool: PageTool, ObservableObject {
     #endif
 }
 
-private final class MarqueeView: PlatformView {
+private final class MarqueeView: LayerView {
     private weak var tool: MarqueeTool?
     private var counter: CGFloat = 0
     private var timer: Timer?
@@ -282,9 +282,9 @@ private final class MarqueeView: PlatformView {
     init(tool: MarqueeTool) {
         self.tool = tool
         super.init(frame: .zero)
-        #if os(iOS)
-        isOpaque = false
-        backgroundColor = .clear
+        #if os(macOS)
+        layerContentsRedrawPolicy = .duringViewResize
+        #else
         contentMode = .redraw
         #endif
     }
@@ -294,27 +294,13 @@ private final class MarqueeView: PlatformView {
         nil
     }
 
-    #if os(macOS)
-    override var isFlipped: Bool {
-        true
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-
     private static func _gray(_ white: CGFloat) -> CGColor {
+        #if os(macOS)
         NSColor(deviceWhite: white, alpha: 0.5).cgColor
-    }
-    #else
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        nil
-    }
-
-    private static func _gray(_ white: CGFloat) -> CGColor {
+        #else
         UIColor(white: white, alpha: 0.5).cgColor
+        #endif
     }
-    #endif
 
     func animate(_ on: Bool) {
         guard on != (timer != nil) else { return }
@@ -368,7 +354,7 @@ private final class MarqueeView: PlatformView {
         }
         context.restoreGState()
         guard tool.showsHandles else { return }
-        context.setFillColor(PlatformColor(srgbRed: 0x1B / 255, green: 0x74 / 255, blue: 0xCB / 255, alpha: 1).cgColor)
+        context.setFillColor(CGColor(srgbRed: 0x1B / 255, green: 0x74 / 255, blue: 0xCB / 255, alpha: 1))
         context.setStrokeColor(PlatformColor.white.cgColor)
         context.setLineWidth(1)
         for spot in tool.handles(on: marquee) {

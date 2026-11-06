@@ -3,31 +3,13 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+typealias AppTarget = DocumentBrowser
+
 @main
 final class PDFEditorApp: UIResponder, UIApplicationDelegate {
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
         MainMenu.build(builder)
-    }
-
-    @objc func showSettings(_ sender: Any?) {
-        guard let top = UIViewController.top else { return }
-        let host = UIHostingController(rootView: SettingsView())
-        host.title = String(localized: "\(Self.name) Settings")
-        host.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak host] _ in
-            host?.dismiss(animated: true)
-        })
-        let navigation = UINavigationController(rootViewController: host)
-        navigation.modalPresentationStyle = .formSheet
-        top.presentAfterTransition(navigation)
-    }
-
-    @objc func newDocument(_ sender: Any?) {
-        PDFFileDocument.open(untitled: PDFFileDocument.blank)
-    }
-
-    @objc func openDocument(_ sender: Any?) {
-        DocumentBrowser.pick()
     }
 }
 
@@ -35,17 +17,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     let browser = DocumentBrowser()
 
-    static var active: SceneDelegate? {
-        UIApplication.shared.activeScene?.delegate as? SceneDelegate
-    }
-
     static var all: [SceneDelegate] {
         UIApplication.shared.connectedScenes.compactMap { $0.delegate as? SceneDelegate }
     }
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        let window = TouchWindow(windowScene: scene)
+        let window = UIWindow(windowScene: scene)
         window.rootViewController = browser
         window.makeKeyAndVisible()
         self.window = window
@@ -58,9 +36,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
         for context in contexts {
-            browser.revealDocument(at: context.url, importIfNeeded: true) { [weak self] url, error in
-                guard let url else { return DocumentBrowser.fail(error) }
-                DocumentBrowser.open(url, from: self?.browser)
+            browser.revealDocument(at: context.url, importIfNeeded: true) { [browser] url, error in
+                guard let url else { return DocumentBrowser.fail(error, on: browser) }
+                browser.open(url)
             }
         }
     }
@@ -90,7 +68,7 @@ final class DocumentBrowser: UIDocumentBrowserViewController, @preconcurrency UI
         delegate = self
         allowsDocumentCreation = true
         allowsPickingMultipleItems = UIApplication.shared.supportsMultipleScenes
-        additionalTrailingNavigationBarButtonItems = [.more { MainMenu.browser }]
+        additionalTrailingNavigationBarButtonItems = [.more(from: self) { MainMenu.browser }]
     }
 
     @available(*, unavailable)
@@ -98,26 +76,51 @@ final class DocumentBrowser: UIDocumentBrowserViewController, @preconcurrency UI
         nil
     }
 
-    static func open(_ url: URL, from browser: DocumentBrowser? = nil) {
+    var presenter: Presenter? {
+        self
+    }
+
+    @objc func showSettings(_ sender: Any?) {
+        let host = UIHostingController(rootView: SettingsView())
+        host.title = String(localized: "\(PDFEditorApp.name) Settings")
+        host.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak host] _ in
+            host?.dismiss(animated: true)
+        })
+        let navigation = UINavigationController(rootViewController: host)
+        navigation.modalPresentationStyle = .formSheet
+        top.presentAfterTransition(navigation)
+    }
+
+    @objc func newDocument(_ sender: Any?) {
+        open(untitled: PDFFileDocument.blank)
+    }
+
+    @objc func openDocument(_ sender: Any?) {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf])
+        picker.allowsMultipleSelection = true
+        Task { await DocumentPicker.present(picker, on: self).forEach(open) }
+    }
+
+    func open(untitled data: Data) {
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let url = try? PDFFileDocument.write(data, in: folder) else { return Platform.beep() }
+        open(url)
+    }
+
+    func open(_ url: URL) {
         if let shown = SceneDelegate.all.first(where: { $0.browser.reader?.document.fileURL.standardizedFileURL == url.standardizedFileURL }),
            let session = shown.window?.windowScene?.session {
             return UIApplication.shared.requestSceneSessionActivation(session, userActivity: nil, options: nil)
         }
-        guard let browser = browser ?? SceneDelegate.active?.browser else { return }
-        if browser.reader == nil, !browser.opening {
-            browser.present(url)
+        if reader == nil, !opening {
+            present(url)
         } else if UIApplication.shared.supportsMultipleScenes {
-            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: _activity(url), options: nil) { fail($0) }
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: Self._activity(url), options: nil) { [weak self] in
+                Self.fail($0, on: self)
+            }
         } else {
-            browser.reader?.close { browser.present(url) }
+            reader?.close { [weak self] in self?.present(url) }
         }
-    }
-
-    static func pick() {
-        guard let browser = SceneDelegate.active?.browser else { return }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf])
-        picker.allowsMultipleSelection = true
-        Task { await DocumentPicker.present(picker).forEach { open($0, from: browser) } }
     }
 
     fileprivate static func _activity(_ url: URL) -> NSUserActivity? {
@@ -135,8 +138,9 @@ final class DocumentBrowser: UIDocumentBrowserViewController, @preconcurrency UI
         return try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
     }
 
-    static func fail(_ error: (any Error)?) {
-        Task { _ = await Alert.show(String(localized: "Can't Open PDF"), info: error?.localizedDescription ?? "") }
+    static func fail(_ error: (any Error)?, saving: Bool = false, on presenter: Presenter?) {
+        let title = saving ? String(localized: "Can't Save PDF") : String(localized: "Can't Open PDF")
+        Task { _ = await AlertPanel.show(title, info: error?.localizedDescription ?? "", on: presenter) }
     }
 
     func present(_ url: URL) {
@@ -145,7 +149,7 @@ final class DocumentBrowser: UIDocumentBrowserViewController, @preconcurrency UI
         document.open { [weak self] opened in
             MainActor.assumeIsolated {
                 self?.opening = false
-                guard opened else { return Self.fail(document.failure) }
+                guard opened else { return Self.fail(document.failure, on: self) }
                 let reader = ReaderController(document: document)
                 self?.reader = reader
                 self?.presentAfterTransition(reader)
@@ -163,15 +167,15 @@ final class DocumentBrowser: UIDocumentBrowserViewController, @preconcurrency UI
     }
 
     func documentBrowser(_ controller: UIDocumentBrowserViewController, didPickDocumentsAt urls: [URL]) {
-        urls.forEach { Self.open($0, from: self) }
+        urls.forEach(open)
     }
 
     func documentBrowser(_ controller: UIDocumentBrowserViewController, didImportDocumentAt source: URL, toDestinationURL destination: URL) {
-        Self.open(destination, from: self)
+        open(destination)
     }
 
     func documentBrowser(_ controller: UIDocumentBrowserViewController, failedToImportDocumentAt url: URL, error: (any Error)?) {
-        Self.fail(error)
+        Self.fail(error, on: self)
     }
 }
 #endif

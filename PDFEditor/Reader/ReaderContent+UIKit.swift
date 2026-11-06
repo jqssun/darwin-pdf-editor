@@ -4,20 +4,23 @@ import UIKit
 
 @MainActor
 final class ReaderContentController: UIViewController {
+    private static let barHeight: CGFloat = 48
+    private static let paneWidth: CGFloat = 320
+
     let model: ReaderModel
-    let bar: BarHost
+    let bar: UIHostingController<ModeBar>
     let body = UIView()
-    private let status = UILabel()
     var shown: UIView?
     var grid: ContactGrid?
     private(set) lazy var loading = Self._spinner()
-    weak var editor: DocumentEditor?
-    var sheet = false
     var pane: UIViewController?
+    var resized: ((CGFloat) -> Void)?
+    private let status = UILabel()
     private let dock = UIView()
     private let edge = UIView()
     private lazy var span = dock.widthAnchor.constraint(equalToConstant: 0)
-    private static let paneWidth: CGFloat = 320
+    private lazy var hairline = edge.widthAnchor.constraint(equalToConstant: 1)
+    private var width: CGFloat = 0
 
     var isPaneShown = false {
         didSet {
@@ -31,7 +34,7 @@ final class ReaderContentController: UIViewController {
 
     init(model: ReaderModel) {
         self.model = model
-        bar = BarHost(rootView: ModeBar(model: model, editor: nil))
+        bar = UIHostingController(rootView: ModeBar(model: model, editor: nil))
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -51,9 +54,9 @@ final class ReaderContentController: UIViewController {
         footer.contentView.addSubview(status)
         addChild(bar)
         bar.view.backgroundColor = .clear
-        if #available(iOS 16, *) { bar.sizingOptions = .intrinsicContentSize }
-        bar.view.setContentHuggingPriority(.required, for: .vertical)
-        bar.view.setContentCompressionResistancePriority(.required, for: .vertical)
+        bar.view.isHidden = true
+        let height = bar.view.heightAnchor.constraint(equalToConstant: Self.barHeight)
+        height.priority = .required - 1
         let stack = UIStackView(arrangedSubviews: [bar.view, body, footer])
         stack.axis = .vertical
         stack.spacing = 0
@@ -67,7 +70,9 @@ final class ReaderContentController: UIViewController {
         for item in [stack, dock, edge, status] {
             item.translatesAutoresizingMaskIntoConstraints = false
         }
+        _syncHairline()
         NSLayoutConstraint.activate([
+            height,
             stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: dock.leadingAnchor),
@@ -79,7 +84,7 @@ final class ReaderContentController: UIViewController {
             edge.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
             edge.topAnchor.constraint(equalTo: dock.topAnchor),
             edge.bottomAnchor.constraint(equalTo: dock.bottomAnchor),
-            edge.widthAnchor.constraint(equalToConstant: Self._hairline),
+            hairline,
             status.leadingAnchor.constraint(equalTo: footer.safeAreaLayoutGuide.leadingAnchor, constant: 10),
             status.trailingAnchor.constraint(lessThanOrEqualTo: footer.safeAreaLayoutGuide.trailingAnchor, constant: -10),
             status.topAnchor.constraint(equalTo: footer.contentView.topAnchor, constant: 6),
@@ -87,6 +92,18 @@ final class ReaderContentController: UIViewController {
         ])
         bar.didMove(toParent: self)
         sync()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard view.bounds.width != width else { return }
+        width = view.bounds.width
+        resized?(width)
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if traitCollection.displayScale != previous?.displayScale { _syncHairline() }
     }
 
     func undock() {
@@ -101,23 +118,22 @@ final class ReaderContentController: UIViewController {
         guard let pane, pane.parent == nil, pane.presentingViewController == nil else { return }
         addChild(pane)
         pane.view.translatesAutoresizingMaskIntoConstraints = false
-        dock.addSubview(pane.view)
+        dock.insertSubview(pane.view, belowSubview: edge)
         NSLayoutConstraint.activate([
-            pane.view.leadingAnchor.constraint(equalTo: edge.trailingAnchor),
-            pane.view.widthAnchor.constraint(equalToConstant: Self.paneWidth - Self._hairline),
+            pane.view.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
+            pane.view.widthAnchor.constraint(equalToConstant: Self.paneWidth),
             pane.view.topAnchor.constraint(equalTo: dock.topAnchor),
             pane.view.bottomAnchor.constraint(equalTo: dock.bottomAnchor)
         ])
         pane.didMove(toParent: self)
     }
 
-    private static var _hairline: CGFloat {
-        1 / max(UIScreen.main.scale, 1)
+    private func _syncHairline() {
+        hairline.constant = 1 / max(traitCollection.displayScale, 1)
     }
 
     func _update(status text: String) {
         status.text = text
-        view.setNeedsLayout()
     }
 
     private static func _spinner() -> UIView {
@@ -128,15 +144,6 @@ final class ReaderContentController: UIViewController {
         let view = UIView(frame: spinner.frame)
         view.addSubview(spinner)
         return view
-    }
-}
-
-final class BarHost: UIHostingController<ModeBar> {
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let scale = view.backingScale
-        let height = sizeThatFits(in: CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude)).height
-        if (height * scale).rounded() != (view.bounds.height * scale).rounded() { view.invalidateIntrinsicContentSize() }
     }
 }
 #endif

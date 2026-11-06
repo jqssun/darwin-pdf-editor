@@ -30,20 +30,8 @@ final class EditCanvas: NSView {
 extension ContentTextBox {
     static let verticalLayout = true
 
-    static func _makeView() -> NSTextView {
-        NSTextView(usingTextLayoutManager: false)
-    }
-
-    var storage: NSTextStorage? {
-        view.textStorage
-    }
-
-    var manager: NSLayoutManager? {
-        view.layoutManager
-    }
-
-    var container: NSTextContainer? {
-        view.textContainer
+    static func _makeView(_ container: NSTextContainer) -> NSTextView {
+        NSTextView(frame: .zero, textContainer: container)
     }
 
     var string: String {
@@ -60,14 +48,14 @@ extension ContentTextBox {
         view.allowsUndo = true
         view.drawsBackground = false
         view.textContainerInset = .zero
-        view.textContainer?.lineFragmentPadding = 0
         view.wantsLayer = true
-        view.textContainer?.widthTracksTextView = false
         view.isVerticallyResizable = false
         view.isHorizontallyResizable = false
     }
 
-    func _defaults(_ typing: [NSAttributedString.Key: Any]) {}
+    func _adopt(_ typing: TextAttributes) {
+        view.typingAttributes = typing
+    }
 
     func _orient() {
         let orientation: NSLayoutManager.TextLayoutOrientation = place.vertical ? .vertical : .horizontal
@@ -84,11 +72,9 @@ extension ContentTextBox {
         view.frameCenterRotation = angle * 180 / .pi
     }
 
-    func _willChange(_ range: NSRange) -> Bool {
-        view.shouldChangeText(in: range, replacementString: nil)
-    }
-
-    func _didChange() {
+    func _restyle(_ range: NSRange, _ body: () -> Void) {
+        guard view.shouldChangeText(in: range, replacementString: nil) else { return }
+        body()
         view.didChangeText()
     }
 }

@@ -30,7 +30,7 @@ final class DistanceTool: PageTool {
     func drag(_ hit: PageHit, editor: DocumentEditor) {
         guard let from, hit.page == page else { return }
         to = session.snap(hit.point, from: from, hit: hit).clamped(in: hit.page.cropBox)
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
@@ -38,6 +38,10 @@ final class DistanceTool: PageTool {
         defer { deactivate(editor: editor) }
         guard let from, let to, let page, from.distance(to: to) * hit.zoom >= 25 else { return }
         session.add(.distance, [from, to], to: page)
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .decor && page == self.page && from != nil && to != nil && from != to
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
@@ -50,7 +54,7 @@ final class DistanceTool: PageTool {
         guard from != nil else { return }
         from = nil
         to = nil
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 }
 
@@ -66,7 +70,7 @@ final class PolyTool: VertexTool {
     }
 
     override var tint: PlatformColor {
-        kind.tint.ns
+        kind.tint.platform
     }
 
     override func snap(_ hit: PageHit, from anchor: CGPoint?) -> CGPoint {
@@ -134,40 +138,36 @@ final class CalibrateTool: PageTool, ObservableObject {
         points.count == 2 ? points[0].distance(to: points[1]) : 0
     }
 
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        step != .manual
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         guard step != .manual else { return }
         if step == .second, hit.index == index, let first = points.first {
             points = [first, session.snap(hit.point, from: first, hit: hit)]
         } else {
-            editor.redraw(page: index)
+            editor.preview(page: index)
             points = [session.snap(hit.point, from: nil, hit: hit)]
             page = hit.page
             index = hit.index
             step = .second
         }
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func drag(_ hit: PageHit, editor: DocumentEditor) {
         guard step == .second, hit.index == index, let first = points.first else { return }
         points = [first, session.snap(hit.point, from: first, hit: hit)]
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         guard step == .second, points.count == 2 else { return }
         guard length * hit.zoom >= 10 else {
             points.removeLast()
-            editor.redraw(page: index)
+            editor.preview(page: index)
             return
         }
         text = session.format.length(length)
         step = .length
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func command(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
@@ -180,14 +180,14 @@ final class CalibrateTool: PageTool, ObservableObject {
         guard length > 0, let inches = session.format.inches(from: text), inches > 0 else { return Platform.beep() }
         _set(.calibrated(points: Double(length), inches: inches, metric: session.format.unit.isMetric))
         points = []
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func manual(editor: DocumentEditor) {
         (numerator, denominator) = session.format.scaleParts
         points = []
         step = .manual
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func applyManual() {
@@ -205,11 +205,15 @@ final class CalibrateTool: PageTool, ObservableObject {
     func restart(editor: DocumentEditor) {
         points = []
         step = .first
-        editor.redraw(page: index)
+        editor.preview(page: index)
     }
 
     func deactivate(editor: DocumentEditor) {
         restart(editor: editor)
+    }
+
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .decor && page == self.page && !points.isEmpty
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {

@@ -119,6 +119,10 @@ enum PaperSize: String, CaseIterable, Identifiable {
         let iso: [PaperSize] = [.a3, .a4, .a5, .b5], us: [PaperSize] = [.letter, .legal, .tabloid]
         return (Locale.current.isUS ? [us, iso] : [iso, us]) + [[.custom]]
     }
+
+    static var local: PaperSize {
+        Locale.current.isUS ? .letter : .a4
+    }
 }
 
 extension UnitLength {

@@ -1,19 +1,48 @@
 #if os(iOS)
 import UIKit
 
-extension ContactGrid: UICollectionViewDataSource, UICollectionViewDelegate {
+extension ContactGrid: UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
+    var editItem: UIBarButtonItem {
+        grid.editItem
+    }
+
+    var isEditing: Bool {
+        grid.isEditing
+    }
+
     func _setUp() {
-        let layout = UICollectionViewFlowLayout()
-        layout.itemSize = SheetLayout.item
-        layout.minimumInteritemSpacing = SheetLayout.spacing
-        layout.minimumLineSpacing = SheetLayout.spacing
-        layout.sectionInset = SheetLayout.inset
-        grid.collectionViewLayout = layout
-        grid.allowsMultipleSelection = true
+        grid.allowsSelectionDuringEditing = true
+        grid.allowsMultipleSelectionDuringEditing = true
         grid.backgroundColor = .systemBackground
         grid.register(SheetCell.self, forCellWithReuseIdentifier: SheetCell.id)
         grid.dataSource = self
+        grid.prefetchDataSource = self
         grid.delegate = self
+        grid.onPick = { [weak self] in self?._note() }
+    }
+
+    func _open(_ index: Int) {
+        model?.leaveSheet(to: index)
+    }
+
+    func _mark(_ model: ReaderModel) {
+        model.sheetEditing = grid.isEditing
+        grid.current = model.currentPage
+        if grid.isEditing {
+            _select(model.selection)
+        } else if model.selection != _current(model) {
+            model.selection = _current(model)
+        }
+    }
+
+    private func _note() {
+        model?.sheetEditing = grid.isEditing
+        guard let model, !grid.isEditing else { return note() }
+        model.selection = _current(model)
+    }
+
+    private func _current(_ model: ReaderModel) -> IndexSet {
+        IndexSet(integer: model.currentPage).filteredIndexSet { $0 < count }
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -28,8 +57,18 @@ extension ContactGrid: UICollectionViewDataSource, UICollectionViewDelegate {
         return cell
     }
 
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        feed.prefetch(indexPaths.map(\.item))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        feed.cancel(indexPaths.map(\.item))
+    }
+
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? SheetCell)?.page.thumbnail = feed.show(indexPath.item)
+        guard let cell = cell as? SheetCell else { return }
+        cell.page.thumbnail = feed.show(indexPath.item)
+        grid.mark(cell, at: indexPath.item)
     }
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
@@ -37,11 +76,19 @@ extension ContactGrid: UICollectionViewDataSource, UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        picked([indexPath.item])
+        if grid.isEditing { note() } else { _open(indexPath.item) }
     }
 
     func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
-        note()
+        if grid.isEditing { note() }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
+        true
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
+        grid.isEditing = true
     }
 
     func collectionView(
@@ -62,17 +109,71 @@ extension ContactGrid: UICollectionViewDataSource, UICollectionViewDelegate {
     }
 }
 
+extension ReaderModel {
+    var _sheetExit: Reveal {
+        sheetSpot ?? Reveal(page: currentPage)
+    }
+
+    func leaveSheet(to page: Int) {
+        if page != currentPage { _push(sheetSpot) }
+        sheetSpot = Reveal(page: page)
+        toggleContactSheet()
+    }
+
+    func noteInserted(_ pages: Range<Int>) {
+        guard contactSheet else { return }
+        let shift = PageShift.insert(pages.count, at: pages.lowerBound)
+        let moved = { (page: Int) in shift.map(page) ?? page }
+        selection = IndexSet(selection.map(moved))
+        if let spot = sheetSpot { sheetSpot?.page = moved(spot.page) }
+        noteVisiblePage(moved(currentPage))
+    }
+
+    func noteRemoved(_ pages: IndexSet, count: Int) {
+        guard contactSheet else { return }
+        let shift = PageShift.remove(pages)
+        let current = shift.map(currentPage) ?? min(pages.first ?? 0, count - 1)
+        selection = sheetEditing ? [] : [current]
+        if let spot = sheetSpot { sheetSpot = shift.map(spot.page).map { Reveal(page: $0, point: spot.point) } }
+        noteVisiblePage(current)
+    }
+}
+
+extension SheetLayout {
+    static func item(fitting width: CGFloat) -> CGSize {
+        let room = width - inset.left - inset.right
+        let count = max(2, Int((room + spacing) / (item.width + spacing)))
+        let side = max(((room - spacing * CGFloat(count - 1)) / CGFloat(count)).rounded(.down), 1)
+        return CGSize(width: side, height: (side * item.height / item.width).rounded())
+    }
+}
+
 final class SheetView: UICollectionView {
     var onOpen: ((Int) -> Void)?
     var onWindow: (() -> Void)?
+    var onPick: (() -> Void)?
     var tools: (() -> PageTools?)?
     var pageMenu: ((Int) -> [MenuNode]?)?
+    var current = 0 {
+        didSet { if current != oldValue { _markVisible() } }
+    }
+
+    private let flow: UICollectionViewFlowLayout
+
+    private(set) lazy var editItem = UIBarButtonItem(
+        title: Self._editTitle(isEditing),
+        image: nil,
+        primaryAction: UIAction { [weak self] _ in self?.isEditing.toggle() },
+        menu: nil
+    )
 
     init() {
-        super.init(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
-        let open = UITapGestureRecognizer(target: self, action: #selector(_open(_:)))
-        open.numberOfTapsRequired = 2
-        addGestureRecognizer(open)
+        let flow = UICollectionViewFlowLayout()
+        flow.minimumInteritemSpacing = SheetLayout.spacing
+        flow.minimumLineSpacing = SheetLayout.spacing
+        flow.sectionInset = SheetLayout.inset
+        self.flow = flow
+        super.init(frame: .zero, collectionViewLayout: flow)
     }
 
     @available(*, unavailable)
@@ -80,17 +181,28 @@ final class SheetView: UICollectionView {
         nil
     }
 
+    override var isEditing: Bool {
+        didSet {
+            guard isEditing != oldValue else { return }
+            if !isEditing { allowsMultipleSelection = false }
+            _pick([])
+            editItem.title = Self._editTitle(isEditing)
+            editItem.style = isEditing ? .done : .plain
+            _markVisible()
+            onPick?()
+        }
+    }
+
     var picked: Set<IndexPath> {
         Set(indexPathsForSelectedItems ?? [])
     }
 
+    var chosen: Int? {
+        isEditing ? picked.min()?.item : current
+    }
+
     func select(_ paths: Set<IndexPath>) {
-        guard picked != paths else { return }
-        picked.subtracting(paths).forEach { deselectItem(at: $0, animated: false) }
-        paths.subtracting(picked).forEach { selectItem(at: $0, animated: false, scrollPosition: []) }
-        if let first = paths.min(), !indexPathsForVisibleItems.contains(first) {
-            scrollToItem(at: first, at: .centeredVertically, animated: false)
-        }
+        if picked != paths { _pick(paths) }
     }
 
     func tile(at index: Int) -> PageTile? {
@@ -102,9 +214,19 @@ final class SheetView: UICollectionView {
         scrollToItem(at: path, at: .centeredVertically, animated: false)
     }
 
+    func mark(_ cell: SheetCell, at item: Int) {
+        cell.mark(current: !isEditing && item == current, checks: isEditing)
+    }
+
     func menu(for index: Int) -> UIContextMenuConfiguration? {
         guard let nodes = pageMenu?(index), !nodes.isEmpty else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in UIMenu(nodes: nodes) }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in UIMenu(nodes: nodes, from: self) }
+    }
+
+    override func layoutSubviews() {
+        let width = bounds.width - adjustedContentInset.left - adjustedContentInset.right
+        if width > 0 { flow.itemSize = SheetLayout.item(fitting: width) }
+        super.layoutSubviews()
     }
 
     override var canBecomeFirstResponder: Bool {
@@ -117,13 +239,30 @@ final class SheetView: UICollectionView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        [(KeyCommand.newline, #selector(_openSelected)), (.deleteBackward, #selector(delete(_:))), (.deleteForward, #selector(delete(_:)))]
+        [(KeyCommand.newline, #selector(openSelected)), (.deleteBackward, #selector(delete(_:))), (.deleteForward, #selector(delete(_:)))]
             .compactMap { UIKeyCommand($0, action: $1) }
     }
 
+    override func copy(_ sender: Any?) {
+        tools?()?.copy()
+    }
+
+    override func cut(_ sender: Any?) {
+        tools?()?.cut()
+    }
+
+    override func paste(_ sender: Any?) {
+        tools?()?.paste()
+    }
+
+    override func delete(_ sender: Any?) {
+        tools?()?.delete()
+    }
+
     override func selectAll(_ sender: Any?) {
-        select(Set((0 ..< numberOfItems(inSection: 0)).map { IndexPath(item: $0, section: 0) }))
-        (delegate as? ContactGrid)?.note()
+        isEditing = true
+        _pick(Set((0 ..< numberOfItems(inSection: 0)).map { IndexPath(item: $0, section: 0) }))
+        onPick?()
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -131,32 +270,56 @@ final class SheetView: UICollectionView {
         return edits.contains(action) ? allows(action) : super.canPerformAction(action, withSender: sender)
     }
 
-    @objc private func _open(_ gesture: UITapGestureRecognizer) {
-        guard let path = indexPathForItem(at: gesture.location(in: self)) else { return }
-        onOpen?(path.item)
+    private func _markVisible() {
+        for path in indexPathsForVisibleItems {
+            if let cell = cellForItem(at: path) as? SheetCell { mark(cell, at: path.item) }
+        }
     }
 
-    @objc private func _openSelected() {
-        if let path = picked.min() { onOpen?(path.item) }
+    private func _pick(_ paths: Set<IndexPath>) {
+        picked.subtracting(paths).forEach { deselectItem(at: $0, animated: false) }
+        paths.subtracting(picked).forEach { selectItem(at: $0, animated: false, scrollPosition: []) }
+    }
+
+    private static func _editTitle(_ editing: Bool) -> String {
+        editing ? String(localized: "Done") : String(localized: "Select")
     }
 }
 
 final class SheetCell: UICollectionViewCell {
     static let id = "page"
+    private static let boxSide: CGFloat = 32
+    private static let boxInset: CGFloat = 12
+    private static let badgeHeight: CGFloat = 24
+    private static let badgeGap: CGFloat = 8
+    private static let badgePad: CGFloat = 5
+    private static let badgeWidth: CGFloat = 26
+    private static let radius: CGFloat = 4
 
     let page = PageTile()
     private let label = UILabel()
+    private let badge = UIView()
+    private let border = CAShapeLayer()
+    private let box = UIImageView()
     private var aspect = CGSize(width: 1, height: 1)
+    private var current = false
+    private var checks = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.layer.cornerRadius = 8
-        label.font = .preferredFont(forTextStyle: .caption1)
-        label.adjustsFontForContentSizeCategory = true
-        label.textColor = .secondaryLabel
+        label.font = .systemFont(ofSize: 15)
         label.textAlignment = .center
+        badge.layer.cornerRadius = Self.radius
+        badge.clipsToBounds = true
+        border.fillColor = nil
+        box.contentMode = .scaleAspectFit
+        box.isHidden = true
         contentView.addSubview(page)
-        contentView.addSubview(label)
+        contentView.layer.addSublayer(border)
+        contentView.addSubview(box)
+        contentView.addSubview(badge)
+        badge.addSubview(label)
+        _syncMark()
     }
 
     @available(*, unavailable)
@@ -165,7 +328,7 @@ final class SheetCell: UICollectionViewCell {
     }
 
     override var isSelected: Bool {
-        didSet { contentView.backgroundColor = isSelected ? .tintColor : nil }
+        didSet { _syncMark() }
     }
 
     func show(_ text: String, size: CGSize) {
@@ -175,10 +338,52 @@ final class SheetCell: UICollectionViewCell {
         setNeedsLayout()
     }
 
+    func mark(current: Bool, checks: Bool) {
+        self.current = current
+        self.checks = checks
+        box.isHidden = !checks
+        _syncMark()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let caption = label.intrinsicContentSize.height
-        (label.frame, page.frame) = SheetLayout.frames(in: contentView.bounds, caption: caption, aspect: aspect, flipped: true)
+        let bounds = contentView.bounds
+        let area = CGRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height - Self.badgeGap - Self.badgeHeight, 1))
+        page.frame = SheetLayout.fit(aspect, in: area)
+        let side = Self.boxSide, inset = Self.boxInset
+        box.frame = CGRect(x: area.maxX - inset - side, y: area.minY + inset, width: side, height: side)
+        let width = min(max(label.intrinsicContentSize.width + 2 * Self.badgePad, Self.badgeWidth), bounds.width)
+        let left = ((bounds.width - width) / 2).rounded()
+        badge.frame = CGRect(x: left, y: area.maxY + Self.badgeGap, width: width, height: Self.badgeHeight)
+        label.frame = badge.bounds.insetBy(dx: Self.badgePad, dy: 0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        border.frame = page.frame
+        border.path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: page.frame.size), cornerRadius: Self.radius).cgPath
+        CATransaction.commit()
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        _syncMark()
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        _syncMark()
+    }
+
+    private func _syncMark() {
+        let marked = checks ? isSelected : current
+        badge.backgroundColor = marked ? .tintColor : .clear
+        label.textColor = marked ? .white : UIColor.label.withAlphaComponent(0.5)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        border.lineWidth = marked ? 3 : 0.5
+        border.strokeColor = (marked ? tintColor : UIColor.label.withAlphaComponent(0.3)).resolvedColor(with: traitCollection).cgColor
+        CATransaction.commit()
+        box.image = UIImage(systemName: marked ? "checkmark.circle.fill" : "circle")
+        box.tintColor = marked ? nil : .systemGray
     }
 }
 #endif

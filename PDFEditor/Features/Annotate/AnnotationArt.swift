@@ -169,7 +169,7 @@ enum AnnotationArt {
         let width = annot.borderWidth
         let closed = annot.subtype != "PolyLine"
         let path = outline(annot)
-        let stroke = width > 0 ? annot.stroke?.ns : nil
+        let stroke = width > 0 ? annot.stroke?.platform : nil
         let fill = annot.fill
         let hatch = closed ? annot.hatch : nil
         let dash = annot.dash
@@ -180,7 +180,7 @@ enum AnnotationArt {
             context.setLineCap(.round)
             context.setLineJoin(.round)
             context.setLineDash(phase: 0, lengths: dash)
-            context.paint(path, fill: closed ? fill?.ns : nil, hatch: hatch, stroke: stroke)
+            context.paint(path, fill: closed ? fill?.platform : nil, hatch: hatch, stroke: stroke)
             guard let endings, let stroke else { return }
             context.setLineDash(phase: 0, lengths: [])
             context.setStrokeColor(stroke.cgColor)
@@ -213,7 +213,7 @@ enum AnnotationArt {
         let dash = annot.dash
         let endings = annot.endings
         let leaders = Leaders(annot)
-        let caption = annot.value("Cap") == .bool(true) ? stroke.flatMap { MeasureCaption(annot.contents, color: $0.ns) } : nil
+        let caption = annot.value("Cap") == .bool(true) ? stroke.flatMap { MeasureCaption(annot.contents, color: $0.platform) } : nil
         let top = annot.value("CP").name == "Top"
         let shift = annot.value("CO").numbers ?? []
         let rotation = annot.page?.rotation ?? 0
@@ -304,7 +304,7 @@ enum AnnotationArt {
         let strokes = annot.strokes
         let outline = annot.outline(closed: false)
         let width = annot.borderWidth
-        let color = annot.stroke?.ns
+        let color = annot.stroke?.platform
         return { context in
             guard let color else { return }
             guard let outline else { return InkSignature.stroke(strokes, color: color, in: context) }
@@ -318,7 +318,7 @@ enum AnnotationArt {
     }
 
     private static func _note(_ annot: Annot) -> (CGContext) -> Void {
-        NoteIcon.drawer(annot.icon, in: annot.rect, color: (annot.stroke ?? ToolKind.note.defaults.color).ns)
+        NoteIcon.drawer(annot.icon, in: annot.rect, color: (annot.stroke ?? ToolKind.note.defaults.color).platform)
     }
 
     private static func _picture(_ annot: Annot) -> ((CGContext) -> Void)? {

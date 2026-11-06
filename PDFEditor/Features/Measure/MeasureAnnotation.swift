@@ -124,7 +124,7 @@ enum MeasureArt {
             to: to,
             leaders: Leaders(ll: kind.leader, lle: kind.leader),
             width: kind.width,
-            caption: MeasureCaption(caption, color: kind.tint.ns),
+            caption: MeasureCaption(caption, color: kind.tint.platform),
             rotation: rotation,
             stroke: kind.tint,
             fill: kind.tint
@@ -170,7 +170,7 @@ enum MeasureArt {
                 to: line.end,
                 leaders: Leaders(annot),
                 width: annot.borderWidth,
-                caption: annot.value("Cap") == .bool(true) ? MeasureCaption(annot.contents, color: stroke.ns) : nil,
+                caption: annot.value("Cap") == .bool(true) ? MeasureCaption(annot.contents, color: stroke.platform) : nil,
                 rotation: rotation,
                 stroke: stroke,
                 fill: annot.fill
@@ -181,7 +181,7 @@ enum MeasureArt {
             vertices: annot.vertices,
             closed: kind == .area,
             width: annot.borderWidth,
-            caption: MeasureCaption(annot.contents, color: stroke.ns),
+            caption: MeasureCaption(annot.contents, color: stroke.platform),
             rotation: rotation,
             crop: annot.page?.cropBox,
             stroke: stroke,

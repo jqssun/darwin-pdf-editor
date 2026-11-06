@@ -8,12 +8,15 @@ final class InkCanvas: PlatformView {
     static let zoom: CGFloat = 3
 
     var color = PlatformColor.black {
-        didSet { needsDisplay = true }
+        didSet { _redraw() }
     }
 
     var onChange: (() -> Void)?
     private(set) var strokes: [[InkPoint]] = []
     private var pressure = InkPressure()
+    private var live = false
+    private var cache: (image: CGImage, count: Int)?
+    private var pending: InkSignature?
     #if os(macOS)
     var onTrackpadEnd: (() -> Void)?
     private var lastPressure: NSEvent?
@@ -40,21 +43,35 @@ final class InkCanvas: PlatformView {
 
     func clear() {
         strokes = []
-        needsDisplay = true
+        pending = nil
+        _redraw()
         onChange?()
     }
 
     func load(_ signature: InkSignature) {
-        let k = min(1, bounds.width / (signature.size.width * Self.zoom), bounds.height / (signature.size.height * Self.zoom)) * Self.zoom
-        let dx = (bounds.width - signature.size.width * k) / 2, dy = (bounds.height - signature.size.height * k) / 2
-        strokes = signature.paths.map { $0.map { InkPoint(x: $0.x * k + dx, y: $0.y * k + dy, width: $0.width * Self.zoom) } }
+        pending = signature
         color = signature.color
-        onChange?()
+        _fit()
     }
 
     func signature() -> InkSignature? {
         let scaled = strokes.map { $0.map { InkPoint(x: $0.x / Self.zoom, y: $0.y / Self.zoom, width: $0.width / Self.zoom) } }
         return InkSignature(strokes: scaled, color: color)
+    }
+
+    private func _fit() {
+        guard let signature = pending, bounds.width > 0, bounds.height > 0 else { return }
+        pending = nil
+        let k = min(1, bounds.width / (signature.size.width * Self.zoom), bounds.height / (signature.size.height * Self.zoom)) * Self.zoom
+        let dx = (bounds.width - signature.size.width * k) / 2, dy = (bounds.height - signature.size.height * k) / 2
+        strokes = signature.paths.map { $0.map { InkPoint(x: $0.x * k + dx, y: $0.y * k + dy, width: $0.width * Self.zoom) } }
+        _redraw()
+        onChange?()
+    }
+
+    private func _redraw() {
+        cache = nil
+        needsDisplay = true
     }
 
     private func _begin(_ point: CGPoint, factor: CGFloat) {
@@ -65,22 +82,47 @@ final class InkCanvas: PlatformView {
 
     private func _add(_ point: CGPoint, factor: CGFloat) {
         guard !strokes.isEmpty else { return }
-        strokes[strokes.count - 1].append(InkPoint(
-            point: point,
-            width: pressure.width(SignatureDefaults.width * Self.zoom, factor: factor)
-        ))
-        needsDisplay = true
+        live = true
+        let dot = InkPoint(point: point, width: pressure.width(SignatureDefaults.width * Self.zoom, factor: factor))
+        let last = strokes[strokes.count - 1].last ?? dot
+        strokes[strokes.count - 1].append(dot)
+        let pad = max(last.width, dot.width) / 2 + 1
+        var dirty = CGRect(corners: last.point, dot.point).insetBy(dx: -pad, dy: -pad)
+        #if os(iOS)
+        dirty.origin.y = bounds.height - dirty.maxY
+        #endif
+        setNeedsDisplay(dirty)
     }
 
     private func _finish() {
         guard !strokes.isEmpty else { return }
+        live = false
         needsDisplay = true
         onChange?()
+    }
+
+    private func _finished() -> CGImage? {
+        let done = strokes.count - (live ? 1 : 0)
+        let scale = backingScale
+        let width = Int((bounds.width * scale).rounded()), height = Int((bounds.height * scale).rounded())
+        if let cache, cache.count == done, cache.image.width == width, cache.image.height == height { return cache.image }
+        cache = nil
+        guard done > 0, let context = CGContext.render(width: width, height: height, space: renderSpace, alpha: true) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        InkSignature.stroke(Array(strokes.prefix(done)), color: color, in: context)
+        guard let image = context.makeImage() else { return nil }
+        cache = (image, done)
+        return image
     }
 
     #if os(macOS)
     override var acceptsFirstResponder: Bool {
         true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        _fit()
     }
 
     func setTrackpad(_ on: Bool) {
@@ -154,6 +196,10 @@ final class InkCanvas: PlatformView {
         return CGPoint(x: touch.normalizedPosition.x * bounds.width, y: touch.normalizedPosition.y * bounds.height)
     }
     #else
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        _fit()
+    }
 
     override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
         recognizer.view === self
@@ -198,6 +244,7 @@ final class InkCanvas: PlatformView {
         context.translateBy(x: 0, y: bounds.height)
         context.scaleBy(x: 1, y: -1)
         #endif
-        InkSignature.stroke(strokes, color: color, in: context)
+        if let image = _finished() { context.draw(image, in: bounds) }
+        if live, let stroke = strokes.last { InkSignature.stroke([stroke], color: color, in: context) }
     }
 }

@@ -375,7 +375,7 @@ enum FieldAppearance {
 
         func draw(_ runs: [Run], size: CGFloat, in context: CGContext) {
             let font = face.system(size)
-            let color = appearance.color.ns
+            let color = appearance.color.platform
             context.textMatrix = .identity
             for run in runs {
                 context.textPosition = run.at
@@ -388,7 +388,7 @@ enum FieldAppearance {
             let code = caption ?? (round ? "l" : "4")
             let glyph = code.utf8.count == 1 ? code.utf8.first.flatMap { FontResource.text($0, base: "ZapfDingbats") } ?? code : code
             let base = FontResolver.font(named: "ZapfDingbats", size: 12) ?? face.base
-            let color = appearance.color.ns
+            let color = appearance.color.platform
             let bounds = CTLineGetBoundsWithOptions(FreeTextLayout.line(glyph, font: base, color: color), .useGlyphPathBounds)
             guard bounds.width > 0, bounds.height > 0 else { return }
             let size = appearance.size > 0 ? appearance.size : 12 * min(inner.width / bounds.width, inner.height / bounds.height) * 0.8

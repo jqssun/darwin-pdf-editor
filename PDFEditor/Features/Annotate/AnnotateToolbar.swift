@@ -3,6 +3,7 @@ import SwiftUI
 struct AnnotateToolbar: View {
     @ObservedObject var editor: DocumentEditor
     @ObservedObject private var settings = AnnotateSettings.shared
+    @State private var stamp = PopoverAnchor()
 
     var body: some View {
         ForEach(Array(AnnotateGroup.allCases.enumerated()), id: \.offset) { index, group in
@@ -22,7 +23,10 @@ struct AnnotateToolbar: View {
         case .shapes:
             _toggle(tool, symbol: settings.shape.symbol)
         case .stamp:
-            ToolButton(tool.title, symbol: tool.symbol, selected: _active(tool)) { StampPicker.present(editor: editor, settings: settings) }
+            ToolButton(tool.title, symbol: tool.symbol, selected: _active(tool)) {
+                StampPicker.present(editor: editor, settings: settings, from: stamp)
+            }
+            .popoverAnchor(stamp)
         default:
             _toggle(tool, symbol: tool.symbol)
         }

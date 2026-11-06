@@ -3,23 +3,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension DigitalSigning {
-    static func store(_ data: Data, password: String) -> OSStatus {
+    static func importIdentity(_ data: Data, password: String) throws -> SecIdentity? {
         var items: CFArray?
         let status = SecPKCS12Import(data as CFData, [kSecImportExportPassphrase: password] as CFDictionary, &items)
-        guard status == errSecSuccess else { return status }
+        guard status == errSecSuccess else { throw DigitalSignature.Failure(status: status) }
+        var imported: SecIdentity?
         for item in items as? [[CFString: Any]] ?? [] {
-            let refs = [item[kSecImportItemIdentity]].compactMap(\.self) + (item[kSecImportItemCertChain] as? [Any] ?? [])
-            for ref in refs {
-                SecItemAdd([kSecValueRef: ref] as CFDictionary, nil)
+            if let identity = item[kSecImportItemIdentity] {
+                let status = SecItemAdd([kSecValueRef: identity] as CFDictionary, nil)
+                guard status == errSecSuccess || status == errSecDuplicateItem else { throw DigitalSignature.Failure(status: status) }
+                imported = imported ?? (identity as! SecIdentity)
+            }
+            for cert in item[kSecImportItemCertChain] as? [Any] ?? [] {
+                SecItemAdd([kSecValueRef: cert] as CFDictionary, nil)
             }
         }
-        return errSecSuccess
+        return imported
     }
 }
 
 struct IdentityPicker: View {
+    let presenter: Presenter?
     let done: (SecIdentity?) -> Void
-    @State private var identities = DigitalSigning.identities
+    @State private var identities: [SecIdentity] = []
     @State private var choice: Int?
     @State private var importing = false
     @State private var finished = false
@@ -70,13 +76,15 @@ struct IdentityPicker: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.pkcs12]) { result in
             if case let .success(url) = result { Task { await _import(url) } }
         }
-        .onAppear(perform: _reload)
+        .onAppear { _reload() }
         .onDisappear { _finish(nil) }
     }
 
-    private func _reload() {
+    private func _reload(selecting identity: SecIdentity? = nil) {
         identities = DigitalSigning.identities
-        choice = identities.isEmpty ? nil : min(choice ?? 0, identities.count - 1)
+        let cert = identity?.certificate.map { SecCertificateCopyData($0) as Data }
+        let index = cert.flatMap { cert in identities.firstIndex { $0.certificate.map { SecCertificateCopyData($0) as Data } == cert } }
+        choice = identities.isEmpty ? nil : index ?? min(choice ?? 0, identities.count - 1)
     }
 
     private func _finish(_ identity: SecIdentity?) {
@@ -92,14 +100,15 @@ struct IdentityPicker: View {
         do {
             data = try Data(contentsOf: url)
         } catch {
-            return DigitalSigning.notify(error.localizedDescription, info: "")
+            return DigitalSigning.notify(error.localizedDescription, info: "", on: presenter)
         }
-        guard let password = await PasswordPrompt.ask(url.lastPathComponent) else { return }
-        let status = DigitalSigning.store(data, password: password)
-        if status != errSecSuccess {
-            DigitalSigning.notify(DigitalSignature.Failure(status: status).localizedDescription, info: "")
+        guard let password = await PasswordPrompt.ask(url.lastPathComponent, on: presenter) else { return }
+        do {
+            try _reload(selecting: DigitalSigning.importIdentity(data, password: password))
+        } catch {
+            DigitalSigning.notify(error.localizedDescription, info: "", on: presenter)
+            _reload()
         }
-        _reload()
     }
 }
 #endif

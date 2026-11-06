@@ -149,14 +149,14 @@ enum RichText {
         let text = value.lowercased().filter { !$0.isWhitespace }
         if text.hasPrefix("rgb("), text.hasSuffix(")") {
             let parts = text.dropFirst(4).dropLast().split(separator: ",").compactMap { Double($0) }
-            return parts.count == 3 ? RGBA(parts[0], parts[1], parts[2]).ns : nil
+            return parts.count == 3 ? RGBA(parts[0], parts[1], parts[2]).platform : nil
         }
         guard text.hasPrefix("#") else { return nil }
         var hex = String(text.dropFirst())
         if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
         guard hex.count == 6 || hex.count == 8, let value = UInt32(hex, radix: 16) else { return nil }
         let rgba = hex.count == 8 ? value : value << 8 | 0xFF
-        return RGBA(Double(rgba >> 24 & 0xFF), Double(rgba >> 16 & 0xFF), Double(rgba >> 8 & 0xFF), Double(rgba & 0xFF)).ns
+        return RGBA(Double(rgba >> 24 & 0xFF), Double(rgba >> 16 & 0xFF), Double(rgba >> 8 & 0xFF), Double(rgba & 0xFF)).platform
     }
 
     private final class _Reader: NSObject, XMLParserDelegate {
@@ -202,8 +202,8 @@ enum RichText {
 extension ToolParams {
     var attributes: TextAttributes {
         var attrs: TextAttributes = [
-            .font: nsFont,
-            .foregroundColor: color.ns,
+            .font: platformFont,
+            .foregroundColor: color.platform,
             .paragraphStyle: RichText.paragraph(alignment, in: [:])
         ]
         if underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
@@ -213,7 +213,7 @@ extension ToolParams {
 
     init(_ attrs: TextAttributes, base: ToolParams) {
         self = base
-        let face = attrs[.font] as? PlatformFont ?? base.nsFont
+        let face = attrs[.font] as? PlatformFont ?? base.platformFont
         font = face.family
         fontSize = face.pointSize
         bold = face.isBold
@@ -226,13 +226,13 @@ extension ToolParams {
 
     func restyle(_ attrs: TextAttributes, from old: ToolParams) -> TextAttributes {
         var out = attrs
-        var face = attrs[.font] as? PlatformFont ?? nsFont
+        var face = attrs[.font] as? PlatformFont ?? platformFont
         if font != old.font { face = face.converted(toFamily: font) }
         if fontSize != old.fontSize { face = face.converted(toSize: fontSize) }
         if bold != old.bold { face = face.with(.boldFontMask, bold) }
         if italic != old.italic { face = face.with(.italicFontMask, italic) }
         out[.font] = face
-        if color != old.color { out[.foregroundColor] = color.ns }
+        if color != old.color { out[.foregroundColor] = color.platform }
         if underline != old.underline { out[.underlineStyle] = underline ? NSUnderlineStyle.single.rawValue : nil }
         if strike != old.strike { out[.strikethroughStyle] = strike ? NSUnderlineStyle.single.rawValue : nil }
         if alignment != old.alignment { out[.paragraphStyle] = RichText.paragraph(alignment, in: attrs) }
@@ -286,7 +286,7 @@ extension DefaultAppearance {
     func attributes(alignment: Int, resources: PDFValue?, in store: PDFObjects) -> TextAttributes {
         [
             .font: font(size: size > 0 ? size : 12, resources: resources, in: store),
-            .foregroundColor: color.ns,
+            .foregroundColor: color.platform,
             .paragraphStyle: RichText.paragraph(FreeTextLayout.quadding[min(max(alignment, 0), 2)], in: [:])
         ]
     }

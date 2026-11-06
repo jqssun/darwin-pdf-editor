@@ -2,13 +2,13 @@
 import UIKit
 
 final class PDFFileDocument: UIDocument, @unchecked Sendable {
-    nonisolated(unsafe) var data: Data?
-    nonisolated(unsafe) var doc: Doc?
-    nonisolated(unsafe) private(set) var failure: Error?
-    nonisolated(unsafe) private(set) var edits = 0
-    nonisolated(unsafe) private var _saved = Data()
-    nonisolated(unsafe) private var _checkpoint = false
-    @MainActor weak var reader: ReaderController?
+    var data: Data?
+    var doc: Doc?
+    private(set) var failure: Error?
+    private(set) var edits = 0
+    private var _saved = Data()
+    private var _checkpoint = false
+    weak var reader: ReaderController?
 
     override func load(fromContents contents: Any, ofType typeName: String?) throws {
         let data = contents as? Data ?? Data()
@@ -58,6 +58,14 @@ final class PDFFileDocument: UIDocument, @unchecked Sendable {
         }
     }
 
+    override func autosave(completionHandler: ((Bool) -> Void)? = nil) {
+        nonisolated(unsafe) let done = completionHandler
+        super.autosave { [self] ok in
+            if !ok { Task { @MainActor [failure, reader] in DocumentBrowser.fail(failure, saving: true, on: reader) } }
+            done?(ok)
+        }
+    }
+
     override func handleError(_ error: any Error, userInteractionPermitted: Bool) {
         failure = error
         super.handleError(error, userInteractionPermitted: userInteractionPermitted)
@@ -65,14 +73,7 @@ final class PDFFileDocument: UIDocument, @unchecked Sendable {
 
     @MainActor
     static var paper: CGSize {
-        (Locale.current.isUS ? PaperSize.letter : .a4).points ?? .zero
-    }
-
-    @MainActor
-    static func open(untitled data: Data) {
-        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        guard let url = try? write(data, in: folder) else { return Platform.beep() }
-        DocumentBrowser.open(url)
+        PaperSize.local.points ?? .zero
     }
 
     static func write(_ data: Data, in folder: URL) throws -> URL {

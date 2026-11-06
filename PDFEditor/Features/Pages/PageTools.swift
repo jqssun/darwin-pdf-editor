@@ -50,11 +50,11 @@ struct PageTools {
         if source.rotation != 0 { dict["Rotate"] = .int(source.rotation) }
         let index = after
         editor.perform(String(localized: "Insert Page")) { doc.insert([editor.store.add(.dict(dict))], at: index) }
-        model.select([index])
+        model.noteInserted(index ..< index + 1)
     }
 
     func append() {
-        let actions = ExportActions(editor: editor, name: model.fileName)
+        let actions = ExportActions(editor)
         Task {
             guard let source = await actions.pickDocument() else { return }
             _import(source, at: doc.pageCount, name: String(localized: "Append File"))
@@ -95,20 +95,20 @@ struct PageTools {
     func extract() {
         let pages = pages
         guard !pages.isEmpty else { return }
-        ExportActions(editor: editor, name: model.fileName).extract(Doc.extracted(pages), name: _extractName)
+        ExportActions(editor).extract(Doc.extracted(pages), name: _extractName)
     }
 
     func delete(name: String = String(localized: "Delete")) {
-        let pages = pages
-        guard canDelete, let first = targets.first else { return }
+        let pages = pages, removed = targets
+        guard canDelete else { return }
         editor.perform(name) { doc.remove(pages) }
-        model.select([min(first, doc.pageCount - 1)])
+        model.noteRemoved(removed, count: doc.pageCount)
     }
 
     private func _import(_ source: Doc, at index: Int, name: String) {
         let count = doc.pageCount
         editor.perform(name) { doc.adopt(source, at: index) }
-        model.select(IndexSet(index ..< index + doc.pageCount - count))
+        model.noteInserted(index ..< index + doc.pageCount - count)
     }
 
     private var _extractName: String {
@@ -152,7 +152,7 @@ struct PageButtons: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: _activated)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: Self.activated)) { _ in
             model.objectWillChange.send()
         }
         .alert(
@@ -167,11 +167,11 @@ struct PageButtons: View {
     }
 }
 
-private struct TitledButton {
-    private let title: String
-    private let symbol: String
-    private let tint: PlatformColor?
-    private let action: () -> Void
+struct TitledButton {
+    let title: String
+    let symbol: String
+    let tint: PlatformColor?
+    let action: () -> Void
 
     init(_ title: String, symbol: String, tint: PlatformColor? = nil, action: @escaping () -> Void) {
         self.title = title
@@ -180,60 +180,6 @@ private struct TitledButton {
         self.action = action
     }
 }
-
-#if os(macOS)
-private let _activated = NSApplication.didBecomeActiveNotification
-
-extension TitledButton: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSButton {
-        var image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) ?? NSImage()
-        if let tint { image = image.withSymbolConfiguration(.init(paletteColors: [tint])) ?? image }
-        let button = NSButton(title: title, image: image, target: context.coordinator, action: #selector(Coordinator.fire))
-        button.isBordered = false
-        button.imagePosition = .imageLeading
-        button.toolTip = title
-        return button
-    }
-
-    func updateNSView(_ button: NSButton, context: Context) {
-        context.coordinator.action = action
-        button.isEnabled = context.environment.isEnabled
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(action)
-    }
-
-    final class Coordinator: NSObject {
-        var action: () -> Void
-
-        init(_ action: @escaping () -> Void) {
-            self.action = action
-        }
-
-        @objc func fire() {
-            action()
-        }
-    }
-}
-#else
-private let _activated = UIApplication.didBecomeActiveNotification
-
-extension TitledButton: View {
-    var body: some View {
-        Button(action: action) {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: symbol)
-                    .foregroundColor(tint.map(Color.init(uiColor:)))
-            }
-        }
-        .labelStyle(.titleAndIcon)
-        .help(title)
-    }
-}
-#endif
 
 extension Clipboard {
     func write(pages data: Data, image type: UTType) {

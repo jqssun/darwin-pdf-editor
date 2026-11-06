@@ -254,7 +254,11 @@ final class DocumentEditor: ObservableObject {
     }
 
     func redraw(page: Int) {
-        pageChanged.send(page)
+        host?.redraw(page: page)
+    }
+
+    func preview(page: Int, rect: CGRect? = nil) {
+        host?.preview(page: page, rect: rect)
     }
 
     private func _finish(_ name: String) {

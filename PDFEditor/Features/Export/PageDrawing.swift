@@ -4,7 +4,7 @@ import CoreGraphics
 struct PageDrawing {
     let doc: Doc
     private let renderer: AppearanceRenderer
-    private let content: CGPDFDocument?
+    let content: CGPDFDocument?
 
     init(editor: DocumentEditor) {
         doc = editor.doc
@@ -18,26 +18,30 @@ struct PageDrawing {
     }
 
     func draw(_ page: Page, printing: Bool = false, in context: CGContext) {
-        Self._paint(page, in: context) {
+        Self.paint(page.transform, crop: page.cropBox, in: context) {
             if let index = page.index, let source = content?.page(at: index + 1) { context.drawPDFPage(source) }
             Self._annotations(page, with: renderer, printing: printing, in: context)
         }
     }
 
     static func annotate(_ page: Page, with renderer: AppearanceRenderer, in context: CGContext) {
-        _paint(page, in: context) { _annotations(page, with: renderer, printing: false, in: context) }
+        paint(page.transform, crop: page.cropBox, in: context) { _annotations(page, with: renderer, printing: false, in: context) }
     }
 
-    private static func _paint(_ page: Page, in context: CGContext, _ body: () -> Void) {
+    static func prints(_ annot: Annot) -> Bool {
+        annot.isPrintable && annot.subtype != "Popup"
+    }
+
+    nonisolated static func paint(_ transform: CGAffineTransform, crop: CGRect?, in context: CGContext, _ body: () -> Void) {
         context.saveGState()
-        context.concatenate(page.transform)
-        context.clip(to: page.cropBox)
+        context.concatenate(transform)
+        if let crop { context.clip(to: crop) }
         body()
         context.restoreGState()
     }
 
     private static func _annotations(_ page: Page, with renderer: AppearanceRenderer, printing: Bool, in context: CGContext) {
-        for annot in page.annots where printing ? annot.isPrintable && annot.subtype != "Popup" : annot.isVisible {
+        for annot in page.annots where printing ? prints(annot) : annot.isVisible {
             context.saveGState()
             context.blending(annot.blend) {
                 if !renderer.draw(annot, in: context) { AnnotationArt.drawer(for: annot)?(context) }

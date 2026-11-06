@@ -29,11 +29,21 @@ final class SheetHandle {
     }
 }
 
+extension DocumentEditor {
+    var presenter: Presenter? {
+        (host as? PlatformView)?.presenter
+    }
+
+    var model: ReaderModel? {
+        (host as? DocumentView)?.model
+    }
+}
+
 @MainActor
 enum Sheet {
-    static func present(_ content: (@escaping () -> Void) -> some View) {
+    static func present(on presenter: Presenter?, _ content: (@escaping () -> Void) -> some View) {
         var sheet: SheetHandle?
-        sheet = show(content { sheet?.close() })
+        sheet = show(content { sheet?.close() }, on: presenter)
     }
 }
 
@@ -41,9 +51,31 @@ enum Sheet {
 enum Popover {}
 
 @MainActor
+final class PopoverAnchor {
+    weak var view: PlatformView?
+}
+
+extension View {
+    func popoverAnchor(_ anchor: PopoverAnchor) -> some View {
+        background(_AnchorView(anchor: anchor))
+    }
+}
+
+@MainActor
 enum ImagePicker {
-    static func image(message: String? = nil, prompt: String? = nil) async -> PlatformImage? {
-        await urls(message: message, prompt: prompt).first.flatMap(PlatformImage.init(contentsOf:))
+    static func image(
+        message: String? = nil,
+        prompt: String? = nil,
+        on presenter: Presenter?,
+        from view: PlatformView? = nil,
+        rect: CGRect? = nil
+    ) async -> PlatformImage? {
+        await urls(message: message, prompt: prompt, on: presenter, from: view, rect: rect).first.flatMap(PlatformImage.init(contentsOf:))
+    }
+
+    static func image(message: String, prompt: String? = nil, editor: DocumentEditor, at rect: CGRect, page: Int) async -> PlatformImage? {
+        let view = editor.host as? DocumentView
+        return await image(message: message, prompt: prompt, on: editor.presenter, from: view, rect: view?.viewRect(rect, page: page))
     }
 }
 
@@ -54,13 +86,25 @@ enum AlertStyle {
 }
 
 @MainActor
-enum Alert {}
+enum AlertPanel {}
 
 @MainActor
 enum Confirm {
-    static func ask(_ message: String, info: String = "", action: String, suppression: String? = nil) async -> Bool {
+    static func ask(
+        _ message: String,
+        info: String = "",
+        action: String,
+        suppression: String? = nil,
+        on presenter: Presenter?
+    ) async -> Bool {
         if let suppression, UserDefaults.standard.bool(forKey: suppression) { return true }
-        let answer = await Alert.show(message, info: info, buttons: [action, String(localized: "Cancel")], suppressible: suppression != nil)
+        let answer = await AlertPanel.show(
+            message,
+            info: info,
+            buttons: [action, String(localized: "Cancel")],
+            suppressible: suppression != nil,
+            on: presenter
+        )
         if answer.index == 0, answer.suppressed, let suppression { UserDefaults.standard.set(true, forKey: suppression) }
         return answer.index == 0
     }

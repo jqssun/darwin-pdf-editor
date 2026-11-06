@@ -68,7 +68,7 @@ struct ContentTextStyle: Equatable {
         let font = saved.flatMap { PlatformFont(name: $0.font, size: $0.size) }
             ?? PlatformFont(name: EditSettings.defaultFontName, size: 12)
             ?? .systemFont(ofSize: 12)
-        return ContentTextStyle(font: font, color: saved?.color.ns ?? .black, alignment: saved?.alignment.ns ?? .left)
+        return ContentTextStyle(font: font, color: saved?.color.platform ?? .black, alignment: saved?.alignment.ns ?? .left)
     }
 
     func store() {
@@ -196,7 +196,8 @@ final class EditSession: ObservableObject, EditorSession {
         await Confirm.ask(
             String(localized: "Redact signed document?"),
             info: String(localized: "Its signatures will become invalid."),
-            action: String(localized: "Redact")
+            action: String(localized: "Redact"),
+            on: editor.presenter
         )
     }
 

@@ -40,7 +40,7 @@ final class ShapeTool: AnnotatingTool {
     func drag(_ hit: PageHit, editor: DocumentEditor) {
         guard hit.page == page else { return }
         current = _point(hit)
-        editor.redraw(page: hit.index)
+        editor.preview(page: hit.index)
     }
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
@@ -62,6 +62,10 @@ final class ShapeTool: AnnotatingTool {
         editor.select([annot])
     }
 
+    func draws(_ layer: ToolLayer, on page: Page) -> Bool {
+        layer == .decor && page == self.page && start != current
+    }
+
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
         guard page == self.page, start != current else { return }
         let params = settings[kind.params]
@@ -73,7 +77,7 @@ final class ShapeTool: AnnotatingTool {
             width: params.width,
             intensity: params.cloud
         )
-        context.paint(path, fill: params.fill.ns, hatch: params.hatch, stroke: params.color.ns)
+        context.paint(path, fill: params.fill.platform, hatch: params.hatch, stroke: params.color.platform)
     }
 
     func make(from a: CGPoint, to b: CGPoint, params: ToolParams, in doc: Doc, author: String) -> Annot {
@@ -135,8 +139,8 @@ extension ToolParams {
     }
 
     func prepare(_ context: CGContext) {
-        context.setStrokeColor(color.ns.cgColor)
-        context.setFillColor(fill.ns.cgColor)
+        context.setStrokeColor(color.platform.cgColor)
+        context.setFillColor(fill.platform.cgColor)
         context.setLineWidth(width)
         context.setLineDash(phase: 0, lengths: border.dash)
         context.setAlpha(opacity)

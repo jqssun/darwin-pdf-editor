@@ -1,13 +1,16 @@
 #if os(iOS)
 import UIKit
 
-final class ListPicker: KeyView, UITableViewDataSource, UITableViewDelegate {
+final class ListPicker: KeyView, UITableViewDataSource, UITableViewDelegate, Zoomable {
     var onChange: ((Int) -> Void)?
     let table = UITableView(frame: .zero, style: .plain)
     private let options: [String]
+    private let height: CGFloat
+    private var zoom: CGFloat = 1
 
     init(options: [String], row: Int, height: CGFloat) {
         self.options = options
+        self.height = height
         super.init(frame: .zero)
         table.rowHeight = height
         table.estimatedRowHeight = height
@@ -46,17 +49,30 @@ final class ListPicker: KeyView, UITableViewDataSource, UITableViewDelegate {
         options.count
     }
 
+    func zoom(from old: CGFloat, to new: CGFloat) {
+        let row = table.indexPathForSelectedRow
+        let top = table.contentOffset.y * new / old
+        zoom = new
+        table.rowHeight = height * new
+        table.estimatedRowHeight = table.rowHeight
+        table.reloadData()
+        table.selectRow(at: row, animated: false, scrollPosition: .none)
+        table.layoutIfNeeded()
+        _scroll(to: top)
+    }
+
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "ChoiceColumnIdentifier")
             ?? UITableViewCell(style: .default, reuseIdentifier: "ChoiceColumnIdentifier")
         let text = options[indexPath.row]
+        let zoom = zoom
         cell.configurationUpdateHandler = { cell, state in
             var content = UIListContentConfiguration.cell()
             content.text = text
-            content.textProperties.font = .systemFont(ofSize: 13)
+            content.textProperties.font = .systemFont(ofSize: 13 * zoom)
             content.textProperties.numberOfLines = 1
             content.textProperties.color = state.isSelected ? .white : .label
-            content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
+            content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 2 * zoom, bottom: 0, trailing: 2 * zoom)
             cell.contentConfiguration = content
             var background = UIBackgroundConfiguration.listPlainCell()
             background.backgroundColor = state.isSelected ? .tintColor : .clear

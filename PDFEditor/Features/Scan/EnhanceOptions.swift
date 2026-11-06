@@ -16,7 +16,7 @@ struct EnhanceOptions: View {
             .help("Distortion - visual artifacts in scanned image like shadows or bends")
         HStack {
             Toggle("Set Page Size", isOn: $session.sizing)
-            MenuPicker("Page Size", selection: $session.paper) {
+            MenuPicker("Page Size", selection: $session.paper, hidesLabel: true) {
                 ForEach(Array(PaperSize.groups.enumerated()), id: \.offset) { index, group in
                     if index > 0 { Divider() }
                     ForEach(group) { paper in
@@ -24,7 +24,6 @@ struct EnhanceOptions: View {
                     }
                 }
             }
-            .labelsHidden()
             .disabled(!session.sizing)
         }
         if session.paper == .custom {

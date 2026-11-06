@@ -21,23 +21,23 @@ final class CenteringClipView: NSClipView {
 }
 
 final class DocumentScrollView: NSScrollView {
-    var onViewportChange: (() -> Void)?
-    var onMagnifyStart: (() -> Void)?
-    var onMagnifyEnd: (() -> Void)?
-    var onSmartMagnify: ((CGPoint) -> Void)?
-    var onDragStart: (() -> Void)?
-    var onMoveEnd: (() -> Void)?
-    var onWheel: ((NSEvent) -> Bool)?
-    var isAdjusting = false
+    let settleDelay: CFTimeInterval = 0.25
     private(set) var isLiveMagnifying = false
     private(set) var isDragging = false
     private(set) var isDecelerating = false
+    private var isAdjusting = false
     private var wheelMonitor: Any?
+    private var zoom: (animation: ZoomAnimation, start: CFTimeInterval, done: () -> Void)?
+    private var zoomLink: FrameLink?
+    private var zoomDeadline: Timer?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         contentView = CenteringClipView()
         allowsMagnification = true
+        hasVerticalScroller = true
+        hasHorizontalScroller = true
+        autohidesScrollers = true
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(_beginLiveMagnify), name: NSScrollView.willStartLiveMagnifyNotification, object: self)
         center.addObserver(self, selector: #selector(_endLiveMagnify), name: NSScrollView.didEndLiveMagnifyNotification, object: self)
@@ -69,7 +69,7 @@ final class DocumentScrollView: NSScrollView {
         switch event.phase {
         case .began:
             isDragging = true
-            onDragStart?()
+            host?.dragStarted()
         case .ended, .cancelled:
             isDragging = false
         default:
@@ -83,7 +83,56 @@ final class DocumentScrollView: NSScrollView {
         default:
             break
         }
-        return onWheel?(event) == true ? nil : event
+        return host?.turnPage(with: event) == true ? nil : event
+    }
+
+    var isAnimatingZoom: Bool {
+        zoom != nil
+    }
+
+    func adjust(_ body: () -> Void) {
+        isAdjusting = true
+        body()
+        isAdjusting = false
+    }
+
+    func animate(_ animation: ZoomAnimation, done: @escaping () -> Void) {
+        _stopZoom()
+        zoom = (animation, CACurrentMediaTime(), done)
+        guard animation.duration > 0 else { return _advanceZoom(progress: 1) }
+        zoomLink = FrameLink(self) { [weak self] in self?._stepZoom() }
+        let deadline = Timer(timeInterval: animation.duration + 0.1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?._advanceZoom(progress: 1)
+            }
+        }
+        RunLoop.main.add(deadline, forMode: .common)
+        zoomDeadline = deadline
+    }
+
+    private func _stepZoom() {
+        guard let zoom else { return }
+        _advanceZoom(progress: min(1, (CACurrentMediaTime() - zoom.start) / zoom.animation.duration))
+    }
+
+    private func _advanceZoom(progress: CGFloat) {
+        guard let zoom else { return }
+        let step = zoom.animation.step(progress)
+        adjust {
+            magnification = step.magnification
+            scrollClip(to: step.origin)
+        }
+        guard progress >= 1 else { return }
+        _stopZoom()
+        zoom.done()
+    }
+
+    private func _stopZoom() {
+        zoomLink?.invalidate()
+        zoomLink = nil
+        zoomDeadline?.invalidate()
+        zoomDeadline = nil
+        zoom = nil
     }
 
     var clip: CGRect {
@@ -106,32 +155,32 @@ final class DocumentScrollView: NSScrollView {
 
     override func reflectScrolledClipView(_ clipView: NSClipView) {
         super.reflectScrolledClipView(clipView)
-        onViewportChange?()
+        host?.viewportChanged()
     }
 
     override func tile() {
         super.tile()
-        onViewportChange?()
+        host?.viewportChanged()
     }
 
     override func smartMagnify(with event: NSEvent) {
-        onSmartMagnify?(contentView.convert(event.locationInWindow, from: nil))
+        host?.smartMagnify(at: contentView.convert(event.locationInWindow, from: nil))
     }
 
     @objc private func _beginLiveMagnify() {
         isLiveMagnifying = true
-        onMagnifyStart?()
+        host?.magnifyStarted()
     }
 
     @objc private func _endLiveMagnify() {
         isLiveMagnifying = false
-        onMagnifyEnd?()
+        host?.magnifyEnded()
     }
 
     @objc private func _endLiveScroll() {
         isDragging = false
         isDecelerating = false
-        onMoveEnd?()
+        host?.viewportChanged()
     }
 }
 #endif

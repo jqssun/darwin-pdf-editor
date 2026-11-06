@@ -17,10 +17,17 @@ struct LabeledContent<Label: View, Content: View>: View {
             HStack {
                 label
                 Spacer()
-                content
-                    .foregroundColor(.secondary)
+                _value
                     .multilineTextAlignment(.trailing)
             }
+        }
+    }
+
+    @ViewBuilder private var _value: some View {
+        if Content.self == Text.self {
+            content.foregroundColor(.secondary)
+        } else {
+            content
         }
     }
 }
@@ -41,87 +48,116 @@ extension LabeledContent where Label == Text, Content == Text {
     }
 }
 
-struct Grid<Content: View>: View {
-    private let alignment: Alignment
-    private let content: Content
-
-    init(alignment: Alignment, @ViewBuilder content: () -> Content) {
-        self.alignment = alignment
-        self.content = content()
-    }
-
-    var body: some View {
-        if #available(iOS 16, *) {
-            SwiftUI.Grid(alignment: alignment) { content }
-        } else {
-            VStack(alignment: alignment.horizontal) { content }
-        }
-    }
-}
-
-struct GridRow<Content: View>: View {
-    private let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        if #available(iOS 16, *) {
-            SwiftUI.GridRow { content }
-        } else {
-            HStack { content }
-        }
-    }
-}
-
 enum GroupedForm {
     case grouped
 }
 
 extension View {
-    @ViewBuilder
-    func formStyle(_ style: GroupedForm) -> some View {
-        if #available(iOS 16, *) {
-            formStyle(SwiftUI.GroupedFormStyle())
-        } else {
-            self
-        }
+    func formStyle(_: GroupedForm) -> some View {
+        self
+    }
+}
+
+extension ShapeStyle where Self == Color {
+    static var separatorEdge: Color {
+        .separator
+    }
+}
+#else
+extension ShapeStyle where Self == SeparatorShapeStyle {
+    static var separatorEdge: SeparatorShapeStyle {
+        .separator
     }
 }
 #endif
 
 struct MenuPicker<Value: Hashable, Label: View, Content: View>: View {
     @Binding private var selection: Value
+    private let hidesLabel: Bool
     private let content: Content
     private let label: Label
 
-    init(selection: Binding<Value>, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+    init(selection: Binding<Value>, hidesLabel: Bool = false, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
         _selection = selection
+        self.hidesLabel = hidesLabel
         self.content = content()
         self.label = label()
     }
 
     var body: some View {
-        #if os(macOS)
-        _picker
-        #else
-        if #available(iOS 16, *) {
-            _picker.pickerStyle(.menu)
+        if hidesLabel {
+            _menu.labelsHidden()
         } else {
-            LabeledContent { _picker.pickerStyle(.menu).labelsHidden() } label: { label }
+            #if os(macOS)
+            _picker
+            #else
+            if #available(iOS 16, *) {
+                _menu
+            } else {
+                LabeledContent { _menu.labelsHidden() } label: { label }
+            }
+            #endif
         }
-        #endif
     }
 
     private var _picker: some View {
         Picker(selection: $selection) { content } label: { label }
     }
+
+    @ViewBuilder private var _menu: some View {
+        #if os(macOS)
+        _picker
+        #else
+        _picker.pickerStyle(.menu)
+        #endif
+    }
 }
 
 extension MenuPicker where Label == Text {
+    init(_ title: LocalizedStringKey, selection: Binding<Value>, hidesLabel: Bool = false, @ViewBuilder content: () -> Content) {
+        self.init(selection: selection, hidesLabel: hidesLabel, content: content) { Text(title) }
+    }
+}
+
+struct SegmentedPicker<Value: Hashable, Content: View>: View {
+    private let title: LocalizedStringKey
+    @Binding private var selection: Value
+    private let content: Content
+
     init(_ title: LocalizedStringKey, selection: Binding<Value>, @ViewBuilder content: () -> Content) {
-        self.init(selection: selection, content: content) { Text(title) }
+        self.title = title
+        _selection = selection
+        self.content = content()
+    }
+
+    var body: some View {
+        Picker(title, selection: $selection) { content }
+            .pickerStyle(.segmented)
+            ._formLabel(title)
+    }
+}
+
+struct FormTextField: View {
+    private let title: LocalizedStringKey
+    private let field: TextField<Text>
+
+    init(_ title: LocalizedStringKey, text: Binding<String>, prompt: Text? = nil) {
+        self.title = title
+        field = prompt.map { TextField(title, text: text, prompt: $0) } ?? TextField(title, text: text)
+    }
+
+    init<F: ParseableFormatStyle>(_ title: LocalizedStringKey, value: Binding<F.FormatInput>, format: F) where F.FormatOutput == String {
+        self.title = title
+        field = TextField(title, value: value, format: format)
+    }
+
+    init<F: ParseableFormatStyle>(_ title: LocalizedStringKey, value: Binding<F.FormatInput?>, format: F) where F.FormatOutput == String {
+        self.title = title
+        field = TextField(title, value: value, format: format)
+    }
+
+    var body: some View {
+        field._formLabel(title)
     }
 }
 
@@ -142,9 +178,11 @@ extension View {
         self
         #endif
     }
+}
 
+private extension View {
     @ViewBuilder
-    func formLabel(_ title: LocalizedStringKey) -> some View {
+    func _formLabel(_ title: LocalizedStringKey) -> some View {
         #if os(iOS)
         LabeledContent(title) { multilineTextAlignment(.trailing) }
         #else

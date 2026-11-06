@@ -22,6 +22,14 @@ extension ContactGrid: NSCollectionViewDataSource, NSCollectionViewDelegate {
         scroll.autohidesScrollers = true
     }
 
+    func _open(_ index: Int) {
+        model?.openPage(index)
+    }
+
+    func _mark(_ model: ReaderModel) {
+        _select(model.selection)
+    }
+
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
         count
     }
@@ -59,6 +67,20 @@ extension ContactGrid: NSCollectionViewDataSource, NSCollectionViewDelegate {
     }
 }
 
+extension ReaderModel {
+    var _sheetExit: Reveal {
+        Reveal(page: currentPage)
+    }
+
+    func noteInserted(_ pages: Range<Int>) {
+        select(IndexSet(integersIn: pages))
+    }
+
+    func noteRemoved(_ pages: IndexSet, count: Int) {
+        if let first = pages.first { select([min(first, count - 1)]) }
+    }
+}
+
 final class SheetView: NSCollectionView {
     var onOpen: ((Int) -> Void)?
     var onWindow: (() -> Void)?
@@ -67,6 +89,10 @@ final class SheetView: NSCollectionView {
 
     var picked: Set<IndexPath> {
         selectionIndexPaths
+    }
+
+    var chosen: Int? {
+        picked.min()?.item
     }
 
     func select(_ paths: Set<IndexPath>) {
@@ -103,12 +129,28 @@ final class SheetView: NSCollectionView {
     override func keyDown(with event: NSEvent) {
         switch event.specialKey {
         case .carriageReturn?, .enter?:
-            if let path = selectionIndexPaths.first { onOpen?(path.item) }
+            openSelected()
         case .delete?, .deleteForward?:
             tools?()?.delete()
         default:
             super.keyDown(with: event)
         }
+    }
+
+    @objc func copy(_ sender: Any?) {
+        tools?()?.copy()
+    }
+
+    @objc func cut(_ sender: Any?) {
+        tools?()?.cut()
+    }
+
+    @objc func paste(_ sender: Any?) {
+        tools?()?.paste()
+    }
+
+    @objc func delete(_ sender: Any?) {
+        tools?()?.delete()
     }
 }
 

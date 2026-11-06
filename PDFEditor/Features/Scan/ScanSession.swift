@@ -121,7 +121,7 @@ final class ScanSession: ObservableObject, EditorSession {
         self.editor = editor
         let redraw: (Page) -> Void = { [weak editor] page in
             guard let editor, let index = page.index else { return }
-            editor.redraw(page: index)
+            editor.preview(page: index)
         }
         content = PageAnalysis(ContentDetector.contentRect, changed: redraw)
         cropper = ContentTool(.crop, rects: content)
@@ -141,7 +141,7 @@ final class ScanSession: ObservableObject, EditorSession {
     }
 
     private func _redrawAll() {
-        (0 ..< editor.doc.pageCount).forEach(editor.redraw(page:))
+        (0 ..< editor.doc.pageCount).forEach { editor.preview(page: $0) }
     }
 
     func page(_ tool: ScanTool) -> PageTool? {

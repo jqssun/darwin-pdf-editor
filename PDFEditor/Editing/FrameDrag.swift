@@ -244,18 +244,3 @@ extension CGVector {
         (Int((atan2(dy, dx) / (.pi / 4)).rounded()) % 4 + 4) % 4
     }
 }
-
-#if os(macOS)
-import AppKit
-
-extension NSCursor {
-    static func resize(along axis: CGVector) -> Cursor {
-        let sector = axis.sector
-        if #available(macOS 15, *) {
-            let positions: [FrameResizePosition] = [.right, .bottomRight, .bottom, .topRight]
-            return .frameResize(position: positions[sector], directions: .all)
-        }
-        return sector == 2 ? .resizeUpDown : .resizeLeftRight
-    }
-}
-#endif

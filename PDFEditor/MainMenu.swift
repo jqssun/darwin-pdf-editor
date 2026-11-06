@@ -21,7 +21,7 @@ enum MainMenu {
     }
 
     static var settings: MenuNode {
-        .command(String(localized: "Settings…"), #selector(PDFEditorApp.showSettings(_:)), key: ",")
+        .command(String(localized: "Settings…"), #selector(AppTarget.showSettings(_:)), key: ",")
     }
 
     static var save: Selector {
@@ -173,20 +173,61 @@ extension MainMenu {
         } else {
             builder.insertSibling(app, afterMenu: .about)
         }
-        builder.remove(menu: .format)
+        for id: UIMenu.Identifier in [.format, .find, .sidebar] {
+            builder.remove(menu: id)
+        }
+        let taken = _Taken(builder.menu(for: .root))
         let ids: [UIMenu.Identifier] = [.file, .edit, .view, _id("go"), _id("tools")]
         for (index, tree) in _trees.enumerated() {
-            let menu = UIMenu(title: tree.title, identifier: ids[index], children: UIMenu.elements(tree.nodes, main: true))
-            if builder.menu(for: ids[index]) != nil {
-                builder.replace(menu: ids[index], with: menu)
-            } else {
-                builder.insertSibling(menu, afterMenu: index > 0 ? ids[index - 1] : .application)
+            let children = taken.pruned(UIMenu.elements(tree.nodes, main: true))
+            let group = UIMenu(options: .displayInline, children: children)
+            switch ids[index] {
+            case .file: builder.insertChild(group, atStartOfMenu: .file)
+            case .edit: builder.insertSibling(group, afterMenu: .standardEdit)
+            case .view: builder.insertChild(group, atStartOfMenu: .view)
+            default: builder.insertSibling(UIMenu(title: tree.title, identifier: ids[index], children: children), afterMenu: ids[index - 1])
             }
         }
     }
 
     private static func _id(_ name: String) -> UIMenu.Identifier {
         UIMenu.Identifier("\(Bundle.main.bundleIdentifier ?? "PDFEditor").\(name)")
+    }
+}
+
+@MainActor
+private struct _Taken {
+    private struct _Key: Hashable {
+        let input: String
+        let flags: Int
+    }
+
+    private var actions: Set<Selector> = []
+    private var keys: Set<_Key> = []
+
+    init(_ root: UIMenu?) {
+        root.map { _note($0) }
+    }
+
+    func pruned(_ elements: [UIMenuElement]) -> [UIMenuElement] {
+        elements.compactMap { element in
+            if let menu = element as? UIMenu {
+                let children = pruned(menu.children)
+                return children.isEmpty && !menu.children.isEmpty ? nil : menu.replacingChildren(children)
+            }
+            guard let command = element as? UICommand else { return element }
+            if actions.contains(command.action) { return nil }
+            guard let key = command as? UIKeyCommand, let input = key.input,
+                  keys.contains(_Key(input: input, flags: key.modifierFlags.rawValue)) else { return command }
+            return UICommand(title: key.title, image: key.image, action: command.action, propertyList: key.propertyList, state: key.state)
+        }
+    }
+
+    private mutating func _note(_ element: UIMenuElement) {
+        if let menu = element as? UIMenu { menu.children.forEach { _note($0) } }
+        guard let command = element as? UICommand else { return }
+        actions.insert(command.action)
+        if let key = command as? UIKeyCommand, let input = key.input { keys.insert(_Key(input: input, flags: key.modifierFlags.rawValue)) }
     }
 }
 #endif
@@ -210,8 +251,8 @@ private enum _Standard {
         .system(NSDocumentController.shared.standardShareMenuItem())
     }
     #else
-    static var new: Selector { #selector(PDFEditorApp.newDocument(_:)) }
-    static var open: Selector { #selector(PDFEditorApp.openDocument(_:)) }
+    static var new: Selector { #selector(DocumentBrowser.newDocument(_:)) }
+    static var open: Selector { #selector(DocumentBrowser.openDocument(_:)) }
     static var close: Selector { #selector(ReaderController.performClose(_:)) }
     static var save: Selector { #selector(ReaderController.saveDocument(_:)) }
     static var saveAs: Selector { #selector(ReaderController.saveDocumentAs(_:)) }

@@ -1,12 +1,17 @@
 #if os(iOS)
 import UIKit
 
-final class EditCanvas: UIView {
+final class EditCanvas: EditorHost, PinchHidden {
     var onDetach: (() -> Void)?
+    var onZoom: ((CGFloat) -> Void)?
     var passes: ((CGPoint) -> Bool)?
+    private var size = CGSize.zero
 
-    override var frame: CGRect {
-        didSet { if frame.size != oldValue.size, !subviews.isEmpty { onDetach?() } }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != size else { return }
+        size = bounds.size
+        if let zoom = (superview as? PageHosting)?.zoom { onZoom?(zoom) }
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -21,41 +26,11 @@ final class EditCanvas: UIView {
     }
 }
 
-final class ContentTextView: UITextView {
-    var undo: UndoManager?
-    var onCancel: (() -> Void)?
-
-    override var undoManager: UndoManager? {
-        undo ?? super.undoManager
-    }
-
-    override var keyCommands: [UIKeyCommand]? {
-        (super.keyCommands ?? []) + [UIKeyCommand(.cancel, action: #selector(_cancel))].compactMap(\.self)
-    }
-
-    @objc private func _cancel() {
-        onCancel?()
-    }
-}
-
 extension ContentTextBox {
     static let verticalLayout = false
 
-    static func _makeView() -> ContentTextView {
-        if #available(iOS 16, *) { return ContentTextView(usingTextLayoutManager: false) }
-        return ContentTextView()
-    }
-
-    var storage: NSTextStorage? {
-        view.textStorage
-    }
-
-    var manager: NSLayoutManager? {
-        view.layoutManager
-    }
-
-    var container: NSTextContainer? {
-        view.textContainer
+    static func _makeView(_ container: NSTextContainer) -> EditorTextView {
+        EditorTextView(frame: .zero, textContainer: container)
     }
 
     var string: String {
@@ -67,22 +42,24 @@ extension ContentTextBox {
         set { view.selectedRange = newValue }
     }
 
+    func rescale(to zoom: CGFloat) {
+        guard zoom != self.zoom else { return }
+        view.rescale(by: zoom / self.zoom)
+        self.zoom = zoom
+        reflow()
+    }
+
     func _setUp() {
-        view.undo = undo
+        canvas.undo = undo
         view.allowsEditingTextAttributes = true
         view.backgroundColor = .clear
         view.isScrollEnabled = false
         view.contentInsetAdjustmentBehavior = .never
         view.textContainerInset = .zero
-        view.textContainer.lineFragmentPadding = 0
-        view.textContainer.widthTracksTextView = false
-        view.textContainer.heightTracksTextView = false
     }
 
-    func _defaults(_ typing: [NSAttributedString.Key: Any]) {
-        view.font = typing[.font] as? UIFont
-        view.textColor = typing[.foregroundColor] as? UIColor
-        view.textAlignment = (typing[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .natural
+    func _adopt(_ typing: TextAttributes) {
+        view.adopt(typing)
     }
 
     func _orient() {}
@@ -93,26 +70,13 @@ extension ContentTextBox {
     }
 
     func _place(_ frame: CGRect, angle: CGFloat) {
-        view.transform = .identity
-        view.frame = frame
+        view.bounds.size = frame.size
+        view.center = CGPoint(x: frame.midX, y: frame.midY)
         view.transform = CGAffineTransform(rotationAngle: angle)
     }
 
-    func _willChange(_ range: NSRange) -> Bool {
-        guard let old = storage?.attributedSubstring(from: range) else { return false }
-        undo.registerUndo(withTarget: self) { $0._revert(range, to: old) }
-        return true
-    }
-
-    func _didChange() {
-        if storage?.length == 0 { _defaults(view.typingAttributes) }
-        view.delegate?.textViewDidChange?(view)
-    }
-
-    private func _revert(_ range: NSRange, to old: NSAttributedString) {
-        guard _willChange(range) else { return }
-        storage?.replaceCharacters(in: range, with: old)
-        _didChange()
+    func _restyle(_ range: NSRange, _ body: () -> Void) {
+        view.restyle(range, body)
     }
 }
 #endif

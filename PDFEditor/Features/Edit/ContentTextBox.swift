@@ -12,8 +12,11 @@ final class ContentTextBox {
     let page: Page
     let content: PageContent
     let block: ContentTextBlock?
-    let zoom: CGFloat
-    let view = ContentTextBox._makeView()
+    var zoom: CGFloat
+    let storage = NSTextStorage()
+    let manager = NSLayoutManager()
+    let container = NSTextContainer()
+    private(set) lazy var view = Self._makeView(container)
     let canvas = EditCanvas()
     let undo = UndoManager()
     var place: TextPlacement
@@ -27,14 +30,17 @@ final class ContentTextBox {
         self.block = block
         self.content = content
         self.place = place
+        storage.addLayoutManager(manager)
+        manager.addTextContainer(container)
         _setUp()
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
         reflow()
-        let scaled = Self._scaled(NSAttributedString(string: " ", attributes: typing), by: zoom).attributes(at: 0, effectiveRange: nil)
-        _defaults(scaled)
-        view.typingAttributes = scaled
+        _adopt(typing.scaled(by: zoom))
         canvas.addSubview(view)
         guard let block else { return }
-        storage?.setAttributedString(Self._scaled(block.attributed(), by: zoom))
+        storage.setAttributedString(block.attributed().scaled(by: zoom))
         guard let first = block.lines.first else { return }
         let ascent = _baseline() / zoom
         self.place.top = first.baseline + ascent
@@ -42,7 +48,7 @@ final class ContentTextBox {
     }
 
     var text: NSAttributedString {
-        Self._scaled(storage ?? NSTextStorage(), by: 1 / zoom)
+        storage.scaled(by: 1 / zoom)
     }
 
     var minWidth: CGFloat {
@@ -98,7 +104,7 @@ final class ContentTextBox {
 
     func reflow() {
         _orient()
-        container?.size = CGSize(width: place.width.map { $0 * zoom } ?? 1e6, height: 1e6)
+        container.size = CGSize(width: place.width.map { $0 * zoom } ?? 1e6, height: 1e6)
     }
 
     func focus(_ caret: Int?) {
@@ -151,7 +157,6 @@ final class ContentTextBox {
 
     @discardableResult
     func layout() -> Bool {
-        guard let manager, let container else { return false }
         manager.ensureLayout(for: container)
         let used = manager.usedRect(for: container).union(manager.extraLineFragmentRect)
         let height = max(used.height, 4) / zoom
@@ -172,7 +177,6 @@ final class ContentTextBox {
     }
 
     var style: ContentTextStyle? {
-        let storage = storage ?? NSTextStorage()
         let location = min(selection.location, max(0, storage.length - 1))
         let attributes = storage.length > 0 ? storage.attributes(at: location, effectiveRange: nil) : view.typingAttributes
         guard let font = attributes[.font] as? PlatformFont else { return nil }
@@ -184,32 +188,31 @@ final class ContentTextBox {
     }
 
     func apply(_ change: ContentTextChange) {
-        guard let storage else { return }
         var range = selection
         if range.length == 0 || { if case .alignment = change { true } else { false } }() {
             range = NSRange(location: 0, length: storage.length)
         }
-        guard _willChange(range) else { return }
-        storage.beginEditing()
-        switch change {
-        case let .color(color):
-            storage.addAttribute(.foregroundColor, value: color, range: range)
-            view.typingAttributes[.foregroundColor] = color
-        case let .alignment(alignment):
-            storage.enumerateAttribute(.paragraphStyle, in: range) { value, part, _ in
-                storage.addAttribute(.paragraphStyle, value: ((value as? NSParagraphStyle) ?? .default).aligned(alignment), range: part)
+        _restyle(range) {
+            storage.beginEditing()
+            switch change {
+            case let .color(color):
+                storage.addAttribute(.foregroundColor, value: color, range: range)
+                view.typingAttributes[.foregroundColor] = color
+            case let .alignment(alignment):
+                storage.enumerateAttribute(.paragraphStyle, in: range) { value, part, _ in
+                    storage.addAttribute(.paragraphStyle, value: ((value as? NSParagraphStyle) ?? .default).aligned(alignment), range: part)
+                }
+            default:
+                storage.enumerateAttribute(.font, in: range) { value, part, _ in
+                    guard let font = value as? PlatformFont else { return }
+                    storage.addAttribute(.font, value: change.apply(to: font, scale: zoom), range: part)
+                }
+                if let font = view.typingAttributes[.font] as? PlatformFont {
+                    view.typingAttributes[.font] = change.apply(to: font, scale: zoom)
+                }
             }
-        default:
-            storage.enumerateAttribute(.font, in: range) { value, part, _ in
-                guard let font = value as? PlatformFont else { return }
-                storage.addAttribute(.font, value: change.apply(to: font, scale: zoom), range: part)
-            }
-            if let font = view.typingAttributes[.font] as? PlatformFont {
-                view.typingAttributes[.font] = change.apply(to: font, scale: zoom)
-            }
+            storage.endEditing()
         }
-        storage.endEditing()
-        _didChange()
     }
 
     func draw(in context: CGContext) {
@@ -221,31 +224,9 @@ final class ContentTextBox {
     }
 
     private func _baseline() -> CGFloat {
-        guard let manager, let container else { return 0 }
         manager.ensureLayout(for: container)
         guard manager.numberOfGlyphs > 0 else { return (view.typingAttributes[.font] as? PlatformFont)?.ascender ?? 0 }
         let fragment = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
         return place.vertical ? fragment.midY : fragment.minY + manager.location(forGlyphAt: 0).y
-    }
-
-    private static func _scaled(_ text: NSAttributedString, by factor: CGFloat) -> NSAttributedString {
-        let out = NSMutableAttributedString(attributedString: text)
-        let whole = NSRange(location: 0, length: out.length)
-        out.enumerateAttribute(.font, in: whole) { value, range, _ in
-            if let font = value as? PlatformFont { out.addAttribute(.font, value: font.withSize(font.pointSize * factor), range: range) }
-        }
-        out.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
-            guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
-            style.minimumLineHeight *= factor
-            style.maximumLineHeight *= factor
-            style.firstLineHeadIndent *= factor
-            style.headIndent *= factor
-            style.lineSpacing *= factor
-            out.addAttribute(.paragraphStyle, value: style, range: range)
-        }
-        out.enumerateAttribute(.kern, in: whole) { value, range, _ in
-            if let kern = value as? CGFloat { out.addAttribute(.kern, value: kern * factor, range: range) }
-        }
-        return out
     }
 }

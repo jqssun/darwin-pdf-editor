@@ -1,18 +1,11 @@
 import PDFKit
 import SwiftUI
-#if os(macOS)
-import AppKit
-#endif
 
 @MainActor
 enum FindRedact {
     static func present(_ editor: DocumentEditor) {
-        #if os(macOS)
-        let name = (NSApp.keyWindow ?? NSApp.mainWindow)?.title ?? ""
-        #else
-        let name = ReaderController.main?.model.fileName ?? ""
-        #endif
-        Sheet.present { FindRedactView(editor: editor, name: name, close: $0) }
+        let name = editor.model?.fileName ?? ""
+        Sheet.present(on: editor.presenter) { FindRedactView(editor: editor, name: name, close: $0) }
     }
 
     static func matches(_ query: String, in text: PDFDocument) -> [Int: [CGRect]] {
@@ -34,29 +27,25 @@ private struct FindRedactView: View {
     @State private var working = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Find and Redact in “\(name)”")
-                .font(.headline)
+        Dialog(
+            String(localized: "Find and Redact in “\(name)”"),
+            confirm: "Blackout All",
+            busy: working,
+            width: 380,
+            onCancel: close,
+            onConfirm: { _run(.blackout) }
+        ) {
             TextField("Find", text: $query)
                 .onSubmit { matches = FindRedact.matches(query, in: editor.text) }
                 .onChange(of: query) { _ in matches = [:] }
             Text(working ? String(localized: "Redacting…") : String(localized: "\(matches.values.map(\.count).reduce(0, +)) matches"))
                 .foregroundStyle(.secondary)
-            HStack {
-                Button("Cancel", action: close)
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Erase All") { _run(.erase) }
-                Button("Blackout All") { _run(.blackout) }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .disabled(working)
+        } bar: { buttons in
+            buttons.cancel
+            Spacer()
+            Button("Erase All") { _run(.erase) }
+            buttons.confirm
         }
-        .padding(20)
-        .sheetWidth(420)
-        #if os(iOS)
-        .textFieldStyle(.roundedBorder)
-        #endif
     }
 
     private func _run(_ style: RedactStyle) {

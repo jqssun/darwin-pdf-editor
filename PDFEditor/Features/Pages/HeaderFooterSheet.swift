@@ -3,8 +3,8 @@ import SwiftUI
 @MainActor
 enum HeaderFooterMenu {
     static var feed: MenuNode {
-        .feed(String(localized: "Header and Footer")) {
-            guard let model = ReaderController.main?.model, let editor = model.editor else { return [] }
+        .feed(String(localized: "Header and Footer")) { owner in
+            guard let model = ReaderController.of(owner)?.model, let editor = model.editor else { return [] }
             return _nodes(editor, current: model.currentPage)
         }
     }
@@ -54,7 +54,7 @@ struct HeaderFooterSheet: View {
     @Environment(\.displayScale) private var scale
 
     static func present(_ mode: HeaderFooter.Mode, editor: DocumentEditor, current: Int) {
-        Sheet.present { HeaderFooterSheet(mode: mode, editor: editor, current: current, close: $0) }
+        Sheet.present(on: editor.presenter) { HeaderFooterSheet(mode: mode, editor: editor, current: current, close: $0) }
     }
 
     init(mode: HeaderFooter.Mode, editor: DocumentEditor, current: Int, close: @escaping () -> Void) {
@@ -76,79 +76,24 @@ struct HeaderFooterSheet: View {
     }
 
     var body: some View {
-        _arranged
-            .task(id: _Preview(job: job, pages: _pages)) { preview = _render() }
-            .onDisappear { job.style.store() }
-    }
-
-    #if os(macOS)
-    private var _arranged: some View {
-        HStack(alignment: .top, spacing: 20) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(title)
-                    .font(.headline)
-                _groups
+        Dialog(title, confirm: "Apply", enabled: _ready, width: 360, onCancel: close, onConfirm: _apply) {
+            DialogGroup("Pages Range") {
+                PageRangePicker(range: $range, from: $from, to: $to, count: editor.doc.pageCount)
             }
-            .frame(width: 360)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Preview")
-                    .font(.headline)
+            if job.mode == .text {
+                DialogGroup("Text") { _text }
+            } else {
+                DialogGroup("Format Options", style: .form) { _format }
+            }
+            DialogGroup("Layout And Font Options", style: .form) { _layout }
+        } side: {
+            DialogGroup("Preview", style: .panel) {
                 _image
                     .frame(width: Self._box, height: Self._box)
-                Spacer()
-                _buttons
             }
         }
-        .padding(20)
-    }
-
-    private func _group(_ title: LocalizedStringKey, @ViewBuilder _ content: () -> some View) -> some View {
-        GroupBox(title, content: content)
-    }
-
-    private func _form(@ViewBuilder _ content: () -> some View) -> some View {
-        Form(content: content)
-    }
-    #else
-    private var _arranged: some View {
-        NavigationView {
-            Form {
-                _groups
-                Section("Preview") {
-                    _image
-                        .frame(maxWidth: .infinity)
-                        .frame(height: Self._box)
-                }
-                Section {
-                    _buttons
-                }
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-        }
-        .navigationViewStyle(.stack)
-    }
-
-    private func _group(_ title: LocalizedStringKey, @ViewBuilder _ content: () -> some View) -> some View {
-        Section(title, content: content)
-    }
-
-    private func _form(@ViewBuilder _ content: () -> some View) -> some View {
-        content()
-    }
-    #endif
-
-    @ViewBuilder private var _groups: some View {
-        _group("Pages Range") {
-            PageRangePicker(range: $range, from: $from, to: $to, count: editor.doc.pageCount)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        if job.mode == .text {
-            _group("Text") { _text }
-        } else {
-            _group("Format Options") { _form { _format } }
-        }
-        _group("Layout And Font Options") { _form { _layout } }
+        .task(id: _Preview(job: job, pages: _pages)) { preview = _render() }
+        .onDisappear { job.style.store() }
     }
 
     @ViewBuilder private var _image: some View {
@@ -159,17 +104,6 @@ struct HeaderFooterSheet: View {
                     .scaledToFit()
                     .border(Color.separator)
             }
-        }
-    }
-
-    private var _buttons: some View {
-        HStack {
-            Spacer()
-            Button("Cancel", role: .cancel, action: close)
-                .keyboardShortcut(.cancelAction)
-            Button("Apply", action: _apply)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!_ready)
         }
     }
 
@@ -202,34 +136,44 @@ struct HeaderFooterSheet: View {
         Toggle("Show Page Count", isOn: $job.format.count)
     }
 
-    private var _text: some View {
-        VStack(alignment: .leading) {
-            TextField("Enter text", text: $job.text)
-            HStack {
-                Menu("Insert Date") {
-                    ForEach([DateFormatter.Style.short, .medium, .long], id: \.self) { style in
-                        let date = DateFormatter.localizedString(from: Date(), dateStyle: style, timeStyle: .none)
-                        Button(date) { job.text += date }
-                    }
-                }
-                Menu("Recents") {
-                    ForEach(recents, id: \.self) { recent in
-                        Button(recent) { job.text = recent }
-                    }
-                    if !recents.isEmpty { Divider() }
-                    Button("Clear Recents") {
-                        recents = []
-                        UserDefaults.standard.removeObject(forKey: Self.recentsKey)
-                    }
-                    .disabled(recents.isEmpty)
-                }
-            }
-            .fixedSize()
-            if texts {
-                Toggle("Replace the previous text", isOn: $job.replace)
+    @ViewBuilder private var _text: some View {
+        TextField("Enter text", text: $job.text)
+        #if os(macOS)
+        HStack {
+            _dateMenu
+            _recentMenu
+        }
+        .fixedSize()
+        #else
+        _dateMenu
+        _recentMenu
+        #endif
+        if texts {
+            Toggle("Replace the previous text", isOn: $job.replace)
+        }
+    }
+
+    private var _dateMenu: some View {
+        Menu("Insert Date") {
+            ForEach([DateFormatter.Style.short, .medium, .long], id: \.self) { style in
+                let date = DateFormatter.localizedString(from: Date(), dateStyle: style, timeStyle: .none)
+                Button(date) { job.text += date }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var _recentMenu: some View {
+        Menu("Recents") {
+            ForEach(recents, id: \.self) { recent in
+                Button(recent) { job.text = recent }
+            }
+            if !recents.isEmpty { Divider() }
+            Button("Clear Recents") {
+                recents = []
+                UserDefaults.standard.removeObject(forKey: Self.recentsKey)
+            }
+            .disabled(recents.isEmpty)
+        }
     }
 
     @ViewBuilder private var _layout: some View {
@@ -246,17 +190,30 @@ struct HeaderFooterSheet: View {
         LabeledContent("Text Color") {
             ColorWell(color: $job.style.color)
         }
-        LabeledContent("Margins") {
-            Grid(alignment: .leading) {
-                GridRow {
-                    _margin("Top", \.top)
-                    _margin("Bottom", \.bottom)
-                }
-                GridRow {
-                    _margin("Left", \.left)
-                    _margin("Right", \.right)
-                }
+        LabeledContent("Margins") { _margins }
+    }
+
+    @ViewBuilder private var _margins: some View {
+        let rows = (_marginRow("Top", \.top, "Bottom", \.bottom), _marginRow("Left", \.left, "Right", \.right))
+        #if os(iOS)
+        if #available(iOS 16, *) {
+            _grid(rows)
+        } else {
+            VStack(alignment: .leading) {
+                HStack { rows.0 }
+                HStack { rows.1 }
             }
+        }
+        #else
+        _grid(rows)
+        #endif
+    }
+
+    @available(iOS 16, *)
+    private func _grid(_ rows: (some View, some View)) -> some View {
+        Grid(alignment: .leading) {
+            GridRow { rows.0 }
+            GridRow { rows.1 }
         }
     }
 
@@ -276,6 +233,15 @@ struct HeaderFooterSheet: View {
         ) {
             Text($0.1).tag(_Spot(top: top, alignment: $0.0))
         }
+    }
+
+    @ViewBuilder
+    private func _marginRow(
+        _ first: LocalizedStringKey, _ one: WritableKeyPath<HeaderFooter.Insets, Double>,
+        _ second: LocalizedStringKey, _ two: WritableKeyPath<HeaderFooter.Insets, Double>
+    ) -> some View {
+        _margin(first, one)
+        _margin(second, two)
     }
 
     @ViewBuilder

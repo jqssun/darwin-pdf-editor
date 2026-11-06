@@ -66,6 +66,7 @@ final class FormsSession: ObservableObject, EditorSession {
     let checkmark = MarkTool(.checkmark)
     let cross = MarkTool(.cross)
     let image = ImageTool()
+    let anchor = PopoverAnchor()
 
     init(editor: DocumentEditor) {
         self.editor = editor
@@ -85,7 +86,7 @@ final class FormsSession: ObservableObject, EditorSession {
     func select(_ tool: FormsTool) {
         if tool == .signature {
             if editor.mode != Self.mode { editor.choose(Self.mode) }
-            SignatureList.present(editor: editor)
+            SignatureList.present(editor: editor, from: anchor)
         } else if let page = page(tool) {
             editor.use(page, in: Self.mode)
         }
@@ -104,10 +105,6 @@ final class MarkTool: PageTool {
 
     var cursor: Cursor {
         .crosshair
-    }
-
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        false
     }
 
     func begin(_ hit: PageHit, editor: DocumentEditor) {
@@ -169,10 +166,6 @@ final class ImageTool: PageTool {
         .crosshair
     }
 
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        false
-    }
-
     func begin(_ hit: PageHit, editor: DocumentEditor) {
         editor.formFiller.end(editor: editor)
     }
@@ -181,8 +174,9 @@ final class ImageTool: PageTool {
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         Task {
-            guard let image = await ImagePicker.image(message: String(localized: "Choose an image to insert in a page."))?.bitmap
-            else { return }
+            let message = String(localized: "Choose an image to insert in a page.")
+            let spot = CGRect(origin: hit.point, size: .zero)
+            guard let image = await ImagePicker.image(message: message, editor: editor, at: spot, page: hit.index)?.bitmap else { return }
             Self.place(image, at: hit.point, page: hit.index, editor: editor)
         }
     }

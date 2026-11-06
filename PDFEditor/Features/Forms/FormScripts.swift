@@ -47,10 +47,7 @@ final class FormScripts {
     private var source: String?
     private var current: String?
     private var alerts = 0
-    private var again: (() -> Void)?
-    private var answers: [Int] = []
-    private var used = 0
-    private var asked = false
+    private var replay = _Replay()
 
     init?(doc: Doc) {
         let actions = FormActions(doc: doc)
@@ -63,7 +60,7 @@ final class FormScripts {
         #endif
         context.exceptionHandler = { [weak self] _, error in
             let message = error?.toString() ?? ""
-            MainActor.assumeIsolated { if self?.asked == false { self?.println(message) } }
+            MainActor.assumeIsolated { if self?.replay.asked == false { self?.println(message) } }
         }
         _install()
         _open()
@@ -104,14 +101,14 @@ final class FormScripts {
     }
 
     func commit(_ field: Field, value: String, editor: DocumentEditor) {
-        _entry(editor, again: { [weak self] in self?.commit(field, value: value, editor: editor) }) {
+        _replayable(editor) { [unowned self] in
             source = field.name
             if value != field.string { assign(field, value) }
         }
     }
 
     func check(_ field: Field, states: [Bool], editor: DocumentEditor) {
-        _entry(editor, again: { [weak self] in self?.check(field, states: states, editor: editor) }) {
+        _replayable(editor) { [unowned self] in
             source = field.name
             guard states != field.states else { return }
             if let script = actions.script("V", field: field) {
@@ -125,7 +122,7 @@ final class FormScripts {
     }
 
     func recalculate(editor: DocumentEditor) {
-        _entry(editor, again: { [weak self] in self?.recalculate(editor: editor) }) { pending = true }
+        _replayable(editor) { [unowned self] in pending = true }
     }
 
     func focus(_ widget: Annot, editor: DocumentEditor) {
@@ -200,7 +197,7 @@ final class FormScripts {
     }
 
     private func _open() {
-        _entry(nil, again: { [weak self] in self?._open() }) {
+        _replayable(nil) { [unowned self] in
             for script in actions.document {
                 var event = Event(name: "Open", type: "Doc")
                 _run(script, &event)
@@ -208,18 +205,19 @@ final class FormScripts {
         }
     }
 
+    private func _replayable(_ editor: DocumentEditor?, _ body: @escaping () -> Void) {
+        _entry(editor, again: { [weak self] in self?._replayable(editor, body) }, body)
+    }
+
     private func _entry(_ editor: DocumentEditor?, again: (() -> Void)? = nil, _ body: () -> Void) {
         if let editor { self.editor = editor }
         guard !running else { return body() }
         running = true
-        self.again = again
+        replay.again = again
         defer {
             running = false
             source = nil
-            self.again = nil
-            answers = []
-            used = 0
-            asked = false
+            replay = _Replay()
         }
         index = nil
         alerts = 0
@@ -227,9 +225,10 @@ final class FormScripts {
             body()
             return _calculate()
         }
-        editor.fill {
+        try? editor.fill {
             body()
             _calculate()
+            if replay.asked { throw _Abort() }
         }
     }
 
@@ -237,7 +236,7 @@ final class FormScripts {
         self.editor = editor
         guard let script = actions.script(trigger, widget: widget) else { return }
         let field = widget.field
-        _entry(editor, again: { [weak self] in self?._widget(trigger, name, widget, editor) }) {
+        _replayable(editor) { [unowned self] in
             var event = Event(name: name, target: field.name, value: field.string)
             _run(script, &event)
         }
@@ -262,7 +261,7 @@ final class FormScripts {
     }
 
     private func _run(_ script: String, _ event: inout Event) {
-        guard let bridge, !asked else { return event.rc = false }
+        guard let bridge, !replay.asked else { return event.rc = false }
         let object = JSValue(newObjectIn: context)!
         let target = event.type == "Doc" ? context.globalObject as Any : _object(event.target)
         let source = _object(event.source)
@@ -275,13 +274,15 @@ final class FormScripts {
             object.setValue(value, forProperty: key)
         }
         bridge.invokeMethod("push", withArguments: [object])
-        let outer = current
-        current = event.target ?? outer
+        let outer = (current, replay.refused)
+        current = event.target ?? outer.0
+        replay.refused = false
         context.evaluateScript(script)
-        current = outer
+        let refused = replay.refused
+        (current, replay.refused) = outer
         bridge.invokeMethod("pop", withArguments: [])
         let rc = object.forProperty("rc")
-        event.rc = !asked && rc.map { $0.isBoolean || $0.isNumber ? $0.toBool() : true } ?? true
+        event.rc = !replay.asked && !refused && rc.map { $0.isBoolean || $0.isNumber ? $0.toBool() : true } ?? true
         event.value = Self.text(object.forProperty("value"))
         event.change = Self.text(object.forProperty("change"))
         event.selStart = Int(object.forProperty("selStart")?.toInt32() ?? 0)
@@ -402,6 +403,16 @@ final class FormScripts {
         buttons.indices.contains(index) ? buttons[index].1 : 1
     }
 
+    private struct _Replay {
+        var again: (() -> Void)?
+        var answers: [Int] = []
+        var used = 0
+        var asked = false
+        var refused = false
+    }
+
+    private struct _Abort: Error {}
+
     #if os(macOS)
     private static func _present(_ alert: Alert) -> Int {
         let panel = NSAlert()
@@ -414,22 +425,28 @@ final class FormScripts {
     }
     #else
     private func _ask(_ alert: Alert) -> Int {
-        let buttons = Self._buttons(alert.type)
-        if used < answers.count {
-            used += 1
-            return answers[used - 1]
+        if replay.used < replay.answers.count {
+            replay.used += 1
+            return replay.answers[replay.used - 1]
         }
+        let buttons = Self._buttons(alert.type)
         let fallback = buttons.last?.1 ?? 1
-        guard !asked else { return fallback }
-        guard buttons.count > 1, let again else {
-            Self._show(alert, [String(localized: "OK")]) { _ in }
+        guard !replay.asked else { return fallback }
+        guard buttons.count > 1, let again = replay.again else {
+            if buttons.count > 1 {
+                replay.refused = true
+            } else if replay.again != nil {
+                replay.answers.append(fallback)
+                replay.used += 1
+            }
+            Self._show(alert, [String(localized: "OK")], on: editor?.presenter) { _ in }
             return fallback
         }
-        asked = true
+        replay.asked = true
         context.exception = JSValue(newErrorFromMessage: "", in: context)
-        let recorded = answers
-        Self._show(alert, buttons.map(\.0)) { [weak self] index in
-            self?.answers = recorded + [Self._pick(buttons, index)]
+        let recorded = replay.answers
+        Self._show(alert, buttons.map(\.0), on: editor?.presenter) { [weak self] index in
+            self?.replay.answers = recorded + [Self._pick(buttons, index)]
             again()
         }
         return fallback
@@ -437,11 +454,11 @@ final class FormScripts {
 
     private static var _shown: Task<Void, Never>?
 
-    private static func _show(_ alert: Alert, _ buttons: [String], then: @escaping @MainActor (Int) -> Void) {
+    private static func _show(_ alert: Alert, _ buttons: [String], on presenter: Presenter?, then: @escaping @MainActor (Int) -> Void) {
         let previous = _shown
         _shown = Task {
             await previous?.value
-            then(await PDFEditor.Alert.show(alert.heading, info: alert.info, buttons: buttons, style: alert.style).index)
+            then(await AlertPanel.show(alert.heading, info: alert.info, buttons: buttons, style: alert.style, on: presenter).index)
         }
     }
     #endif
