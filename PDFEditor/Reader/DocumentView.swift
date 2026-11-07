@@ -185,7 +185,7 @@ final class DocumentView: PlatformView {
                 editor.pageChanged
                     .sink { [weak self] index in
                         guard let self, let page = pages[index], let tool = self.model?.editor?.tool else { return }
-                        page.overlay.redraw()
+                        page.overlay.redrawCommitted()
                         _accessorize(page, tool: tool)
                         magnifier.refresh()
                     }

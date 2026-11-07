@@ -30,6 +30,13 @@ extension UIImage {
     }
 }
 
+extension CGImage {
+    // core animation copies bitmap
+    func prepared() -> CGImage {
+        UIImage(cgImage: self).preparingForDisplay()?.cgImage ?? self
+    }
+}
+
 extension Image {
     init(platformImage image: UIImage) {
         self.init(uiImage: image)

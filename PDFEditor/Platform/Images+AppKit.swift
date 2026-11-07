@@ -18,6 +18,12 @@ extension NSImage {
     }
 }
 
+extension CGImage {
+    func prepared() -> CGImage {
+        self
+    }
+}
+
 extension Image {
     init(platformImage image: NSImage) {
         self.init(nsImage: image)

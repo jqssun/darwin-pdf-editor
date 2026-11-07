@@ -28,6 +28,13 @@ final class ReaderController: UIViewController {
         primaryAction: UIAction { [weak self] _ in self?._focusSearch() }
     )
     private lazy var done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.performClose(nil) })
+    private lazy var back = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), primaryAction: UIAction { [weak self] _ in
+        self?.performClose(nil)
+    })
+    private lazy var summary = UIBarButtonItem(image: UIImage(systemName: "list.bullet"), primaryAction: UIAction { [weak self] _ in
+        self?.toggleHideSidebar(nil)
+    })
+    private lazy var options = _optionsSheet()
     private lazy var close = UIBarButtonItem(title: String(localized: "Close"), primaryAction: UIAction { [weak self] _ in
         self?.toggleContactSheet(nil)
     })
@@ -39,7 +46,8 @@ final class ReaderController: UIViewController {
     private let titleLabel = UILabel()
     private let modes = UISegmentedControl(items: EditorMode.allCases.map(\.title))
     private let modeMenu = UIButton(configuration: .plain())
-    private var compact: Bool?
+    private var layout: (phone: Bool, narrow: Bool)?
+    private var shownBottom: [UIBarButtonItem] = []
 
     init(document: PDFFileDocument) {
         self.document = document
@@ -63,7 +71,6 @@ final class ReaderController: UIViewController {
             self?.isSidebarShown = false
         })
         if #available(iOS 26, *) {
-            split.setViewController(inspector, for: .inspector)
             split.minimumInspectorColumnWidth = 270
             split.maximumInspectorColumnWidth = 500
         } else {
@@ -75,6 +82,7 @@ final class ReaderController: UIViewController {
         binding.bind(self)
         binding.keep(model.$searchMode.sink { [weak self] mode in self?.search.searchBar.selectedScopeButtonIndex = mode.tag })
         binding.keep(model.$selection.sink { [weak self] in self?._syncTitle($0) })
+        binding.keep(model.showOptions.sink { [weak self] in self?._showOptions($0) })
         content.resized = { [weak self] in self?._fit(width: $0) }
         _open(document, on: self)
     }
@@ -89,10 +97,12 @@ final class ReaderController: UIViewController {
         addChild(split)
         view.fill(split.view)
         split.didMove(toParent: self)
+        _placeInspector()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        _syncToolbar()
         if content.document?.becomeFirstResponder() != true { becomeFirstResponder() }
     }
 
@@ -153,23 +163,32 @@ final class ReaderController: UIViewController {
 
     var isInspectorShown: Bool {
         get {
-            if #available(iOS 26, *) { return split.isShowing(.inspector) }
+            if _column, #available(iOS 26, *) { return split.isShowing(.inspector) }
             return content.isPaneShown || _isSheetShown
         }
         set {
             guard newValue != isInspectorShown else { return }
-            if #available(iOS 26, *) {
+            if _column, #available(iOS 26, *) {
                 if newValue { split.show(.inspector) } else { split.hide(.inspector) }
             } else if !newValue {
                 content.isPaneShown = false
                 if _isSheetShown { dismiss(animated: true) }
-            } else if traitCollection.horizontalSizeClass == .compact {
+            } else if _compact {
                 _presentInspector()
             } else {
                 content.isPaneShown = true
             }
             _syncInfo()
         }
+    }
+
+    private var _compact: Bool {
+        traitCollection.horizontalSizeClass == .compact
+    }
+
+    private var _column: Bool {
+        guard #available(iOS 26, *) else { return false }
+        return !_compact
     }
 
     private var _isSheetShown: Bool {
@@ -251,12 +270,14 @@ final class ReaderController: UIViewController {
         titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 240).isActive = true
         display.accessibilityLabel = String(localized: "View Menu")
         find.accessibilityLabel = String(localized: "Search")
+        back.accessibilityLabel = String(localized: "Back")
+        summary.accessibilityLabel = String(localized: "Sidebar")
         modes.accessibilityLabel = String(localized: "Mode")
         modes.addAction(UIAction { [weak self, weak modes] _ in
             guard let index = modes?.selectedSegmentIndex, index >= 0 else { return }
             self?.model.editor?.choose(EditorMode(tag: index))
         }, for: .valueChanged)
-        modeMenu.showsMenuAsPrimaryAction = true
+        modeMenu.addAction(UIAction { [weak self] _ in self?._pickMode() }, for: .touchUpInside)
         modeMenu.accessibilityLabel = String(localized: "Mode")
         _configure(modeMenu, mode: nil)
         search.delegate = self
@@ -277,29 +298,50 @@ final class ReaderController: UIViewController {
     }
 
     private func _fit(width: CGFloat) {
-        let compact = traitCollection.horizontalSizeClass == .compact || width < modes.intrinsicContentSize.width + 2 * Self._side
-        guard compact != self.compact else { return }
-        self.compact = compact
+        let phone = traitCollection.userInterfaceIdiom == .phone || _compact
+        let narrow = phone || width < modes.intrinsicContentSize.width + 2 * Self._side
+        guard layout?.phone != phone || layout?.narrow != narrow else { return }
+        layout = (phone, narrow)
+        if model.compact != phone { model.compact = phone }
         _syncItems()
     }
 
     private func _syncItems() {
         let item = content.navigationItem
-        let wide = compact == false
-        let leading: [UIBarButtonItem], trailing: [UIBarButtonItem], title: UIView?
+        let leading: [UIBarButtonItem], trailing: [UIBarButtonItem], title: UIView?, bottom: [UIBarButtonItem]
         if let grid = content.grid {
-            (leading, trailing, title) = ([close], [grid.editItem], nil)
-        } else {
+            (leading, trailing, title, bottom) = ([close], [grid.editItem], nil, [])
+        } else if layout?.phone != true {
             let searches: [UIBarButtonItem] = if #available(iOS 26, *) { [] } else { [find] }
+            let wide = layout?.narrow == false
             leading = [done, display] + (wide ? [name] : [])
             trailing = [more] + searches + [info] + (wide ? [selection, sheet] : [])
-            title = wide ? modes : modeMenu
+            (title, bottom) = (wide ? modes : modeMenu, [])
+        } else {
+            (leading, trailing, title, bottom) = ([back], [more], modeMenu, [sheet, _searchItem, summary, info])
         }
         if item.leftBarButtonItems != leading { item.leftBarButtonItems = leading }
         if item.rightBarButtonItems != trailing { item.rightBarButtonItems = trailing }
         if item.titleView !== title { item.titleView = title }
+        if bottom != shownBottom {
+            shownBottom = bottom
+            content.setToolbarItems(Array(bottom.flatMap { [$0, .flexibleSpace()] }.dropLast()), animated: false)
+        }
+        _syncToolbar()
         if #available(iOS 26, *) { _syncSearch(item) }
         _syncTitle(model.selection)
+    }
+
+    private func _syncToolbar() {
+        let hidden = shownBottom.isEmpty
+        if let navigation = content.navigationController, navigation.isToolbarHidden != hidden {
+            navigation.setToolbarHidden(hidden, animated: false)
+        }
+    }
+
+    private var _searchItem: UIBarButtonItem {
+        if #available(iOS 26, *) { return content.navigationItem.searchBarPlacementBarButtonItem }
+        return find
     }
 
     @available(iOS 26, *)
@@ -317,19 +359,69 @@ final class ReaderController: UIViewController {
     }
 
     private func _configure(_ button: UIButton, mode: EditorMode?) {
-        var config = button.configuration ?? .plain()
+        var config = UIButton.Configuration.gray()
+        config.cornerStyle = .medium
         config.title = mode?.title ?? String(localized: "Mode")
-        if #available(iOS 16, *) {
-            config.indicator = .popup
-        } else {
-            config.image = UIImage(systemName: "chevron.up.chevron.down")
-            config.imagePlacement = .trailing
-            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(scale: .small)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            var out = $0
+            out.font = .systemFont(ofSize: 15, weight: .medium)
+            return out
         }
+        config.baseForegroundColor = .label
+        config.image = UIImage(systemName: "chevron.up.chevron.down")
+        config.imagePlacement = .trailing
+        config.imagePadding = 2
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(scale: .small)
         button.configuration = config
-        button.menu = UIMenu(options: .singleSelection, children: EditorMode.allCases.map { item in
-            UIAction(title: item.title, state: item == mode ? .on : .off) { [weak self] _ in self?.model.editor?.choose(item) }
+        button.sizeToFit()
+    }
+
+    private func _pickMode() {
+        guard presentedViewController == nil, let editor = model.editor else { return }
+        let picker = UIHostingController(rootView: ModePicker(current: editor.mode) { [weak self] mode in
+            self?.dismiss(animated: true)
+            self?.model.editor?.choose(mode)
         })
+        picker.title = String(localized: "Tools")
+        let navigation = UINavigationController(rootViewController: picker)
+        _presentSheet(navigation, height: CGFloat(EditorMode.allCases.count) * ModePicker.row + navigation.navigationBar.intrinsicContentSize.height + 16)
+    }
+
+    private func _optionsSheet() -> UINavigationController {
+        let panel = UIHostingController(rootView: FormatPanel(model: model))
+        panel.title = String(localized: "Format")
+        return UINavigationController(rootViewController: panel)
+    }
+
+    private func _showOptions(_ shows: Bool) {
+        guard shows else {
+            if presentedViewController === options { options.dismiss(animated: true) }
+            return
+        }
+        guard model.editor?.hasOptions == true, presentedViewController !== options else { return }
+        guard presentedViewController === inspector else {
+            if presentedViewController == nil { _presentSheet(options, height: nil) }
+            return
+        }
+        inspector.dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            _syncInfo()
+            _presentSheet(options, height: nil)
+        }
+    }
+
+    private func _presentSheet(_ sheet: UIViewController, height: CGFloat?) {
+        sheet.modalPresentationStyle = .pageSheet
+        if let controller = sheet.sheetPresentationController {
+            if #available(iOS 16, *), let height {
+                controller.detents = [.custom { _ in height }]
+            } else {
+                controller.detents = [.medium(), .large()]
+            }
+            controller.prefersGrabberVisible = true
+            controller.delegate = self
+        }
+        present(sheet, animated: true)
     }
 
     private func _item(_ entry: ToolbarEntry) -> UIBarButtonItem {
@@ -345,16 +437,28 @@ final class ReaderController: UIViewController {
         info.accessibilityHint = _infoHint
     }
 
+    private func _placeInspector() {
+        guard #available(iOS 26, *) else { return }
+        let column = _column ? inspector : nil
+        if split.viewController(for: .inspector) !== column { split.setViewController(column, for: .inspector) }
+    }
+
     private func _moveInspector() {
-        guard #unavailable(iOS 26) else { return }
-        if traitCollection.horizontalSizeClass == .compact, content.isPaneShown {
-            content.undock()
+        let docked: Bool
+        if #available(iOS 26, *) { docked = split.viewController(for: .inspector) != nil && split.isShowing(.inspector) } else { docked = content.isPaneShown }
+        if _compact, docked {
+            if #available(iOS 26, *) { split.hide(.inspector) } else { content.undock() }
+            _placeInspector()
             _presentInspector()
-        } else if traitCollection.horizontalSizeClass != .compact, _isSheetShown {
+        } else if !_compact, _isSheetShown {
             inspector.dismissAfterTransition { [weak self] in
-                self?.content.isPaneShown = true
-                self?._syncInfo()
+                guard let self else { return }
+                _placeInspector()
+                if _column, #available(iOS 26, *) { split.show(.inspector) } else { content.isPaneShown = true }
+                _syncInfo()
             }
+        } else {
+            _placeInspector()
         }
         _syncInfo()
     }
@@ -484,10 +588,12 @@ extension ReaderController: UISplitViewControllerDelegate {
 
     func splitViewControllerDidCollapse(_ svc: UISplitViewController) {
         sidebar.navigationController?.isNavigationBarHidden = false
+        _syncToolbar()
     }
 
     func splitViewControllerDidExpand(_ svc: UISplitViewController) {
         sidebar.navigationController?.isNavigationBarHidden = true
+        _syncToolbar()
     }
 
     func splitViewController(_ svc: UISplitViewController, willShow column: UISplitViewController.Column) {
@@ -511,6 +617,9 @@ extension ReaderController: UISplitViewControllerDelegate {
 
 extension ReaderController: UISheetPresentationControllerDelegate {
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if presentationController.presentedViewController === options, let editor = model.editor, !editor.pointer.selection.isEmpty {
+            editor.pointer.deselect(editor: editor)
+        }
         _syncInfo()
     }
 }
@@ -518,6 +627,42 @@ extension ReaderController: UISheetPresentationControllerDelegate {
 extension ReaderController: UISearchControllerDelegate {
     func didPresentSearchController(_ searchController: UISearchController) {
         searchController.searchBar.becomeFirstResponder()
+    }
+}
+
+private struct ModePicker: View {
+    let current: EditorMode?
+    let pick: (EditorMode) -> Void
+
+    static let row: CGFloat = 44
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(EditorMode.allCases) { mode in
+                    Button { pick(mode) } label: {
+                        HStack(spacing: 16) {
+                            Image(systemName: mode.symbol)
+                                .frame(width: 24)
+                            Text(mode.title)
+                            Spacer()
+                            if mode == current {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, 16)
+                        .frame(height: Self.row)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if mode != EditorMode.allCases.last {
+                        Divider().padding(.leading, 56)
+                    }
+                }
+            }
+        }
     }
 }
 

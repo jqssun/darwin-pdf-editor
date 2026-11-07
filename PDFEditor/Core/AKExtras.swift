@@ -47,7 +47,7 @@ enum AKExtras {
         if let kind = model.kind, kind.rotates { annot.rect = bounds(of: model, kind: kind) }
         if let arrow = model.arrow, !MeasureArt.isMeasurement(annot) { _place(arrow, of: model, on: annot) }
         let store = annot.store
-        var extras: [String: PDFValue] = [junior.contains(model.name) ? second : object: .text(model.blob.base64EncodedString())]
+        var extras: [String: PDFValue] = [junior.contains(model.name) ? second : object: .string(model.blob.base64EncodedData())]
         extras[snapshot] = .dict(annot.dict.filter { !dropped.contains($0.key) })
         if let num = annot.dict[key]?.ref {
             store.set(num, .dict(extras))
@@ -104,10 +104,29 @@ enum AKExtras {
     static func decode(_ dict: [String: PDFValue], store: PDFStore, resolve: ((PDFValue?) -> PDFValue)? = nil) -> AKAnnotation? {
         let look = resolve ?? { store.resolve($0) }
         let extras = look(dict[key]).dict ?? [:]
-        guard let text = look(extras[object]).text ?? look(extras[second]).text,
-              let blob = Data(base64Encoded: text, options: .ignoreUnknownCharacters) else { return nil }
-        return AKAnnotation(blob: blob)
+        guard let raw = look(extras[object]).data ?? look(extras[second]).data else { return nil }
+        if let hit = decoded.object(forKey: raw as NSData) { return hit.model }
+        let model = PDFValue.string(raw).text
+            .flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            .flatMap(AKAnnotation.init(blob:))
+        decoded.setObject(_Decoded(model), forKey: raw as NSData)
+        return model
     }
+
+    private final class _Decoded {
+        let model: AKAnnotation?
+
+        init(_ model: AKAnnotation?) {
+            self.model = model
+        }
+    }
+
+    // each commit rereads same blob
+    nonisolated(unsafe) private static let decoded: NSCache<NSData, _Decoded> = {
+        let cache = NSCache<NSData, _Decoded>()
+        cache.countLimit = 64
+        return cache
+    }()
 
     static func read(_ annot: Annot) -> AKAnnotation? {
         let store = annot.store

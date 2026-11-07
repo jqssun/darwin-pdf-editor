@@ -47,8 +47,7 @@ extension ReaderController {
     }
 
     @objc func rectangularSelection(_ sender: Any?) {
-        guard let editor = model.editor else { return }
-        editor.use(editor.tool === editor.marquee ? editor.pointer : editor.marquee)
+        model.editor?.toggleMarquee()
     }
 
     @objc func textSelection(_ sender: Any?) {

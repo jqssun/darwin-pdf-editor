@@ -83,7 +83,11 @@ final class ReaderModel: ObservableObject {
     @Published var query = ""
 
     let showInspector = PassthroughSubject<Bool, Never>()
+    let showOptions = PassthroughSubject<Bool, Never>()
     @Published var inspectorTab = InspectorTab.info
+    @Published var compact = false {
+        didSet { if compact, inspectorTab == .format { inspectorTab = .info } }
+    }
     @Published var sidebarTab: SidebarTab {
         didSet { UserDefaults.standard.set(sidebarTab.rawValue, forKey: SidebarTab.key) }
     }
@@ -269,10 +273,14 @@ final class ReaderModel: ObservableObject {
     }
 
     var inspectorTabs: [InspectorTab] {
-        InspectorTab.allCases.filter { $0 != .format || editor?.hasOptions == true }
+        InspectorTab.allCases.filter { $0 != .format || !compact && editor?.hasOptions == true }
     }
 
     private func _showOptions(_ shows: Bool) {
+        guard !compact else {
+            if !shows { showOptions.send(false) }
+            return
+        }
         showInspector.send(shows)
         if shows {
             inspectorTab = .format
@@ -518,7 +526,7 @@ extension ReaderModel {
         let terms = searchMode.terms(query)
         if terms.isEmpty {
             if inspectorTab == .search {
-                if editor?.hasOptions == true { inspectorTab = .format } else { showInspector.send(false) }
+                if !compact, editor?.hasOptions == true { inspectorTab = .format } else { showInspector.send(false) }
             }
         } else {
             inspectorTab = .search

@@ -24,10 +24,6 @@ struct PageDrawing {
         }
     }
 
-    static func annotate(_ page: Page, with renderer: AppearanceRenderer, in context: CGContext) {
-        paint(page.transform, crop: page.cropBox, in: context) { _annotations(page, with: renderer, printing: false, in: context) }
-    }
-
     static func prints(_ annot: Annot) -> Bool {
         annot.isPrintable && annot.subtype != "Popup"
     }
@@ -41,11 +37,19 @@ struct PageDrawing {
     }
 
     private static func _annotations(_ page: Page, with renderer: AppearanceRenderer, printing: Bool, in context: CGContext) {
-        for annot in page.annots where printing ? prints(annot) : annot.isVisible {
+        draw(layers(page, with: renderer, printing: printing), in: context)
+    }
+
+    static func layers(_ page: Page, with renderer: AppearanceRenderer, printing: Bool) -> [(blend: BlendMode, paint: Paint)] {
+        page.annots.filter { printing ? prints($0) : $0.isVisible }.map { annot in
+            (annot.blend, renderer.page(for: annot).map(Paint.init) ?? .art(AnnotationArt.drawer(for: annot) ?? { _ in }))
+        }
+    }
+
+    nonisolated static func draw(_ layers: [(blend: BlendMode, paint: Paint)], in context: CGContext) {
+        for (blend, paint) in layers {
             context.saveGState()
-            context.blending(annot.blend) {
-                if !renderer.draw(annot, in: context) { AnnotationArt.drawer(for: annot)?(context) }
-            }
+            context.blending(blend) { paint.draw(in: context) }
             context.restoreGState()
         }
     }

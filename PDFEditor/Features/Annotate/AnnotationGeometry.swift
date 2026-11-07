@@ -1,6 +1,7 @@
 import CoreGraphics
 
 extension Annot {
+    @MainActor
     var strokes: [[InkPoint]] {
         get {
             let base = borderWidth
@@ -22,6 +23,11 @@ extension Annot {
             path = []
             let factors = strokes.map { $0.map { base > 0 ? $0.width / base : 1 } }
             setCustom(PrivateKey.widths, factors.joined().allSatisfy { abs($0 - 1) < 0.001 } ? nil : .array(factors.map { .numbers($0) }))
+            // AKExtras.fresh
+            if var model = akRotatable {
+                model.rectangle = CGRect(bounding: points.map(\.point))
+                AKExtras.place(model, on: self)
+            }
         }
     }
 

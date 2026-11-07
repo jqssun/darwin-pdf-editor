@@ -78,7 +78,7 @@ final class ViewportScheduler: @unchecked Sendable {
                     renderer.render(request, isCancelled: isCancelled)
                 }
                 let duration = CFAbsoluteTimeGetCurrent() - start
-                guard !isCancelled(), let image else { return }
+                guard !isCancelled(), let image = image?.prepared() else { return }
                 state.deliver(request, image: image, duration: duration, operation: operation, cache: cache)
             }
             operation.completionBlock = { [weak operation, state] in

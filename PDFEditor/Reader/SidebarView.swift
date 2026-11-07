@@ -133,10 +133,13 @@ final class ThumbnailFeed: ObservableObject {
     private var scale: CGFloat?
     private weak var model: ReaderModel?
     private var changes: AnyCancellable?
+    #if os(iOS)
+    private var annotating: [Int: Offload] = [:]
+    #endif
 
     init() {
         token.target = { [weak self] key, _ in
-            if case let .thumbnail(index) = key { self?.delivered.send(index) }
+            if case let .thumbnail(index) = key { self?._deliver(index) }
         }
     }
 
@@ -148,15 +151,15 @@ final class ThumbnailFeed: ObservableObject {
         store = model.sheet
         ahead = []
         annotated.removeAll { _ in true }
+        #if os(iOS)
+        annotating.values.forEach { $0.cancel() }
+        annotating = [:]
+        #endif
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: file.lanes(Self.lanes), cache: model.sheet)
-        changes = model.editor?.pageChanged.sink { [weak self] index in
-            guard let self else { return }
-            annotated.removeAll { $0.page == index }
-            if shown.contains(index) { delivered.send(index) }
-        }
+        changes = model.editor?.pageChanged.sink { [weak self] in self?._changed($0) }
         _request()
-        shown.forEach(delivered.send)
+        shown.forEach(_deliver)
     }
 
     func show(_ index: Int) -> CGImage? {
@@ -193,16 +196,56 @@ final class ThumbnailFeed: ObservableObject {
         let key = RenderKey.thumbnail(page: index)
         guard let content = store?.image(for: key) else { return nil }
         if let image = annotated.image(for: key) { return image }
-        guard let editor = model?.editor, let page = editor.doc.page(at: index), page.annots.contains(where: \.isVisible),
-              let context = CGContext.paper(width: content.width, height: content.height) else { return content }
-        let size = page.displaySize
-        context.draw(content, in: CGRect(x: 0, y: 0, width: content.width, height: content.height))
-        context.scaleBy(x: CGFloat(content.width) / size.width, y: CGFloat(content.height) / size.height)
-        PageDrawing.annotate(page, with: editor.renderer, in: context)
-        guard let image = context.makeImage() else { return content }
+        guard let job = _job(index, content) else { return content }
+        #if os(iOS)
+        if job.isPortable { return _annotate(index, job, again: false) }
+        #endif
+        guard let image = job.render() else { return content }
         annotated.insert(image, for: key)
         return image
     }
+
+    private func _job(_ index: Int, _ content: CGImage) -> _Annotating? {
+        guard let editor = model?.editor, let page = editor.doc.page(at: index), page.annots.contains(where: \.isVisible)
+        else { return nil }
+        return _Annotating(content: content, page: page, renderer: editor.renderer)
+    }
+
+    private func _deliver(_ index: Int) {
+        #if os(iOS)
+        guard image(index) != nil else { return }
+        #endif
+        delivered.send(index)
+    }
+
+    private func _changed(_ index: Int) {
+        #if os(iOS)
+        if shown.contains(index), let content = store?.image(for: .thumbnail(page: index)), let job = _job(index, content), job.isPortable {
+            _ = _annotate(index, job, again: true)
+            return
+        }
+        annotating[index]?.cancel()
+        #endif
+        annotated.removeAll { $0.page == index }
+        if shown.contains(index) { delivered.send(index) }
+    }
+
+    #if os(iOS)
+    private func _annotate(_ index: Int, _ job: _Annotating, again: Bool) -> CGImage? {
+        let work = annotating[index] ?? Offload()
+        annotating[index] = work
+        guard again || !work.isBusy else { return nil }
+        work.run({ job.render()?.prepared() }) { [weak self] in self?._annotated(index, $0 ?? job.content) }
+        return nil
+    }
+
+    private func _annotated(_ index: Int, _ image: CGImage) {
+        let key = RenderKey.thumbnail(page: index)
+        annotated.removeAll { $0 == key }
+        annotated.insert(image, for: key)
+        delivered.send(index)
+    }
+    #endif
 
     private func _request() {
         guard let model, let scheduler, let store, let scale else { return }
@@ -213,6 +256,36 @@ final class ThumbnailFeed: ObservableObject {
         }
         let token = token
         scheduler.note(jobs) { token.deliver($0, duration: $1) }
+    }
+}
+
+// sent off main only when portable
+private struct _Annotating: @unchecked Sendable {
+    let content: CGImage
+    let size: CGSize
+    let transform: CGAffineTransform
+    let crop: CGRect
+    let layers: [(blend: BlendMode, paint: Paint)]
+
+    @MainActor
+    init(content: CGImage, page: Page, renderer: AppearanceRenderer) {
+        self.content = content
+        size = page.displaySize
+        transform = page.transform
+        crop = page.cropBox
+        layers = PageDrawing.layers(page, with: renderer, printing: false)
+    }
+
+    var isPortable: Bool {
+        layers.allSatisfy(\.paint.isPortable)
+    }
+
+    func render() -> CGImage? {
+        guard let context = CGContext.paper(width: content.width, height: content.height) else { return nil }
+        context.draw(content, in: CGRect(x: 0, y: 0, width: content.width, height: content.height))
+        context.scaleBy(x: CGFloat(content.width) / size.width, y: CGFloat(content.height) / size.height)
+        PageDrawing.paint(transform, crop: crop, in: context) { PageDrawing.draw(layers, in: context) }
+        return context.makeImage()
     }
 }
 

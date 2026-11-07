@@ -7,8 +7,8 @@ extension ReaderContentController {
 
     func sync() {
         guard isViewLoaded else { return }
-        if bar.rootView.editor !== model.editor || bar.rootView.sheet != model.contactSheet {
-            bar.rootView = ModeBar(model: model, editor: model.editor, sheet: model.contactSheet)
+        if bar.rootView.editor !== model.editor || bar.rootView.sheet != model.contactSheet || bar.rootView.compact != model.compact {
+            bar.rootView = ModeBar(model: model, editor: model.editor, sheet: model.contactSheet, compact: model.compact)
         }
         if model.file == nil {
             grid = nil
@@ -39,10 +39,13 @@ struct ModeBar: View {
     let model: ReaderModel
     let editor: DocumentEditor?
     var sheet = false
+    var compact = false
 
     var body: some View {
         Group {
-            if let editor { ModeToolbar(editor: editor, sheet: sheet) }
+            if let editor {
+                ModeToolbar(editor: editor, sheet: sheet, compact: compact) { [weak model] in model?.showOptions.send(true) }
+            }
         }
         .frame(maxWidth: .infinity)
         .environmentObject(model)

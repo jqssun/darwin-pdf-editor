@@ -155,27 +155,28 @@ extension PDFStore {
     }
 
     private static func _table(_ offsets: [(num: Int, offset: Int, gen: Int)], full: Bool) -> Data {
-        var rows = offsets.sorted { $0.num < $1.num }.map { (num: $0.num, row: String(format: "%010ld %05ld n\r\n", $0.offset, $0.gen)) }
+        var rows = offsets.sorted { $0.num < $1.num }.map { (num: $0.num, offset: $0.offset, gen: $0.gen, free: false) }
         if full {
             let used = Set(rows.map(\.num))
             let top = rows.last?.num ?? 0
             let gaps = (1 ... max(top, 1)).filter { !used.contains($0) && $0 <= top }
-            let free = zip([0] + gaps, gaps + [0]).map { num, next in
-                (num: num, row: String(format: "%010ld %05ld f\r\n", next, num == 0 ? 65535 : 1))
-            }
+            let free = zip([0] + gaps, gaps + [0]).map { num, next in (num: num, offset: next, gen: num == 0 ? 65535 : 1, free: true) }
             rows = (rows + free).sorted { $0.num < $1.num }
         }
-        var text = "xref\n"
+        var out = Data("xref\n".utf8)
         var index = 0
         while index < rows.count {
             var end = index + 1
             while end < rows.count, rows[end].num == rows[end - 1].num + 1 {
                 end += 1
             }
-            text += "\(rows[index].num) \(end - index)\n" + rows[index ..< end].map(\.row).joined()
+            out.append(contentsOf: "\(rows[index].num) \(end - index)\n".utf8)
+            for row in rows[index ..< end] {
+                out.append(Data(format: row.free ? "%010ld %05ld f\r\n" : "%010ld %05ld n\r\n", row.offset, row.gen))
+            }
             index = end
         }
-        return Data(text.utf8)
+        return out
     }
 
     private static func _stream(_ offsets: [(num: Int, offset: Int, gen: Int)], trailer: [String: PDFValue]) -> PDFValue {

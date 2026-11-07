@@ -6,6 +6,10 @@ final class Offload {
     private var busy = false
     private var next: (() -> Void)?
 
+    var isBusy: Bool {
+        busy || next != nil
+    }
+
     func cancel() {
         token += 1
         next = nil

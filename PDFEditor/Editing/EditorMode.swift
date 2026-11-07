@@ -23,6 +23,17 @@ enum EditorMode: CaseIterable, Identifiable {
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .annotate: "highlighter"
+        case .edit: "pencil"
+        case .forms: "list.bullet.rectangle"
+        case .scan: "doc.viewfinder"
+        case .measure: "ruler"
+        case .pages: "doc.on.doc"
+        }
+    }
+
     var help: String {
         switch self {
         case .annotate: String(localized: "Annotation tools")
@@ -38,15 +49,41 @@ enum EditorMode: CaseIterable, Identifiable {
 struct ModeToolbar: View {
     @ObservedObject var editor: DocumentEditor
     var sheet = false
+    var compact = false
+    var format: (@MainActor @Sendable () -> Void)?
 
     var body: some View {
         if let mode = sheet ? .pages : editor.mode {
-            ToolStrip { ModeTools(editor: editor, mode: mode) }
+            ToolStrip {
+                if compact, !sheet {
+                    ToolButton(ToolbarEntry.selection.title, symbol: ToolbarEntry.selection.symbol, selected: editor.tool === editor.marquee) {
+                        editor.toggleMarquee()
+                    }
+                }
+            } content: {
+                ModeTools(editor: editor, mode: mode)
+            } trailing: {
+                if compact { UndoButton(undo: editor.undoManager) }
+            }
+            .environment(\.showFormat, compact && editor.hasOptions ? format : nil)
+            .modifier(_Icons(on: compact))
         }
     }
 }
 
-struct ToolStrip<Content: View>: View {
+private struct _Icons: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on {
+            content.labelStyle(.iconOnly)
+        } else {
+            content
+        }
+    }
+}
+
+struct ToolStrip<Leading: View, Content: View, Trailing: View>: View {
     private static var spacing: CGFloat {
         12
     }
@@ -55,10 +92,18 @@ struct ToolStrip<Content: View>: View {
         EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
     }
 
+    private let leading: Leading
     private let content: Content
+    private let trailing: Trailing
 
-    init(@ViewBuilder content: () -> Content) {
+    init(
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.leading = leading()
         self.content = content()
+        self.trailing = trailing()
     }
 
     var body: some View {
@@ -70,18 +115,56 @@ struct ToolStrip<Content: View>: View {
 
     #if os(macOS)
     private var _row: some View {
-        _Flow(spacing: Self.spacing, lineSpacing: 6, inset: Self.inset) { content }
+        _Flow(spacing: Self.spacing, lineSpacing: 6, inset: Self.inset) {
+            leading
+            content
+            trailing
+        }
     }
     #else
     private var _row: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Self.spacing) { content }
-                .padding(Self.inset)
-                .frame(maxHeight: .infinity)
+        HStack(spacing: 0) {
+            leading.padding(.leading, Self.inset.leading)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Self.spacing) { content }
+                    .padding(Self.inset)
+                    .frame(maxHeight: .infinity)
+            }
+            trailing.padding(.trailing, Self.inset.trailing)
         }
         .dynamicTypeSize(...DynamicTypeSize.large)
     }
     #endif
+}
+
+private struct UndoButton: View {
+    let undo: UndoManager
+    @State private var able = false
+
+    var body: some View {
+        Button { undo.undo() } label: {
+            Label("Undo", systemImage: "arrow.uturn.backward")
+        }
+        .buttonStyle(.borderless)
+        .disabled(!able)
+        .onAppear { able = undo.canUndo }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .NSUndoManagerCheckpoint, object: undo)
+                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange, object: undo))
+                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange, object: undo))
+        ) { _ in able = undo.canUndo }
+    }
+}
+
+private struct _FormatKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var showFormat: (@MainActor @Sendable () -> Void)? {
+        get { self[_FormatKey.self] }
+        set { self[_FormatKey.self] = newValue }
+    }
 }
 
 #if os(macOS)
@@ -200,13 +283,24 @@ struct ToolButton: View {
         self.toggle = toggle
     }
 
+    @Environment(\.showFormat) private var format
+
     var body: some View {
-        Toggle(isOn: Binding(get: { selected }, set: { _ in toggle() })) {
-            Label(title, systemImage: symbol)
+        HStack(spacing: 4) {
+            Toggle(isOn: Binding(get: { selected }, set: { _ in toggle() })) {
+                Label(title, systemImage: symbol)
+            }
+            .toggleStyle(.button)
+            .buttonStyle(.borderless)
+            .help(title)
+            if selected, let format {
+                Button(action: format) {
+                    Label(InspectorTab.format.title, systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(.borderless)
+                .labelStyle(.iconOnly)
+            }
         }
-        .toggleStyle(.button)
-        .buttonStyle(.borderless)
-        .help(title)
     }
 }
 

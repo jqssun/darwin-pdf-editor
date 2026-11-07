@@ -64,6 +64,16 @@ struct InspectorView: View {
     }
 }
 
+struct FormatPanel: View {
+    @ObservedObject var model: ReaderModel
+
+    var body: some View {
+        if let editor = model.editor {
+            FormatView(editor: editor).environmentObject(model)
+        }
+    }
+}
+
 private struct FormatView: View {
     @ObservedObject var editor: DocumentEditor
 

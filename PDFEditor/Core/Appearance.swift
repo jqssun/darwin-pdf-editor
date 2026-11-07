@@ -135,15 +135,19 @@ final class AppearanceRenderer {
 
     private struct _Batch {
         let file: CGPDFDocument?
+        let size: Int
         let dicts: [Int: [String: PDFValue]]
         let parts: [(nums: [Int], page: Int?)]
         let slots: [Int: Int]
+        let sources: Set<Int>
     }
 
-    private static let capacity = 8
+    private static let capacity = 512
+    private static let budget = 32 << 20
 
-    private var batches: [_Key: _Batch] = [:]
-    private var recent: [_Key] = []
+    private var batches: [_Key: (batch: _Batch, used: Int)] = [:]
+    private var clock = 0
+    private var bytes = 0
 
     @discardableResult
     func draw(_ annot: Annot, in context: CGContext) -> Bool {
@@ -168,9 +172,20 @@ final class AppearanceRenderer {
         }
     }
 
+    func page(for annot: Annot) -> CGPDFPage? {
+        _page(annot)
+    }
+
     func reset() {
         batches = [:]
-        recent = []
+        bytes = 0
+    }
+
+    func invalidate(_ touched: Set<Int>) {
+        for (key, entry) in batches where !entry.batch.sources.isDisjoint(with: touched) {
+            bytes -= entry.batch.size
+            batches[key] = nil
+        }
     }
 
     static func draw(_ page: CGPDFPage, in context: CGContext) {
@@ -187,24 +202,26 @@ final class AppearanceRenderer {
     }
 
     private func _shared(_ key: _Key, _ annots: () -> [Annot]) -> _Batch {
-        let batch = batches[key] ?? Self._build(annots(), split: true)
+        let batch = batches[key]?.batch ?? Self._build(annots(), split: true)
         _keep(batch, for: key)
         return batch
     }
 
     private func _fresh(_ key: _Key, _ annots: [Annot]) -> _Batch {
-        let batch = batches[key].flatMap { found in annots.allSatisfy { found.dicts[$0.num] == $0.dict } ? found : nil }
+        let batch = batches[key].flatMap { found in annots.allSatisfy { found.batch.dicts[$0.num] == $0.dict } ? found.batch : nil }
             ?? Self._build(annots, split: false)
         _keep(batch, for: key)
         return batch
     }
 
     private func _keep(_ batch: _Batch, for key: _Key) {
-        batches[key] = batch
-        recent.removeAll { $0 == key }
-        recent.append(key)
-        if recent.count > Self.capacity {
-            batches[recent.removeFirst()] = nil
+        clock += 1
+        bytes += batch.size - (batches.updateValue((batch, clock), forKey: key)?.batch.size ?? 0)
+        while bytes > Self.budget || batches.count > Self.capacity,
+              let oldest = batches.min(by: { $0.value.used < $1.value.used }), oldest.key != key
+        {
+            bytes -= oldest.value.batch.size
+            batches[oldest.key] = nil
         }
     }
 
@@ -243,11 +260,14 @@ final class AppearanceRenderer {
         }
         flush()
         doc.insert(pages, at: 0)
+        let data = pages.isEmpty ? nil : mini.rewritten(.none)
         return _Batch(
-            file: pages.isEmpty ? nil : CGPDFDocument.open(mini.rewritten(.none)),
+            file: data.flatMap(CGPDFDocument.open),
+            size: data?.count ?? 0,
             dicts: Dictionary(annots.map { ($0.num, $0.dict) }) { $1 },
             parts: parts,
-            slots: Dictionary(parts.enumerated().flatMap { index, part in part.nums.map { ($0, index) } }) { $1 }
+            slots: Dictionary(parts.enumerated().flatMap { index, part in part.nums.map { ($0, index) } }) { $1 },
+            sources: Set(map.keys)
         )
     }
 }

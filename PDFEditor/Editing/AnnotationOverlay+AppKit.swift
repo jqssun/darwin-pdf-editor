@@ -29,6 +29,12 @@ extension AnnotationOverlay {
         [blend]
     }
 
+    var _shows: Bool {
+        layer?.contents != nil
+    }
+
+    func _hold() {}
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         _moved()

@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import stdio_h
+import xlocale
 
 indirect enum PDFValue: Equatable {
     case null
@@ -119,6 +121,7 @@ enum PDFDocEncoding {
     private static let reverse = Dictionary(uniqueKeysWithValues: special.map { ($1, $0) })
 
     static func decode(_ data: Data) -> String {
+        if data.allSatisfy({ $0 < 0x18 || (0x20 ..< 0x7F).contains($0) }) { return String(decoding: data, as: UTF8.self) }
         var out = String.UnicodeScalarView()
         for byte in data {
             if let scalar = special[byte].flatMap(Unicode.Scalar.init) {
@@ -131,6 +134,7 @@ enum PDFDocEncoding {
     }
 
     static func encode(_ string: String) -> Data? {
+        if string.utf8.allSatisfy({ (0x20 ..< 0x7F).contains($0) || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) { return Data(string.utf8) }
         var out = Data()
         for scalar in string.unicodeScalars {
             if let byte = reverse[scalar.value] {
@@ -201,7 +205,7 @@ extension PDFValue {
         case .null: out.append(contentsOf: "null".utf8)
         case let .bool(value): out.append(contentsOf: (value ? "true" : "false").utf8)
         case let .int(value): out.append(contentsOf: String(value).utf8)
-        case let .real(value): out.append(contentsOf: Self.format(value.isFinite ? value : 0).utf8)
+        case let .real(value): out.append(Self._formatted(value.isFinite ? value : 0))
         case let .string(value): Self._writeString(value, to: &out)
         case let .name(value): Self._writeName(value, to: &out)
         case let .array(items):
@@ -225,22 +229,26 @@ extension PDFValue {
     }
 
     static func format(_ value: Double) -> String {
-        if value == value.rounded(), abs(value) < 1e9 { return String(Int(value)) }
+        String(decoding: _formatted(value), as: UTF8.self)
+    }
+
+    private static func _formatted(_ value: Double) -> Data {
+        if value == value.rounded(), abs(value) < 1e9 { return Data(String(Int(value)).utf8) }
         let places = min(10, max(4, 5 - Int(floor(log10(abs(value))))))
-        var text = String(format: "%.\(places)f", value)
-        while text.hasSuffix("0") {
+        var text = Data(format: _fixed[places], value)
+        while text.last == UInt8(ascii: "0") {
             text.removeLast()
         }
-        if text.hasSuffix(".") { text.removeLast() }
-        return text == "-0" ? "0" : text
+        if text.last == UInt8(ascii: ".") { text.removeLast() }
+        return text.elementsEqual("-0".utf8) ? Data("0".utf8) : text
     }
 
     private static func _writeDict(_ entries: [String: PDFValue], to out: inout Data) {
         out.append(contentsOf: "<<".utf8)
-        for key in entries.keys.sorted() {
+        for (key, value) in entries.sorted(by: { $0.key < $1.key }) {
             _writeName(key, to: &out)
             out.append(UInt8(ascii: " "))
-            entries[key]!.write(to: &out)
+            value.write(to: &out)
             out.append(UInt8(ascii: " "))
         }
         out.append(contentsOf: ">>".utf8)
@@ -248,17 +256,23 @@ extension PDFValue {
 
     private static func _writeName(_ name: String, to out: inout Data) {
         out.append(UInt8(ascii: "/"))
+        if name.utf8.allSatisfy(_isPlain) { return out.append(contentsOf: name.utf8) }
         let bytes = name.unicodeScalars.allSatisfy { $0.value <= 0xFF } ? name.unicodeScalars.map { UInt8($0.value) } : Array(name.utf8)
         for byte in bytes where byte != 0 {
-            if byte <= 0x20 || byte >= 0x7F || PDFLexer.isDelimiter(byte) || byte == UInt8(ascii: "#") {
-                out.append(contentsOf: Array(String(format: "#%02X", byte).utf8))
-            } else {
+            if _isPlain(byte) {
                 out.append(byte)
+            } else {
+                out.append(contentsOf: [UInt8(ascii: "#"), _digits[Int(byte >> 4)], _digits[Int(byte & 0x0F)]])
             }
         }
     }
 
+    private static func _isPlain(_ byte: UInt8) -> Bool {
+        byte > 0x20 && byte < 0x7F && !PDFLexer.isDelimiter(byte) && byte != UInt8(ascii: "#")
+    }
+
     private static let _digits = Array("0123456789ABCDEF".utf8)
+    private static let _fixed = (0 ... 10).map { "%.\($0)f" }
 
     private static func _writeString(_ data: Data, to out: inout Data) {
         out.append(UInt8(ascii: "<"))
@@ -287,5 +301,17 @@ extension CGAffineTransform {
     init?(pdf numbers: [Double]) {
         guard numbers.count == 6 else { return nil }
         self.init(a: numbers[0], b: numbers[1], c: numbers[2], d: numbers[3], tx: numbers[4], ty: numbers[5])
+    }
+}
+
+extension Data {
+    init(format: String, _ arguments: CVarArg...) {
+        self = withUnsafeTemporaryAllocation(of: CChar.self, capacity: 512) { buffer in
+            let count = Int(withVaList(arguments) { vsnprintf_l(buffer.baseAddress, buffer.count, nil, format, $0) })
+            if count < buffer.count { return Data(UnsafeRawBufferPointer(start: buffer.baseAddress, count: Swift.max(count, 0))) }
+            var large = [CChar](repeating: 0, count: count + 1)
+            _ = withVaList(arguments) { vsnprintf_l(&large, large.count, nil, format, $0) }
+            return large.withUnsafeBytes { Data($0.prefix(count)) }
+        }
     }
 }

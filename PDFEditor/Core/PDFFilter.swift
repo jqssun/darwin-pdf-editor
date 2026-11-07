@@ -55,16 +55,18 @@ enum PDFFilter {
     static func deflate(_ data: Data) -> Data {
         var out = Data([0x78, 0x9C])
         out.append((try? (data as NSData).compressed(using: .zlib) as Data) ?? Data())
-        var a: UInt32 = 1, b: UInt32 = 0
-        for chunk in stride(from: 0, to: data.count, by: 5552) {
-            for byte in data[data.startIndex + chunk ..< data.startIndex + min(chunk + 5552, data.count)] {
-                a += UInt32(byte)
-                b += a
+        let adler = data.withUnsafeBytes { raw in
+            var a: UInt32 = 1, b: UInt32 = 0
+            for chunk in stride(from: 0, to: raw.count, by: 5552) {
+                for byte in raw[chunk ..< min(chunk + 5552, raw.count)] {
+                    a += UInt32(byte)
+                    b += a
+                }
+                a %= 65521
+                b %= 65521
             }
-            a %= 65521
-            b %= 65521
+            return b << 16 | a
         }
-        let adler = b << 16 | a
         out.append(contentsOf: [UInt8(adler >> 24), UInt8(adler >> 16 & 0xFF), UInt8(adler >> 8 & 0xFF), UInt8(adler & 0xFF)])
         return out
     }

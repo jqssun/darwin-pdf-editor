@@ -15,6 +15,7 @@ extension PageTile {
 extension PageView {
     func _setUpLayers() {
         insertSubview(backdrop, aboveSubview: sheet)
+        insertSubview(overlay.shown, belowSubview: overlay)
         backdrop.compose = { [unowned self] in _compose() }
         for canvas in [overlay.blend, overlay.under, overlay.marks] as [PageCanvas] {
             canvas.changed = { [unowned self] in backdrop.setNeedsDisplay() }
@@ -32,7 +33,7 @@ extension PageView {
         backdrop.theming.cancel()
         guard theme != .day, let image = thumbnail else { return base.image = thumbnail }
         let theme = theme
-        backdrop.theming.run({ theme.apply(image) }) { [weak self] in self?.base.image = $0 }
+        backdrop.theming.run({ theme.apply(image)?.prepared() }) { [weak self] in self?.base.image = $0 }
     }
 
     func _showDetail() {
@@ -51,9 +52,12 @@ extension PageView {
 
     func _rescaled(by ratio: CGFloat) {
         backdrop.composing.cancel()
+        overlay.painting.cancel()
+        let scale = CGAffineTransform(scaleX: ratio, y: ratio)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        backdrop.frame = backdrop.frame.applying(CGAffineTransform(scaleX: ratio, y: ratio))
+        backdrop.frame = backdrop.frame.applying(scale)
+        overlay.shown.frame = overlay.shown.frame.applying(scale)
         backdrop.cut.setAffineTransform(backdrop.cut.affineTransform().scaledBy(x: ratio, y: ratio))
         CATransaction.commit()
     }
@@ -64,6 +68,7 @@ extension PageView {
 
     func _cleared() {
         selection = []
+        overlay.clear()
         _clearBackdrop()
     }
 
@@ -89,9 +94,9 @@ extension PageView {
     private func _compose() {
         let region = overlay.frame
         guard !overlay.isPending else { return }
-        let (blend, under, marks) = (overlay.blend.render(), overlay.under.output, overlay.marks.output)
-        let shows = theme != .day || blend != nil || under != nil || marks != nil
-        guard shows || !selection.isEmpty, !region.isEmpty, window != nil else { return _clearBackdrop() }
+        let (blend, under, marks) = (overlay.blend.raster, overlay.under.output, overlay.marks.output)
+        let shows = theme != .day || under != nil || marks != nil
+        guard shows || blend != nil || !selection.isEmpty, !region.isEmpty, window != nil else { return _clearBackdrop() }
         let job = _Composite(
             region: region,
             bounds: bounds,
@@ -101,7 +106,8 @@ extension PageView {
             detail: detailImage,
             detailFrame: detailFrame,
             under: under,
-            blend: blend,
+            blend: blend.flatMap { $0.sketch.isPortable ? nil : overlay.blend._draw($0) },
+            raster: blend.flatMap { $0.sketch.isPortable ? $0 : nil },
             marks: marks,
             theme: theme,
             paper: theme.paper.cgColor,
@@ -161,6 +167,7 @@ private struct _Composite {
     let detailFrame: CGRect
     let under: CGImage?
     let blend: CGImage?
+    let raster: Raster?
     let marks: CGImage?
     let theme: Theme
     let paper: CGColor
@@ -181,6 +188,7 @@ private struct _Composite {
             ))
         }
         if let under { context.draw(under, in: all) }
+        let blend = blend ?? raster?.image()
         if let blend {
             context.setBlendMode(.multiply)
             context.draw(blend, in: all)
@@ -194,7 +202,8 @@ private struct _Composite {
             context.draw(marks, in: all)
         }
         guard let backdrop = context.makeImage() else { return (nil, nil) }
-        return (shows ? backdrop : nil, tint.flatMap { _tint(backdrop, color: $0, in: all) })
+        let shown = shows || blend != nil
+        return (shown ? backdrop.prepared() : nil, tint.flatMap { _tint(backdrop, color: $0, in: all)?.prepared() })
     }
 
     private func _tint(_ backdrop: CGImage, color: CGColor, in rect: CGRect) -> CGImage? {

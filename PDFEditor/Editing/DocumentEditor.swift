@@ -78,6 +78,10 @@ final class DocumentEditor: ObservableObject {
         use(pointer)
     }
 
+    func toggleMarquee() {
+        use(tool === marquee ? pointer : marquee)
+    }
+
     func use(_ next: PageTool, in mode: EditorMode) {
         if self.mode != mode { choose(mode) }
         use(next)
@@ -304,6 +308,7 @@ final class DocumentEditor: ObservableObject {
 
     private func _changed(previous: PDFStore.Diff) {
         let touched = previous.touched
+        renderer.invalidate(touched)
         let tree = doc.affectsTree(touched)
         if tree { doc.reload() }
         var content = tree

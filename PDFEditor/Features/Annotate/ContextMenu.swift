@@ -11,7 +11,12 @@ enum ContextMenu {
         }
         guard !annot.isSignature else { return _clipboard(annots, editor: editor) }
         let items = _items(annot, editor: editor)
-        return items.isEmpty ? [] : Arrange.orderItems(annot, editor: editor) + [.divider] + items
+        return items.isEmpty ? [] : _properties(editor) + Arrange.orderItems(annot, editor: editor) + [.divider] + items
+    }
+
+    private static func _properties(_ editor: DocumentEditor) -> [MenuNode] {
+        guard let model = editor.model, model.compact else { return [] }
+        return [.action(String(localized: "Properties…")) { model.showOptions.send(true) }, .divider]
     }
 
     static func text(_ selection: PDFSelection, editor: DocumentEditor) -> [MenuNode] {

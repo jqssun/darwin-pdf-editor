@@ -23,14 +23,16 @@ class PageCanvas: LayerView {
         nil
     }
 
-    func render() -> CGImage? {
+    var backing: Backing? {
         let scale = backingScale
         let width = Int((bounds.width * scale).rounded())
         let height = Int((bounds.height * scale).rounded())
-        guard window != nil, width > 0, height > 0, let paint = painter(),
-              let context = CGContext.render(width: width, height: height, space: renderSpace, alpha: true) else { return nil }
-        context.scaleBy(x: scale, y: -scale)
-        context.translateBy(x: 0, y: -bounds.height)
+        guard window != nil, width > 0, height > 0 else { return nil }
+        return Backing(width: width, height: height, scale: scale, extent: bounds.height, space: renderSpace)
+    }
+
+    func render() -> CGImage? {
+        guard let backing, let paint = painter(), let context = backing.context() else { return nil }
         return _image(painting: paint, in: context)
     }
 }
@@ -57,6 +59,11 @@ final class AnnotationOverlay: PageCanvas {
     let decor = DecorOverlay()
     private var pending: _Geometry?
     private var link: FrameLink?
+    #if os(iOS)
+    let shown = LayerView()
+    let painting = Offload()
+    var held: CGRect?
+    #endif
 
     override var isPending: Bool {
         pending != nil
@@ -82,6 +89,11 @@ final class AnnotationOverlay: PageCanvas {
         decor.needsDisplay = true
     }
 
+    func redrawCommitted() {
+        _hold()
+        redraw()
+    }
+
     func redrawAnnotations() {
         needsDisplay = true
         blend.needsDisplay = true
@@ -98,7 +110,7 @@ final class AnnotationOverlay: PageCanvas {
         let waiting = pending != nil
         pending = _Geometry(frame: frame, origin: origin, zoom: zoom)
         guard !waiting else { return }
-        if zoom != self.zoom, !frame.isEmpty, backingLayer?.contents != nil {
+        if zoom != self.zoom, !frame.isEmpty, _shows {
             link = FrameLink(self, tick: _refresh)
         } else {
             _apply(redraw: false)
@@ -160,18 +172,19 @@ final class AnnotationOverlay: PageCanvas {
     }
 
     func draw(_ page: Page, art: Art, in context: CGContext) {
-        guard let editor else { return }
-        context.translateBy(x: -origin.x, y: -origin.y)
-        context.concatenate(PageGeometry(page: page, zoom: zoom).toView)
+        sketch(page, art: art)?.draw(in: context)
+    }
+
+    func sketch(_ page: Page, art: Art) -> Sketch? {
+        guard let editor else { return nil }
         let dirty = editor.dirty
-        context.saveGState()
-        context.clip(to: page.cropBox)
+        var paints: [Paint] = []
         var run: [Annot] = []
         func flush() {
             for part in editor.renderer.parts(run) {
                 switch part {
-                case let .page(page): AppearanceRenderer.draw(page, in: context)
-                case let .missing(annots): annots.forEach { Self._paint(AnnotationArt.drawer(for: $0), in: context) }
+                case let .page(page): paints.append(Paint(page))
+                case let .missing(annots): paints += annots.compactMap { AnnotationArt.drawer(for: $0).map(Paint.art) }
                 }
             }
             run = []
@@ -180,19 +193,13 @@ final class AnnotationOverlay: PageCanvas {
             let live = art.previews.contains(annot) || dirty.contains(annot.num)
             if let draw = live ? AnnotationArt.drawer(for: annot) : nil {
                 flush()
-                Self._paint(draw, in: context)
+                paints.append(.art(draw))
             } else {
                 run.append(annot)
             }
         }
         flush()
-        context.restoreGState()
-    }
-
-    private static func _paint(_ draw: ((CGContext) -> Void)?, in context: CGContext) {
-        context.saveGState()
-        draw?(context)
-        context.restoreGState()
+        return Sketch(origin: origin, map: PageGeometry(page: page, zoom: zoom).toView, crop: page.cropBox, paints: paints)
     }
 }
 
