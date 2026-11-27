@@ -33,7 +33,7 @@ final class FormScripts {
     #if os(macOS)
     var present: @MainActor (Alert) -> Int = FormScripts._present
     #endif
-    var println: @MainActor (String) -> Void = { FormScripts.logger.info("\($0, privacy: .public)") }
+    var println: @MainActor (String) -> Void = { FormScripts.logger.info("\($0)") }
     var calculate = true
     let doc: Doc
     let context: JSContext
@@ -55,9 +55,7 @@ final class FormScripts {
         self.doc = doc
         self.actions = actions
         self.context = context
-        #if os(macOS)
         Self._limit(context)
-        #endif
         context.exceptionHandler = { [weak self] _, error in
             let message = error?.toString() ?? ""
             MainActor.assumeIsolated { if self?.replay.asked == false { self?.println(message) } }
@@ -379,7 +377,6 @@ final class FormScripts {
         return value.toString() ?? ""
     }
 
-    #if os(macOS)
     private typealias _Terminate = @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool
     private typealias _SetLimit = @convention(c) (JSContextGroupRef?, Double, _Terminate?, UnsafeMutableRawPointer?) -> Void
 
@@ -387,7 +384,6 @@ final class FormScripts {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else { return }
         unsafeBitCast(symbol, to: _SetLimit.self)(JSContextGetGroup(context.jsGlobalContextRef), limit, { _, _ in true }, nil)
     }
-    #endif
 
     private static func _buttons(_ type: Int) -> [(String, Int)] {
         let ok = String(localized: "OK"), cancel = String(localized: "Cancel"), yes = String(localized: "Yes"), no = String(localized: "No")

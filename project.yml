@@ -37,8 +37,6 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.mlop.pdfeditor
-        PRODUCT_NAME: PDF Editor
-        PRODUCT_MODULE_NAME: PDFEditor
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: PDFEditor/Info.plist
         INFOPLIST_FILE[sdk=iphone*]: PDFEditor/Info-iOS.plist
