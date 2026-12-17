@@ -5,7 +5,6 @@ extension FormScripts {
     private typealias Setter = @MainActor (FormScripts, Field, JSValue) -> Void
     private typealias Method = @MainActor (FormScripts, Field, [Any]) -> Any?
 
-    private static let styles = ["S": "solid", "D": "dashed", "B": "beveled", "I": "inset", "U": "underline"]
     private static let triggers = [
         "MouseUp": "U", "MouseDown": "D", "MouseEnter": "E", "MouseExit": "X", "OnFocus": "Fo", "OnBlur": "Bl", "Keystroke": "K",
         "Validate": "V", "Calculate": "C", "Format": "F"
@@ -51,7 +50,8 @@ extension FormScripts {
         },
         "currentValueIndices": { _, field in field.options.firstIndex { $0.export == field.string } ?? -1 },
         "borderStyle": { _, field in
-            styles[field.widgets.first.flatMap { field.store.resolve(field.store.dict($0.dict["BS"])["S"]).name } ?? "S"] ?? "solid"
+            let style = field.widgets.first.flatMap { field.store.resolve(field.store.dict($0.dict["BS"])["S"]).name }
+            return "\(FieldBorder(rawValue: style ?? "S") ?? .solid)"
         }
     ]
 
@@ -98,7 +98,7 @@ extension FormScripts {
             scripts.assign(field, options[index].export)
         },
         "borderStyle": { _, field, value in
-            guard let style = styles.first(where: { $0.value == text(value) })?.key else { return }
+            guard let style = FieldBorder.allCases.first(where: { text(value) == "\($0)" })?.rawValue else { return }
             _border(field) { $0["S"] = .name(style) }
         }
     ]
@@ -231,10 +231,8 @@ extension FormScripts {
             return found
         }
         let stem = String(base.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) && $0.isASCII })
-        guard !stem.isEmpty,
-              let name = sequence(first: 0, next: { $0 + 1 }).lazy.map({ $0 == 0 ? stem : stem + String($0) })
-              .first(where: { fonts[$0] == nil })
-        else { return nil }
+        guard !stem.isEmpty else { return nil }
+        let name = Set(fonts.keys).unused(from: 0) { $0 == 0 ? stem : stem + String($0) }
         doc.addFont(name, base: base)
         return store.lookup(doc.acroForm, "DR", "Font", name) == .null ? nil : name
     }
@@ -244,28 +242,15 @@ extension FormScripts {
     }
 
     private static func _appearance(_ field: Field) -> DefaultAppearance {
-        DefaultAppearance(field.widgets.first?.defaultAppearance ?? field.defaultAppearance)
+        field.widgets.first?.look ?? DefaultAppearance(field.defaultAppearance)
     }
 
     private static func _appearance(_ field: Field, _ change: (inout DefaultAppearance) -> Void) {
-        for widget in field.widgets {
-            var appearance = DefaultAppearance(widget.defaultAppearance ?? field.defaultAppearance)
-            change(&appearance)
-            widget.defaultAppearance = appearance.string
-            field.doc.addFont(appearance.font)
-        }
+        field.widgets.forEach { $0.restyle(change) }
     }
 
     private static func _edit(_ field: Field, _ key: String, _ change: (inout [String: PDFValue]) -> Void) {
-        for widget in field.widgets {
-            if let ref = widget.dict[key], ref.ref != nil {
-                widget.store.update(ref, change)
-            } else {
-                var entries = widget.store.dict(widget.dict[key])
-                change(&entries)
-                widget[key] = .dict(entries)
-            }
-        }
+        field.widgets.forEach { $0.edit(key, change) }
     }
 
     private static func _characteristic(_ field: Field, _ key: String, _ value: JSValue) {
@@ -274,10 +259,7 @@ extension FormScripts {
     }
 
     private static func _border(_ field: Field, _ change: (inout [String: PDFValue]) -> Void) {
-        _edit(field, "BS") { entries in
-            entries["Type"] = .name("Border")
-            change(&entries)
-        }
+        field.widgets.forEach { $0.border(change) }
     }
 
     private static func _flag(_ field: Field, _ flag: Field.Flags, _ on: Bool) {

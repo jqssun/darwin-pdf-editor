@@ -30,11 +30,7 @@ enum Flattener {
                 page.insert(note)
                 notes[annot.num] = note
             }
-            for annot in annots where live.contains(annot.subtype) {
-                guard let target = annot.dict["IRT"]?.ref, removed.contains(target) else { continue }
-                annot["IRT"] = notes[target]?.ref
-                if notes[target] == nil { annot["RT"] = nil }
-            }
+            page.retarget(removed) { notes[$0] }
         }
         if let root = store.root {
             store.update(root) { catalog in
@@ -64,7 +60,7 @@ enum Flattener {
         let note = Annot.make("Text", rect: rect, in: markup.doc, author: markup.author)
         note.contents = markup.contents
         note.stroke = markup.stroke
-        note.icon = AnnotateSettings.shared[.note].icon
+        note.icon = AnnotationsSettings.shared[.note].icon
         AnnotationArt.refresh(note)
         return note
     }

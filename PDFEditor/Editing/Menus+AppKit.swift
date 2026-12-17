@@ -54,6 +54,7 @@ private final class FeedItem: NSMenuItem, NSMenuDelegate, NSMenuItemValidation {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.add(build())
+        SectionSync.sync(menu)
     }
 
     func menuHasKeyEquivalent(
@@ -77,32 +78,79 @@ extension NSMenu {
     }
 
     func add(_ nodes: [MenuNode]) {
-        nodes.map(Self._item).forEach(addItem)
+        nodes.forEach(_add)
     }
 
-    private static func _item(_ node: MenuNode) -> NSMenuItem {
+    private func _add(_ node: MenuNode) {
         switch node {
         case let .action(title, enabled, checked, run):
-            return ActionItem(title, checked: checked, enabled: enabled, run: run)
+            addItem(ActionItem(title, checked: checked, enabled: enabled, run: run))
         case let .command(title, action, key, tag, symbol):
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key?.key ?? "")
             item.keyEquivalentModifierMask = key?.modifiers.flags ?? []
             item.tag = tag
             item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-            return item
+            addItem(item)
         case let .submenu(title, validation, enabled, children):
             let item = enabled ? NSMenuItem() : ActionItem(title, enabled: false) {}
             item.title = title
             if let validation { item.action = validation }
             item.submenu = NSMenu(title: title, nodes: children)
-            return item
+            addItem(item)
         case let .feed(title, build):
-            return FeedItem(title) { build(NSApp.mainWindow?.windowController) }
+            addItem(FeedItem(title) { build(NSApp.mainWindow?.windowController) })
+        case let .section(title, children):
+            let rule = numberOfItems > 0 ? NSMenuItem.separator() : nil
+            let header = Self._header(title)
+            if let rule { addItem(rule) }
+            addItem(header)
+            let start = numberOfItems
+            add(children)
+            let sync = SectionSync(rule: rule, items: Array(items[start...]))
+            header.representedObject = sync
+            if delegate == nil { delegate = sync }
         case let .system(item):
-            return item
+            addItem(item)
         case .divider:
-            return .separator()
+            addItem(.separator())
         }
+    }
+
+    private static func _header(_ title: String) -> NSMenuItem {
+        if #available(macOS 14, *) { return .sectionHeader(title: title) }
+        return NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    }
+}
+
+private final class SectionSync: NSObject, NSMenuDelegate {
+    private let rule: NSMenuItem?
+    private let items: [NSMenuItem]
+
+    init(rule: NSMenuItem?, items: [NSMenuItem]) {
+        self.rule = rule
+        self.items = items
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        Self.sync(menu)
+    }
+
+    @MainActor
+    static func sync(_ menu: NSMenu) {
+        for header in menu.items {
+            guard let sync = header.representedObject as? Self else { continue }
+            let hidden = sync.items.allSatisfy(_hidden)
+            header.isHidden = hidden
+            sync.rule?.isHidden = hidden
+        }
+    }
+
+    @MainActor
+    private static func _hidden(_ item: NSMenuItem) -> Bool {
+        if let action = item.action, let target = NSApp.target(forAction: action, to: item.target, from: item) as? NSMenuItemValidation {
+            _ = target.validateMenuItem(item)
+        }
+        return item.isHidden
     }
 }
 

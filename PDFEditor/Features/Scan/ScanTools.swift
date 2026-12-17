@@ -172,7 +172,7 @@ final class EnhanceTool: PointerBacked {
 
 @MainActor
 final class RecognizeTool: PointerBacked {
-    weak var session: ScanSession?
+    weak var scan: ScanEngine?
     let pointer: PointerTool
     private var texts = PageCache<Bool>()
 
@@ -182,17 +182,17 @@ final class RecognizeTool: PointerBacked {
 
     func hasText(_ page: Page) -> Bool {
         if let known = texts[page] { return known }
-        guard let editor = session?.editor, let index = page.index else { return false }
+        guard let editor = scan?.editor, let index = page.index else { return false }
         let found = !(editor.textPage(at: index)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         texts[page] = found
         return found
     }
 
     func accessory(for page: Page, current: PlatformView?) -> PlatformView? {
-        guard let session, session.job == nil, !hasText(page) else { return nil }
+        guard let scan, scan.job == nil, !hasText(page) else { return nil }
         if let current { return current }
-        let panel = HostingView(rootView: RecognizePanel { [weak session] in
-            session?.run(.recognize, pages: [page])
+        let panel = HostingView(rootView: RecognizePanel { [weak scan] in
+            scan?.run(.recognize, pages: [page])
         })
         panel.translatesAutoresizingMaskIntoConstraints = false
         let canvas = EditCanvas()

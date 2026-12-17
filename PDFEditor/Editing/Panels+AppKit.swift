@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 enum Modal {
@@ -69,6 +70,23 @@ private final class _Passthrough: NSView {
     }
 }
 
+extension FilePicker {
+    static func urls(
+        _ types: [UTType],
+        message: String? = nil,
+        prompt: String? = nil,
+        multiple: Bool = false,
+        on presenter: Presenter?
+    ) async -> [URL] {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = types
+        panel.allowsMultipleSelection = multiple
+        message.map { panel.message = $0 }
+        prompt.map { panel.prompt = $0 }
+        return await Modal.run { panel.runModal() } == .OK ? panel.urls : []
+    }
+}
+
 extension ImagePicker {
     static func urls(
         message: String? = nil,
@@ -78,12 +96,7 @@ extension ImagePicker {
         from view: NSView? = nil,
         rect: CGRect? = nil
     ) async -> [URL] {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = multiple
-        message.map { panel.message = $0 }
-        prompt.map { panel.prompt = $0 }
-        return await Modal.run { panel.runModal() } == .OK ? panel.urls : []
+        await FilePicker.urls([.image], message: message, prompt: prompt, multiple: multiple, on: presenter)
     }
 }
 

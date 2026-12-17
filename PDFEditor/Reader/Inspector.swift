@@ -2,7 +2,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum InspectorTab: CaseIterable, Identifiable {
-    case format
     case info
     case crop
     case security
@@ -14,7 +13,6 @@ enum InspectorTab: CaseIterable, Identifiable {
 
     var title: LocalizedStringKey {
         switch self {
-        case .format: "Format"
         case .info: "File Info"
         case .crop: "Crop"
         case .security: "Security"
@@ -24,7 +22,6 @@ enum InspectorTab: CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .format: "paintbrush"
         case .info: "doc"
         case .crop: "crop"
         case .security: "lock"
@@ -37,29 +34,51 @@ struct InspectorView: View {
     @ObservedObject var model: ReaderModel
 
     var body: some View {
+        if model.showsFormat {
+            FormatPanel(model: model)
+        } else {
+            _tabs
+        }
+    }
+
+    @ViewBuilder private var _tabs: some View {
+        #if os(macOS)
         VStack(spacing: 0) {
-            Picker("Inspector", selection: $model.inspectorTab) {
-                ForEach(model.inspectorTabs) { tab in
-                    Image(systemName: tab.symbol)
-                        .accessibilityLabel(tab.title)
-                        .help(tab.title)
-                        .tag(tab)
-                }
+            _picker.padding(8)
+            _content
+        }
+        #else
+        _content
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) { _picker }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(8)
-            if let editor = model.editor {
-                switch model.inspectorTab {
-                case .format: FormatView(editor: editor).environmentObject(model)
-                case .info: FileInfoView(model: model, editor: editor)
-                case .crop: CropPanel(marquee: editor.marquee, doc: editor.doc)
-                case .security: SecurityView(model: model, editor: editor)
-                case .search: SearchPanel(model: model, search: editor.search)
-                }
-            } else {
-                Spacer()
+        #endif
+    }
+
+    private var _picker: some View {
+        Picker("Inspector", selection: $model.inspectorTab) {
+            ForEach(InspectorTab.allCases) { tab in
+                Image(systemName: tab.symbol)
+                    .accessibilityLabel(tab.title)
+                    .help(tab.title)
+                    .tag(tab)
             }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    @ViewBuilder private var _content: some View {
+        if let editor = model.editor {
+            switch model.inspectorTab {
+            case .info: FileInfoView(model: model, editor: editor)
+            case .crop: CropPanel(marquee: editor.marquee, doc: editor.doc)
+            case .security: SecurityView(editor: editor)
+            case .search: SearchPanel(model: model, search: editor.search)
+            }
+        } else {
+            Spacer()
         }
     }
 }
@@ -78,13 +97,27 @@ private struct FormatView: View {
     @ObservedObject var editor: DocumentEditor
 
     var body: some View {
-        Form {
-            Section { ModeOptions(editor: editor) }
-        }
-        .formStyle(.grouped)
-        #if os(macOS)
-        .toggleStyle(.checkbox)
+        _body
+        #if os(iOS)
+            .navigationTitle(editor.optionsTitle ?? ToolbarEntry.format.title)
+            .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+
+    @ViewBuilder private var _body: some View {
+        if editor.hasOptions {
+            Form {
+                ModeOptions(editor: editor)
+            }
+            .formStyle(.grouped)
+            #if os(macOS)
+            .toggleStyle(.checkbox)
+            #endif
+        } else {
+            Text("No Format Options")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 
@@ -142,59 +175,52 @@ private struct InfoField: View {
     let title: LocalizedStringKey
     let key: String
     @ObservedObject var editor: DocumentEditor
-    @State private var draft = ""
-    @FocusState private var focused: Bool
 
     var body: some View {
-        let stored = editor.doc.info(key) ?? ""
-        FormTextField(title, text: $draft, prompt: Text("-"))
-            .multilineTextAlignment(.trailing)
-            .focused($focused)
-            .onSubmit(_commit)
-            .onChange(of: focused) { if $0 { editor.pending[key] = _commit } else { _end() } }
-            .task(id: stored) { draft = stored }
-            .onDisappear(perform: _end)
-    }
-
-    private func _end() {
-        editor.pending[key] = nil
-        _commit()
-    }
-
-    private func _commit() {
-        guard draft != editor.doc.info(key) ?? "" else { return }
-        editor.perform(String(localized: "Change Document Info")) { editor.doc.setInfo(key, draft) }
+        CommitField(title, key: key, value: editor.doc.info(key) ?? "", editor: editor) { draft in
+            editor.perform(String(localized: "Change Document Info")) { editor.doc.setInfo(key, draft) }
+            return true
+        }
     }
 }
 
 private struct SecurityView: View {
-    @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
+    @State private var draft: ProtectionDraft
+
+    init(editor: DocumentEditor) {
+        self.editor = editor
+        _draft = State(initialValue: ProtectionDraft(permissions: editor.doc.permissions))
+    }
 
     var body: some View {
-        let doc = editor.doc
-        let permissions = doc.permissions
         Form {
             Section {
-                LabeledContent("Encrypted") { Text(doc.isEncrypted ? "Yes" : "No" as LocalizedStringKey) }
+                LabeledContent("Encrypted") { Text(editor.doc.isEncrypted ? "Yes" : "No" as LocalizedStringKey) }
             }
             Section {
-                ForEach(Permission.allCases) { permission in
-                    let allowed = permission.allowed(in: permissions)
-                    LabeledContent(permission.title) {
-                        Image(systemName: allowed ? "checkmark.circle" : "xmark.circle")
-                            .foregroundStyle(allowed ? .green : .red)
-                            .accessibilityLabel(allowed ? "Allowed" : "Not Allowed" as LocalizedStringKey)
-                    }
+                Toggle("Require Password to Open Document", isOn: $draft.locks)
+                Group {
+                    SecureField("Password", text: $draft.user)
+                    SecureField("Verify", text: $draft.userCheck)
                 }
-            } header: {
-                HStack {
-                    Text("Permissions")
-                    Spacer()
-                    Button("Edit") {
-                        Task { await ExportActions(editor).editPermissions() }
-                    }
+                .disabled(!draft.locks)
+            }
+            Section("Permissions") {
+                ForEach(Permission.allCases) { Toggle($0.title, isOn: $draft[$0]) }
+            }
+            Section {
+                SecureField("Owner Password", text: $draft.owner)
+                SecureField("Verify", text: $draft.ownerCheck)
+            }
+            Section {
+                Button("Save As…") {
+                    let protection = draft.protection
+                    Task { await ExportActions(editor).saveProtected(protection) }
                 }
+                .disabled(draft.problem != nil)
+            } footer: {
+                if let problem = draft.problem { Text(problem) }
             }
         }
         .formStyle(.grouped)

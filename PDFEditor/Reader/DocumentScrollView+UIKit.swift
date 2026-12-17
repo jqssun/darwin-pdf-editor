@@ -22,6 +22,7 @@ final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
         super.init(frame: frame)
         delegate = self
         alwaysBounceVertical = true
+        contentInsetAdjustmentBehavior = .always
     }
 
     required init?(coder: NSCoder) {

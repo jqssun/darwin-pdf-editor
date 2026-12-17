@@ -32,6 +32,16 @@ extension UIViewController {
         guard isBeingPresented, let coordinator = transitionCoordinator else { return presenter.dismiss(animated: true, completion: done) }
         coordinator.animate(alongsideTransition: nil) { _ in presenter.dismiss(animated: true, completion: done) }
     }
+
+    func sheeted(_ delegate: UISheetPresentationControllerDelegate) -> Self {
+        modalPresentationStyle = .pageSheet
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.delegate = delegate
+        }
+        return self
+    }
 }
 
 extension UIPopoverPresentationController {
@@ -84,6 +94,20 @@ struct _AnchorView: UIViewRepresentable {
     }
 }
 
+extension FilePicker {
+    static func urls(
+        _ types: [UTType],
+        message: String? = nil,
+        prompt: String? = nil,
+        multiple: Bool = false,
+        on presenter: Presenter?
+    ) async -> [URL] {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.allowsMultipleSelection = multiple
+        return await DocumentPicker.present(picker, on: presenter)
+    }
+}
+
 extension ImagePicker {
     static func urls(
         message: String? = nil,
@@ -96,11 +120,7 @@ extension ImagePicker {
         guard let presenter else { return [] }
         let sources = [String(localized: "Photo Library"), String(localized: "Files")]
         guard let source = await _choose(message, sources, on: presenter.top, from: view, rect: rect) else { return [] }
-        guard source == 0 else {
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
-            picker.allowsMultipleSelection = multiple
-            return await DocumentPicker.present(picker, on: presenter)
-        }
+        guard source == 0 else { return await FilePicker.urls([.image], multiple: multiple, on: presenter) }
         return await _Photos.present(multiple: multiple, on: presenter)
     }
 

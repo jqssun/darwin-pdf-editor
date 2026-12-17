@@ -7,11 +7,17 @@ struct CropPanel: View {
 
     var body: some View {
         Form {
-            Section("Selection") {
+            Section {
                 ForEach(Metric.allCases) { metric in
                     FormTextField(metric.title, value: _binding(metric), format: .number.precision(.fractionLength(0 ... 2)))
                         .multilineTextAlignment(.trailing)
                         .disabled(marquee.area == nil)
+                }
+            } header: {
+                Text("Selection")
+            } footer: {
+                if marquee.area == nil {
+                    Text("Draw selection with Rectangular Selection tool.")
                 }
             }
             MenuPicker("Units", selection: $unit) {

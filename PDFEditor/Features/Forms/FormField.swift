@@ -2,6 +2,18 @@ import Foundation
 
 enum FieldKind {
     case text, checkbox, radio, push, combo, list, signature
+
+    var actsOnRelease: Bool {
+        self == .checkbox || self == .radio || self == .push
+    }
+
+    var glyph: String? {
+        switch self {
+        case .checkbox: "4"
+        case .radio: "l"
+        default: nil
+        }
+    }
 }
 
 extension Field {
@@ -111,13 +123,18 @@ extension Field {
 
     func select(_ indices: [Int]) {
         let options = options
-        let sorted = Set(indices).filter(options.indices.contains).sorted()
-        // v holds export value instead of display text
-        let values = sorted.map { PDFValue.text(options[$0].export) }
-        let new: PDFValue? = values.count > 1 ? .array(values) : values.first
+        let picked = _picked(indices, among: options)
+        let new = _choice(picked, among: options)
         if value != new { value = new }
-        let marked = isMultiSelect ? sorted : []
+        let ambiguous = Dictionary(grouping: options) { $0.export }.values.contains { Set($0.map(\.display)).count > 1 }
+        let marked = isMultiSelect || ambiguous ? picked : []
         if selected != marked { selected = marked }
+    }
+
+    func selectDefault(_ indices: [Int]) {
+        let options = options
+        let new = _choice(_picked(indices, among: options), among: options)
+        if defaultValue != new { defaultValue = new }
     }
 
     func reset() {
@@ -163,6 +180,17 @@ extension Field {
         if store.dict(named.ref)["RV"] != rich { named.set("RV", rich) }
     }
 
+    private func _picked(_ indices: [Int], among options: [(export: String, display: String)]) -> [Int] {
+        let sorted = Set(indices).filter(options.indices.contains).sorted()
+        return isMultiSelect ? sorted : Array(sorted.prefix(1))
+    }
+
+    private func _choice(_ indices: [Int], among options: [(export: String, display: String)]) -> PDFValue? {
+        // v holds export value instead of display text
+        let values = indices.map { PDFValue.text(options[$0].export) }
+        return values.count > 1 ? .array(values) : values.first
+    }
+
     private func _index(of text: String) -> Int? {
         let options = options
         return options.firstIndex { $0.export == text } ?? options.firstIndex { $0.display == text }
@@ -193,6 +221,12 @@ extension Annot {
         doc.field(of: self)
     }
 
+    var kidIndex: Int? {
+        let field = field
+        guard field.num != num else { return nil }
+        return store.array(field.dict["Kids"]).firstIndex { $0.ref == num }
+    }
+
     var onState: String? {
         guard case let .dict(normal) = store.resolve(store.dict(dict["AP"])["N"]) else { return nil }
         return normal.keys.sorted().first { $0 != Field.off }
@@ -210,8 +244,36 @@ extension Annot {
         isActive && field.kind != .push
     }
 
+    var isFrozen: Bool {
+        isWidget && (flags.contains(.locked) || field.kind == .signature && field.value?.dict != nil)
+    }
+
     var slot: CGRect {
         rect.insetBy(dx: 2, dy: 2)
+    }
+
+    var look: DefaultAppearance {
+        DefaultAppearance(defaultAppearance ?? field.defaultAppearance)
+    }
+
+    func restyle(_ change: (inout DefaultAppearance) -> Void) {
+        var look = look
+        change(&look)
+        defaultAppearance = look.string
+        doc.addFont(look.font)
+    }
+
+    func edit(_ key: String, _ change: (inout [String: PDFValue]) -> Void) {
+        var entries = store.dict(dict[key])
+        change(&entries)
+        self[key] = .dict(entries)
+    }
+
+    func border(_ change: (inout [String: PDFValue]) -> Void) {
+        edit("BS") { entries in
+            entries["Type"] = .name("Border")
+            change(&entries)
+        }
     }
 }
 

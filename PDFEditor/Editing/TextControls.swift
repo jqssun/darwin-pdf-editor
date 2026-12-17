@@ -69,8 +69,20 @@ struct TextStyleControls: View {
         if let strike = style.strike {
             FontControls.trait("Strikethrough", strike, true)
         }
-        Picker("Alignment", selection: style.alignment) {
-            ForEach(style.alignments, id: \.self) { align in
+        AlignmentPicker(selection: style.alignment, options: style.alignments)
+        LabeledContent("Text Color") {
+            ColorWell(color: style.color)
+        }
+    }
+}
+
+struct AlignmentPicker: View {
+    @Binding var selection: TextAlign
+    var options = TextAlign.allCases
+
+    var body: some View {
+        Picker("Alignment", selection: $selection) {
+            ForEach(options, id: \.self) { align in
                 Image(systemName: align.symbol)
                     .accessibilityLabel(align.title)
                     .help(align.title)
@@ -78,9 +90,6 @@ struct TextStyleControls: View {
             }
         }
         .pickerStyle(.segmented)
-        LabeledContent("Text Color") {
-            ColorWell(color: style.color)
-        }
     }
 }
 

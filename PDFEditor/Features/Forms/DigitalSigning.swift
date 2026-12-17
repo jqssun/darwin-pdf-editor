@@ -82,7 +82,7 @@ final class DigitalSigning {
         let stamp = DigitalStamp(signer: identity.certificate?.summary ?? "", date: Date())
         let marker = Data((0 ..< 16).map { _ in UInt8.random(in: 0 ... 255) })
         var sig = 0
-        editor.fill(String(localized: "Add Signature")) {
+        editor.perform(String(localized: "Add Signature")) {
             editor.remove(SignaturePlacement.signatures(in: widget), name: String(localized: "Add Signature"))
             let ref = editor.store.add(.dict(DigitalSignature.dictionary(for: field, identity: identity, date: stamp.date, marker: marker)))
             sig = ref.ref ?? 0

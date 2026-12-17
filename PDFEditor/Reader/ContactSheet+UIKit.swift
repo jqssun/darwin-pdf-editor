@@ -174,6 +174,7 @@ final class SheetView: UICollectionView {
         flow.sectionInset = SheetLayout.inset
         self.flow = flow
         super.init(frame: .zero, collectionViewLayout: flow)
+        contentInsetAdjustmentBehavior = .always
     }
 
     @available(*, unavailable)
@@ -314,6 +315,11 @@ final class SheetCell: UICollectionViewCell {
         border.fillColor = nil
         box.contentMode = .scaleAspectFit
         box.isHidden = true
+        box.layer.shadowColor = UIColor.black.cgColor
+        box.layer.shadowOpacity = 0.35
+        box.layer.shadowRadius = 2
+        box.layer.shadowOffset = .zero
+        isAccessibilityElement = true
         contentView.addSubview(page)
         contentView.layer.addSublayer(border)
         contentView.addSubview(box)
@@ -333,6 +339,7 @@ final class SheetCell: UICollectionViewCell {
 
     func show(_ text: String, size: CGSize) {
         label.text = text
+        accessibilityLabel = String(localized: "Page \(text)")
         aspect = size
         page.thumbnail = nil
         setNeedsLayout()
@@ -351,7 +358,7 @@ final class SheetCell: UICollectionViewCell {
         let area = CGRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height - Self.badgeGap - Self.badgeHeight, 1))
         page.frame = SheetLayout.fit(aspect, in: area)
         let side = Self.boxSide, inset = Self.boxInset
-        box.frame = CGRect(x: area.maxX - inset - side, y: area.minY + inset, width: side, height: side)
+        box.frame = CGRect(x: page.frame.maxX - inset - side, y: page.frame.minY + inset, width: side, height: side)
         let width = min(max(label.intrinsicContentSize.width + 2 * Self.badgePad, Self.badgeWidth), bounds.width)
         let left = ((bounds.width - width) / 2).rounded()
         badge.frame = CGRect(x: left, y: area.maxY + Self.badgeGap, width: width, height: Self.badgeHeight)
@@ -376,14 +383,15 @@ final class SheetCell: UICollectionViewCell {
     private func _syncMark() {
         let marked = checks ? isSelected : current
         badge.backgroundColor = marked ? .tintColor : .clear
+        accessibilityTraits = marked ? [.button, .selected] : .button
         label.textColor = marked ? .white : UIColor.label.withAlphaComponent(0.5)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         border.lineWidth = marked ? 3 : 0.5
         border.strokeColor = (marked ? tintColor : UIColor.label.withAlphaComponent(0.3)).resolvedColor(with: traitCollection).cgColor
         CATransaction.commit()
-        box.image = UIImage(systemName: marked ? "checkmark.circle.fill" : "circle")
-        box.tintColor = marked ? nil : .systemGray
+        let colors = UIImage.SymbolConfiguration(paletteColors: marked ? [.white, tintColor] : [.white])
+        box.image = UIImage(systemName: marked ? "checkmark.circle.fill" : "circle", withConfiguration: colors)
     }
 }
 #endif

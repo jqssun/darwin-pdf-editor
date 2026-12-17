@@ -283,7 +283,7 @@ final class DocumentView: PlatformView {
     private func _relayout(_ model: ReaderModel, _ scroll: DocumentScrollView) {
         _dropBubbles()
         let clip = scroll.clip
-        let point = anchor ?? (model.fit == .page ? _readingPoint : CGPoint(x: _viewport.midX, y: _viewport.midY))
+        let point = anchor ?? (model.fit == .none ? CGPoint(x: _viewport.midX, y: _viewport.midY) : _readingPoint)
         anchor = nil
         let onScreen = CGPoint(
             x: (point.x - clip.minX) * scroll.magnification,
@@ -437,10 +437,17 @@ final class DocumentView: PlatformView {
 
     private func _visiblePage(_ model: ReaderModel) -> Int? {
         let visible = seen
-        guard frames == model.frames, let index = _index(at: _readingPoint) else { return nil }
+        let shown = PageLayout.intersectingFrames(frames, region: visible)
+        guard frames == model.frames,
+              let page = shown.max(by: { Self._area($0, in: visible) < Self._area($1, in: visible) }) else { return nil }
         let current = frames[page: model.currentPage]
-        let keep = current.map { $0.row == frames[index].row && $0.rect.intersects(visible) } == true
-        return keep ? model.currentPage : frames[index].index
+        let keep = current.map { $0.row == page.row && $0.rect.intersects(visible) } == true
+        return keep ? model.currentPage : page.index
+    }
+
+    private static func _area(_ frame: PageFrame, in rect: CGRect) -> CGFloat {
+        let seen = frame.rect.intersection(rect)
+        return seen.isNull ? 0 : seen.width * seen.height
     }
 
     private func _scrollTo(_ reveal: Reveal, in scroll: DocumentScrollView) {
@@ -661,8 +668,7 @@ extension DocumentView {
             if request.key != previous {
                 throttle.redrew(page: frame.index, at: now)
             }
-            let seen = frame.rect.intersection(target)
-            requests.append((seen.isNull ? 0 : seen.width * seen.height, request))
+            requests.append((Self._area(frame, in: target), request))
         }
         return requests.sorted { $0.area > $1.area }.map { RenderJob(request: $0.request, priority: .screen) }
     }

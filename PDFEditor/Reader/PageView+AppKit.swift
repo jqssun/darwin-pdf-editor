@@ -36,6 +36,9 @@ extension PageView {
     }
 
     func _setUpLayers() {
+        for view: NSView in [overlay.blend, overlay.marks] {
+            view.compositingFilter = CIFilter(name: "CIMultiplyBlendMode")
+        }
         for view: NSView in [overlay.under, overlay.marks, overlay.decor] {
             view.frame = bounds
             view.autoresizingMask = [.width, .height]

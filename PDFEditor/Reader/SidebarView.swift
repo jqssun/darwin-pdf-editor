@@ -16,7 +16,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .thumbnails: String(localized: "Thumbnails")
-        case .outline: String(localized: "Table of Contents")
+        case .outline: String(localized: "Outline")
         case .annotations: String(localized: "Highlights and Notes")
         case .bookmarks: String(localized: "Bookmarks")
         }
@@ -25,36 +25,43 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 
 struct SidebarView: View {
     @ObservedObject var model: ReaderModel
+    var opened: () -> Void = {}
+    var close: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("Panel", selection: $model.sidebarTab) {
-                ForEach(SidebarTab.allCases) { tab in
-                    Text(tab.title).tag(tab)
-                }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .selectButton(shown: model.sidebarTab == .annotations || model.sidebarTab == .bookmarks)
-            .padding(8)
-            if let editor = model.editor {
-                switch model.sidebarTab {
-                case .outline: OutlineList(model: model, editor: editor)
-                case .annotations: AnnotationList(model: model, editor: editor)
-                case .thumbnails: ThumbnailList(model: model, editor: editor)
-                case .bookmarks: BookmarkList(model: model, editor: editor)
-                }
-            } else {
-                Spacer()
+        let tab = model.sidebarTab
+        _content
+            .sidebarHeader(title: tab.title, selects: [.outline, .annotations, .bookmarks].contains(tab), close: close) { _picker }
+            .sidebarEditing(reset: tab)
+    }
+
+    private var _picker: some View {
+        Picker("Panel", selection: $model.sidebarTab) {
+            ForEach(SidebarTab.allCases) { tab in
+                Text(tab.title).tag(tab)
             }
         }
-        .sidebarEditing(reset: model.sidebarTab)
+        .labelsHidden()
+    }
+
+    @ViewBuilder private var _content: some View {
+        if let editor = model.editor {
+            switch model.sidebarTab {
+            case .outline: OutlineList(model: model, editor: editor, opened: opened)
+            case .annotations: AnnotationList(model: model, editor: editor, opened: opened)
+            case .thumbnails: ThumbnailList(model: model, editor: editor, opened: opened)
+            case .bookmarks: BookmarkList(model: model, editor: editor, opened: opened)
+            }
+        } else {
+            Spacer()
+        }
     }
 }
 
 private struct ThumbnailList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
+    let opened: () -> Void
     @StateObject private var feed = ThumbnailFeed()
     @Environment(\.displayScale) private var scale
 
@@ -65,7 +72,8 @@ private struct ThumbnailList: View {
                 PageThumbnail(index: index, label: labels?[index] ?? "\(index + 1)", size: ThumbnailFeed.size(index, in: model), feed: feed)
                     .frame(maxWidth: .infinity)
                     .padding(4)
-                    .tapSelects { model.go(to: index) }
+                    .listRowSeparator(.hidden)
+                    .tapSelects { _selection.wrappedValue = index }
                     .rowMenu(index, in: [], _menu)
             }
             .listStyle(.sidebar)
@@ -77,7 +85,12 @@ private struct ThumbnailList: View {
     }
 
     private var _selection: Binding<Int?> {
-        Binding { model.currentPage } set: { if let page = $0 { model.go(to: page) } }
+        Binding { model.currentPage } set: {
+            if let page = $0 {
+                model.go(to: page)
+                opened()
+            }
+        }
     }
 
     private func _menu(_ picked: Set<Int>) -> MenuNodes {
@@ -115,6 +128,9 @@ private struct PageThumbnail: View {
             image = nil
         }
         .onReceive(feed.updates(index)) { image = feed.image(index) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Page \(label)"))
+        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -289,28 +305,11 @@ private struct _Annotating: @unchecked Sendable {
     }
 }
 
-private struct OutlineList: View {
-    @ObservedObject var model: ReaderModel
-    let editor: DocumentEditor
-    @State private var selection: Outline.ID?
-
-    var body: some View {
-        let roots = Outline.items(in: editor.doc)
-        List(roots, children: \.branches, selection: $selection) { item in
-            Text(item.title)
-                .tapSelects { selection = item.id }
-        }
-        .listStyle(.sidebar)
-        .onChange(of: selection) { id in
-            let item = roots.flatMap(\.flattened).first { $0.id == id }
-            if let page = item?.page(in: editor.doc) { model.go(to: page) }
-        }
-    }
-}
-
 private struct AnnotationList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
+    let opened: () -> Void
+    @Environment(\.listEditing) private var editing
 
     var body: some View {
         let annots = editor.doc.pages.flatMap { $0.annots.filter(PointerTool.selectable) }
@@ -338,8 +337,12 @@ private struct AnnotationList: View {
             guard let target = added ?? annots.first(where: picked.contains), let page = target.page, let index = page.index else {
                 return pointer.deselect(editor: editor)
             }
+            if editor.mode == .forms { editor.choose(.annotations) }
             editor.select(page.annots.filter(picked.contains))
-            if let added { model.go(to: index, rects: [added.rect], flash: true) }
+            if let added {
+                model.go(to: index, rects: [added.rect], flash: true)
+                if !editing { opened() }
+            }
         }
     }
 }
@@ -394,7 +397,9 @@ private struct AnnotationRow: View {
 private struct BookmarkList: View {
     @ObservedObject var model: ReaderModel
     @ObservedObject var editor: DocumentEditor
+    let opened: () -> Void
     @State private var picked: Set<Int> = []
+    @Environment(\.listEditing) private var editing
 
     var body: some View {
         let marks = editor.doc.bookmarks
@@ -437,14 +442,21 @@ private struct BookmarkList: View {
 
     private func _selection(_ marks: IndexSet) -> Binding<Set<Int>> {
         Binding { picked } set: { next in
-            if let added = marks.first(where: { next.contains($0) && !picked.contains($0) }) { model.go(to: added) }
+            if let added = marks.first(where: { next.contains($0) && !picked.contains($0) }) {
+                model.go(to: added)
+                if !editing { opened() }
+            }
             picked = next
         }
     }
 }
 
-private extension Outline {
-    var branches: [Outline]? {
-        children.isEmpty ? nil : children
+extension EnvironmentValues {
+    var listEditing: Bool {
+        #if os(iOS)
+        editMode?.wrappedValue.isEditing == true
+        #else
+        false
+        #endif
     }
 }

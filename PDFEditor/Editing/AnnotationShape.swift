@@ -12,6 +12,7 @@ struct AnnotationShape {
     let path: [[CGPoint]]
     let callout: [CGPoint]
     let popup: CGRect?
+    let signatures: [(stamp: Annot, shape: AnnotationShape)]
 
     @MainActor
     init(_ annot: Annot) {
@@ -26,6 +27,8 @@ struct AnnotationShape {
         path = annot.path
         callout = annot.callout
         popup = annot.popup?.rect
+        let field = annot.isWidget && annot.field.kind == .signature
+        signatures = field ? SignaturePlacement.signatures(in: annot).map { ($0, AnnotationShape($0)) } : []
     }
 
     @MainActor
@@ -57,6 +60,10 @@ struct AnnotationShape {
         }
         if let popup, let window = annot.popup {
             window.rect = popup.offsetBy(dx: next.minX - bounds.minX, dy: next.maxY - bounds.maxY)
+        }
+        for (stamp, shape) in signatures {
+            let moved = shape.bounds.offsetBy(dx: next.minX - bounds.minX, dy: next.minY - bounds.minY)
+            shape.apply(to: stamp, bounds: next.size == bounds.size ? moved : shape.bounds.size.fitted(in: annot.slot))
         }
         if MeasureArt.isMeasurement(annot) {
             MeasureArt.remeasure(annot)
@@ -151,6 +158,6 @@ extension Annot {
     }
 
     var isResizable: Bool {
-        !["Text", "FileAttachment", "Sound"].contains(subtype)
+        !["Text", "FileAttachment", "Sound"].contains(subtype) && !isFrozen
     }
 }

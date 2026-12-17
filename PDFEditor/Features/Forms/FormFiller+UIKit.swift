@@ -6,8 +6,8 @@ extension FormFiller {
         widget
     }
 
-    func _showCheck(_ lines: [String], from view: UIView) async {
-        Popover.show(from: view, rect: view.bounds) { _ in
+    func _showCheck(_ lines: [String], from view: UIView, rect: CGRect) async {
+        Popover.show(from: view, rect: rect) { _ in
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(lines, id: \.self) { Text($0) }
             }

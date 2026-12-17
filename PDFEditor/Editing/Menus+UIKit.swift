@@ -58,6 +58,9 @@ extension UIMenu {
             return UIMenu(title: title, children: _elements(children, from: start, main: main, enabled: allowed && enabled && valid))
         case let .feed(title, build):
             return UIMenu(title: title, children: [deferred(from: start, build)])
+        case let .section(title, children):
+            let elements = _elements(children, from: start, main: main, enabled: enabled)
+            return elements.isEmpty ? nil : UIMenu(title: title, options: .displayInline, children: elements)
         case .divider:
             return nil
         }
@@ -71,7 +74,7 @@ enum EditMenuItems {
 
     static func show(_ nodes: [MenuNode], in view: UIView, rect: CGRect) {
         runs = []
-        let items = _items(nodes, from: view.firstResponder, in: view, rect: rect)
+        let items = MenuNode.flat(nodes, from: view.firstResponder) { show($0, in: view, rect: rect) }.map { _item($0.title, $0.run) }
         _install(on: type(of: view))
         UIMenuController.shared.menuItems = items
         UIMenuController.shared.showMenu(from: view, rect: rect)
@@ -79,25 +82,6 @@ enum EditMenuItems {
 
     static func handles(_ action: Selector) -> Bool {
         _index(action).map { $0 < runs.count } ?? false
-    }
-
-    private static func _items(_ nodes: [MenuNode], from start: UIResponder?, in view: UIView, rect: CGRect) -> [UIMenuItem] {
-        nodes.compactMap { node in
-            switch node {
-            case let .action(title, enabled, _, run):
-                return enabled ? _item(title, run) : nil
-            case let .command(title, action, _, tag, _):
-                let command = UICommand(title: title, action: action, propertyList: tag)
-                guard let target = start?.resolve(command), !command.attributes.contains(.hidden) else { return nil }
-                return _item(command.title) { command.send(to: target) }
-            case let .submenu(title, _, enabled, children):
-                return enabled ? _item(title + "\u{2026}") { show(children, in: view, rect: rect) } : nil
-            case let .feed(title, build):
-                return _item(title + "\u{2026}") { show(build(start), in: view, rect: rect) }
-            case .divider:
-                return nil
-            }
-        }
     }
 
     private static func _item(_ title: String, _ run: @escaping () -> Void) -> UIMenuItem {
@@ -125,6 +109,46 @@ enum EditMenuItems {
         let name = NSStringFromSelector(action)
         guard name.hasPrefix("editMenuItem"), name.hasSuffix(":") else { return nil }
         return Int(name.dropFirst("editMenuItem".count).dropLast())
+    }
+}
+
+extension MenuNode {
+    @MainActor
+    static func flat(
+        _ nodes: [MenuNode],
+        from start: UIResponder?,
+        open: @escaping @MainActor ([MenuNode]) -> Void
+    ) -> [(title: String, run: () -> Void)] {
+        nodes.flatMap { node -> [(title: String, run: () -> Void)] in
+            switch node {
+            case let .action(title, enabled, _, run):
+                return enabled ? [(title, run)] : []
+            case let .command(title, action, _, tag, _):
+                let command = UICommand(title: title, action: action, propertyList: tag)
+                guard let target = start?.resolve(command), !command.attributes.contains(.hidden) else { return [] }
+                return [(command.title, { command.send(to: target) })]
+            case let .submenu(title, _, enabled, children):
+                return enabled ? [(title + "\u{2026}", { open(children) })] : []
+            case let .feed(title, build):
+                return [(title + "\u{2026}", { open(build(start)) })]
+            case let .section(_, children):
+                return flat(children, from: start, open: open)
+            case .divider:
+                return []
+            }
+        }
+    }
+}
+
+extension UIViewController {
+    func showSheet(_ nodes: [MenuNode], from item: UIBarButtonItem) {
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        for entry in MenuNode.flat(nodes, from: firstResponder, open: { [weak self] in self?.showSheet($0, from: item) }) {
+            sheet.addAction(UIAlertAction(title: entry.title, style: .default) { _ in entry.run() })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        sheet.popoverPresentationController?.barButtonItem = item
+        top.presentAfterTransition(sheet)
     }
 }
 

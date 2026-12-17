@@ -2,12 +2,15 @@ import Combine
 import PDFKit
 
 @MainActor
-protocol EditorSession: AnyObject {
+protocol EditorState: AnyObject {
+    init(editor: DocumentEditor)
+}
+
+protocol EditorSession: EditorState {
     associatedtype Tool: CaseIterable & Equatable
     static var mode: EditorMode { get }
     var editor: DocumentEditor { get }
     var tool: Tool? { get }
-    init(editor: DocumentEditor)
     func page(_ tool: Tool) -> PageTool?
     func select(_ tool: Tool)
 }
@@ -45,12 +48,14 @@ final class DocumentEditor: ObservableObject {
     let search = DocumentSearch()
     let links = TextLinks()
     weak var host: PageHosting?
+    weak var model: ReaderModel?
     var pending: [String: @MainActor () -> Void] = [:]
     @Published private(set) var tool: PageTool
-    @Published private(set) var mode: EditorMode?
+    @Published private(set) var mode = EditorMode.annotations
+    @Published private(set) var showsTools = true
     private var mirror: PDFDocument?
     private var summaries: [Int: String] = [:]
-    private var sessions: [ObjectIdentifier: any EditorSession] = [:]
+    private var sessions: [ObjectIdentifier: any EditorState] = [:]
     private var live = false
 
     init(doc: Doc, undoManager: UndoManager) {
@@ -66,16 +71,24 @@ final class DocumentEditor: ObservableObject {
         doc.store
     }
 
-    func session<S: EditorSession>(_ type: S.Type) -> S {
+    func session<S: EditorState>(_ type: S.Type) -> S {
         if let found = sessions[ObjectIdentifier(type)] as? S { return found }
         let made = S(editor: self)
         sessions[ObjectIdentifier(type)] = made
         return made
     }
 
-    func choose(_ next: EditorMode?) {
+    func choose(_ next: EditorMode) {
         mode = next
-        use(pointer)
+        _showTools(true)
+    }
+
+    func show(_ next: EditorMode) {
+        if mode != next || !showsTools { choose(next) }
+    }
+
+    func toggleTools() {
+        _showTools(!showsTools)
     }
 
     func toggleMarquee() {
@@ -83,7 +96,7 @@ final class DocumentEditor: ObservableObject {
     }
 
     func use(_ next: PageTool, in mode: EditorMode) {
-        if self.mode != mode { choose(mode) }
+        show(mode)
         use(next)
     }
 
@@ -226,20 +239,16 @@ final class DocumentEditor: ObservableObject {
 
     func remove(_ annots: [Annot], name: String) {
         perform(name) {
-            for annot in annots {
-                let page = annot.page
-                annot.popup.map { page?.remove($0) }
-                page?.remove(annot)
+            for (page, list) in Dictionary(grouping: annots, by: \.page) {
+                page?.delete(list)
             }
         }
     }
 
     func replace(_ old: [Annot], with new: [Annot], on page: Page, name: String) {
         perform(name) {
-            for annot in old {
-                annot.popup.map(page.remove)
-                page.remove(annot)
-            }
+            if let target = new.first { page.retarget(Set(old.map(\.num))) { _ in target } }
+            page.delete(old)
             for annot in new {
                 page.insert(annot)
                 if let popup = annot.popup { page.insert(popup) }
@@ -263,6 +272,12 @@ final class DocumentEditor: ObservableObject {
 
     func preview(page: Int, rect: CGRect? = nil) {
         host?.preview(page: page, rect: rect)
+    }
+
+    private func _showTools(_ shows: Bool) {
+        showsTools = shows
+        use(pointer)
+        pointer.prune(editor: self)
     }
 
     private func _finish(_ name: String) {
@@ -304,6 +319,7 @@ final class DocumentEditor: ObservableObject {
             annot.touch()
             AnnotationArt.refresh(annot)
         }
+        FieldAppearance.refresh(changedIn: doc) { [formFiller] in formFiller.shown($0) }
     }
 
     private func _changed(previous: PDFStore.Diff) {

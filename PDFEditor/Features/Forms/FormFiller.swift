@@ -1,27 +1,23 @@
+import SwiftUI
 #if os(macOS)
 import AppKit
 #else
 import UIKit
 #endif
 
-extension DocumentEditor {
-    func fill(_ name: String = String(localized: "Fill Form"), _ body: () throws -> Void) rethrows {
-        guard !store.isRecording else { return try body() }
-        try perform(name) {
-            try body()
-            FieldAppearance.refresh(changedIn: doc) { [formFiller] in formFiller.shown($0) }
-        }
-    }
-}
-
 @MainActor
 final class FormFiller {
+    static var fillName: String {
+        String(localized: "Fill Form")
+    }
+
     let doc: Doc
     let scripts: FormScripts?
     let signing: DigitalSigning
     let notice: XFAForm.Notice?
     private var editing: (inline: InlineEditor, widget: Annot)?
     private var ring: (view: PlatformView, widget: Annot)?
+    private var pressed: (widget: Annot, inside: Bool)?
     private var secrets: [Field: String] = [:]
     #if os(iOS)
     var bar: UIView?
@@ -44,25 +40,37 @@ final class FormFiller {
     }
 
     func shown(_ field: Field) -> String? {
-        secrets[field] ?? scripts?.display(field)
+        _secret(field) ?? scripts?.display(field)
     }
 
-    func handle(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        guard let widget = Self.widget(at: hit.point, on: hit.page) else {
-            end(editor: editor)
-            return false
+    func protect(_ field: Field) {
+        if field.isSecret {
+            let text = field.normalized(_secret(field) ?? field.string)
+            secrets[field] = text
+            field.fill(text)
+        } else if let text = secrets.removeValue(forKey: field) {
+            field.fill(text)
         }
-        scripts?.mouseDown(widget, editor: editor)
-        activate(widget, editor: editor)
-        return true
+    }
+
+    private func _secret(_ field: Field) -> String? {
+        field.isSecret ? secrets[field] : nil
+    }
+
+    var isPressing: Bool {
+        pressed != nil
     }
 
     static func widget(at point: CGPoint, on page: Page) -> Annot? {
-        let top = page.annots.last { $0.rect.contains(point) && ($0.isActive || PointerTool.selectable($0)) }
-        return top?.isActive == true ? top : nil
+        page.annots.last { $0.isActive && $0.rect.contains(point) }
     }
 
-    func activate(_ widget: Annot, editor: DocumentEditor, actions: Bool = true) {
+    func click(_ widget: Annot, editor: DocumentEditor) {
+        scripts?.mouseDown(widget, editor: editor)
+        activate(widget, editor: editor)
+    }
+
+    func activate(_ widget: Annot, editor: DocumentEditor) {
         let field = widget.field
         switch field.kind {
         case .text:
@@ -79,19 +87,43 @@ final class FormFiller {
             Task { await _signatureMenu(widget, editor: editor) }
         case .push:
             end(editor: editor)
-            if actions { _push(widget, editor: editor) } else { _focus(widget, editor: editor) }
+            _push(widget, editor: editor)
         case nil:
             return
         }
-        if actions { scripts?.mouseUp(widget, editor: editor) }
+        scripts?.mouseUp(widget, editor: editor)
     }
 
     func press(_ widget: Annot, editor: DocumentEditor) {
         end(editor: editor)
         scripts?.mouseDown(widget, editor: editor)
+        pressed = (widget, true)
+    }
+
+    func track(_ hit: PageHit) {
+        guard let widget = pressed?.widget else { return }
+        pressed?.inside = widget.page == hit.page && widget.rect.contains(hit.point)
+    }
+
+    func release(editor: DocumentEditor) {
+        guard let (widget, inside) = pressed else { return }
+        pressed = nil
+        if inside { activate(widget, editor: editor) }
+    }
+
+    func explain(_ widget: Annot, editor: DocumentEditor) {
+        guard let view = editor.host as? PlatformView, let index = widget.page?.index,
+              let rect = editor.host?.viewRect(widget.rect, page: index) else { return }
+        let field = widget.field
+        guard field.kind == .signature, field.value?.dict != nil else {
+            let tip = String(localized: "Use \(EditorMode.forms.title) > \(FormsTool.fill.title) to fill in fields.")
+            return Popover.show(from: view, rect: rect) { _ in Text(tip).padding() }
+        }
+        Task { await _showStatus(widget, from: view, rect: rect) }
     }
 
     func end(editor: DocumentEditor) {
+        pressed = nil
         _end(editor, refocus: true)
     }
 
@@ -102,22 +134,22 @@ final class FormFiller {
         let new = field.normalized(value)
         if field.isSecret {
             secrets[field] = new
-            return editor.fill {
+            return editor.perform(Self.fillName) {
                 field.fill(new)
                 FieldAppearance.refresh(field, text: new)
             }
         }
         if let scripts { return scripts.commit(field, value: new, editor: editor) }
-        editor.fill { field.fill(new) }
+        editor.perform(Self.fillName) { field.fill(new) }
     }
 
     func set(_ field: Field, states new: [Bool], editor: DocumentEditor) {
         if let scripts { return scripts.check(field, states: new, editor: editor) }
-        editor.fill { field.set(states: new) }
+        editor.perform(Self.fillName) { field.set(states: new) }
     }
 
     func set(_ field: Field, selection new: [Int], editor: DocumentEditor) {
-        editor.fill { field.select(new) }
+        editor.perform(Self.fillName) { field.select(new) }
     }
 
     func move(_ delta: Int, from widget: Annot?, editor: DocumentEditor) {
@@ -149,7 +181,7 @@ final class FormFiller {
             guard let listed else { return true }
             return Self._lists(listed, field, store: store) != exclude
         }
-        editor.fill(String(localized: "Clear Form")) {
+        editor.perform(FormsSession.clearTitle) {
             for field in fields {
                 guard field.kind == .signature else {
                     field.reset()
@@ -158,7 +190,7 @@ final class FormFiller {
                 }
                 let placed = field.widgets.flatMap { SignaturePlacement.signatures(in: $0) }
                 guard !placed.isEmpty else { continue }
-                editor.remove(placed, name: String(localized: "Clear Form"))
+                editor.remove(placed, name: FormsSession.clearTitle)
                 field.locked.forEach { $0.flags.remove(.readOnly) }
             }
             scripts?.recalculate(editor: editor)
@@ -222,7 +254,7 @@ final class FormFiller {
         scripts?.focus(widget, editor: editor)
         let flags = field.flags
         let style: InlineEditor.Style = flags.contains(.password) ? .secure : flags.contains(.multiline) ? .multiline : .line
-        let text = secrets[field] ?? field.string
+        let text = _secret(field) ?? field.string
         let inline = InlineEditor(
             style: style,
             text: text,
@@ -337,12 +369,16 @@ final class FormFiller {
     }
 
     private func _signatureMenu(_ widget: Annot, editor: DocumentEditor) async {
-        let check = await signing.check(for: widget)
-        guard let ring, ring.widget == widget, ring.view.window != nil else { return }
-        guard let check else {
-            return SignatureList.present(into: widget, editor: editor, from: ring.view)
-        }
-        await _showCheck(DigitalSigning.lines(for: check), from: ring.view)
+        guard let view = ring?.view, ring?.widget == widget else { return }
+        guard await !_showStatus(widget, from: view, rect: view.bounds), ring?.widget == widget, view.window != nil else { return }
+        SignatureList.present(into: widget, editor: editor, from: view)
+    }
+
+    @discardableResult
+    private func _showStatus(_ widget: Annot, from view: PlatformView, rect: CGRect) async -> Bool {
+        guard let check = await signing.check(for: widget), view.window != nil else { return false }
+        await _showCheck(DigitalSigning.lines(for: check), from: view, rect: rect)
+        return true
     }
 
     private func _push(_ widget: Annot, editor: DocumentEditor) {

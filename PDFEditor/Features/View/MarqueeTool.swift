@@ -249,7 +249,6 @@ final class MarqueeTool: PageTool, ObservableObject {
         case "Link": return .pointingHand
         case "Text": return hit.event.isPressed ? .closedHand : .openHand
         case "Popup": return .arrow
-        case "Widget" where top.isActive && top.field.kind == .text: return hit.event.modifierFlags.contains(.option) ? .crosshair : .iBeam
         default: return .crosshair
         }
     }

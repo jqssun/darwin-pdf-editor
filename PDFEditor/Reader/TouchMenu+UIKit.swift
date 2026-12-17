@@ -41,7 +41,9 @@ final class TouchMenu: NSObject {
 
     func page(_ hit: PageHit, at point: CGPoint) {
         guard let editor = view?.editor else { return }
-        _present({ ContextMenu.page(hit, editor: editor) }, text: false) { CGRect(origin: point, size: .zero) }
+        let nodes = ContextMenu.page(hit, editor: editor)
+        guard !nodes.isEmpty else { return }
+        _present({ nodes }, text: false) { CGRect(origin: point, size: .zero) }
     }
 
     var isShown: Bool {

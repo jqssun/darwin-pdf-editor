@@ -42,23 +42,15 @@ struct ExportActions {
         }
     }
 
-    func editPermissions() async {
+    func saveProtected(_ protection: PDFStore.Protection) async {
         guard let editor, let copy = _copy(editor), await DigitalSigning.confirmBreaking(editor.doc, on: presenter) else { return }
-        var sheet: SheetHandle?
-        let view = PermissionsSheet(permissions: editor.doc.permissions) { protection in
-            sheet?.close()
-            guard let protection else { return }
-            let data = copy.store.data()
-            let current = editor.doc.password
-            Task {
-                await _save(name, types: [.pdf], progress: "Exporting…") { url in
-                    try await Task.detached {
-                        try Exporter.protected(data, protection, current: current).write(to: url, options: .atomic)
-                    }.value
-                }
-            }
+        let data = copy.store.data()
+        let current = editor.doc.password
+        await _save(name, types: [.pdf], progress: "Exporting…") { url in
+            try await Task.detached {
+                try Exporter.protected(data, protection, current: current).write(to: url, options: .atomic)
+            }.value
         }
-        sheet = _sheet(view)
     }
 
     func exportSummary(_ format: AnnotationSummary.Format) {

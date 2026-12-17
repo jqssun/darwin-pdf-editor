@@ -16,8 +16,7 @@ enum ExportCommands {
                 .command(String(localized: "Text"), #selector(reader.exportSummary(_:)), tag: AnnotationSummary.Format.text.tag),
                 .command(String(localized: "Markdown"), #selector(reader.exportSummary(_:)), tag: AnnotationSummary.Format.markdown.tag)
             ]),
-            merge,
-            .command(String(localized: "Edit Permissions…"), #selector(reader.editPermissions(_:)))
+            merge
         ]
     }
 
@@ -68,10 +67,6 @@ extension ReaderController {
 
     @objc func exportSummary(_ sender: Any?) {
         _actions.exportSummary(AnnotationSummary.Format(tag: MenuSender.tag(of: sender)))
-    }
-
-    @objc func editPermissions(_ sender: Any?) {
-        Task { await _actions.editPermissions() }
     }
 
     #if os(macOS)

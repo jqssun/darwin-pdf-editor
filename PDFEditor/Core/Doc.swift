@@ -90,6 +90,16 @@ final class Doc {
         fields.contains { $0.type == "Sig" && $0.value?.dict != nil }
     }
 
+    func walk(skipping skipped: Set<Int> = [], _ visit: (Int, PDFValue) -> Void) {
+        var seen: Set<Int> = []
+        var queue = ["Root", "Info"].compactMap { store.trailer[$0]?.ref }
+        while let num = queue.popLast() {
+            guard !skipped.contains(num), seen.insert(num).inserted, let value = store.object(num) else { continue }
+            value.refs(into: &queue)
+            visit(num, value)
+        }
+    }
+
     func page(at index: Int) -> Page? {
         order.indices.contains(index) ? Page(num: order[index], doc: self) : nil
     }
@@ -330,39 +340,5 @@ extension PDFTree where Key == Data {
 extension PDFTree where Key == Int {
     init(numbers store: PDFStore, root: PDFValue) {
         self.init(store: store, root: root, leaf: "Nums", key: \.int, precedes: <)
-    }
-}
-
-struct Outline: Identifiable {
-    let id: Int
-    let title: String
-    let target: PDFValue?
-    let children: [Outline]
-
-    static func items(in doc: Doc) -> [Outline] {
-        var seen: Set<Int> = []
-        return _siblings(doc.store.dict(doc.store.catalog["Outlines"])["First"], doc: doc, seen: &seen, depth: 0)
-    }
-
-    var flattened: [Outline] {
-        [self] + children.flatMap(\.flattened)
-    }
-
-    func page(in doc: Doc) -> Int? {
-        doc.destination(target)?.page
-    }
-
-    private static func _siblings(_ first: PDFValue?, doc: Doc, seen: inout Set<Int>, depth: Int) -> [Outline] {
-        var out: [Outline] = []
-        var current = first
-        while let num = current?.ref, depth < 64, seen.insert(num).inserted {
-            let item = doc.store.dict(current)
-            let action = doc.store.dict(item["A"])
-            let target = item["Dest"] ?? (action["S"]?.name == "GoTo" ? action["D"] : nil)
-            let children = _siblings(item["First"], doc: doc, seen: &seen, depth: depth + 1)
-            out.append(Outline(id: num, title: doc.store.resolve(item["Title"]).text ?? "", target: target, children: children))
-            current = item["Next"]
-        }
-        return out
     }
 }

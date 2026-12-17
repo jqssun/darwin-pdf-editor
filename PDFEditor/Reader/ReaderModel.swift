@@ -85,8 +85,14 @@ final class ReaderModel: ObservableObject {
     let showInspector = PassthroughSubject<Bool, Never>()
     let showOptions = PassthroughSubject<Bool, Never>()
     @Published var inspectorTab = InspectorTab.info
+    @Published var showsFormat = false
+    var restoreInspector: Bool?
     @Published var compact = false {
-        didSet { if compact, inspectorTab == .format { inspectorTab = .info } }
+        didSet {
+            guard compact else { return }
+            restoreInspector = nil
+            if showsFormat { showsFormat = false }
+        }
     }
     @Published var sidebarTab: SidebarTab {
         didSet { UserDefaults.standard.set(sidebarTab.rawValue, forKey: SidebarTab.key) }
@@ -101,6 +107,7 @@ final class ReaderModel: ObservableObject {
 
     @Published var lastError: String?
     @Published private(set) var editor: DocumentEditor?
+    weak var presenter: Presenter?
     let findRequested = PassthroughSubject<Void, Never>()
     var viewportSize: CGSize = .zero {
         didSet {
@@ -172,7 +179,7 @@ final class ReaderModel: ObservableObject {
         guard file != nil else { return String(localized: "Open a PDF to start reading.") }
         let page = editor?.doc.label(at: currentPage).map { String(localized: "Page \($0) of \(pageCount)") }
             ?? String(localized: "Page \(min(currentPage + 1, max(pageCount, 1))) of \(pageCount)")
-        return [fileName, page, zoomText].joined(separator: " · ")
+        return (contactSheet ? [fileName, page] : [fileName, page, zoomText]).joined(separator: " · ")
     }
 
     @discardableResult
@@ -272,21 +279,8 @@ final class ReaderModel: ObservableObject {
         file?.reopen()
     }
 
-    var inspectorTabs: [InspectorTab] {
-        InspectorTab.allCases.filter { $0 != .format || !compact && editor?.hasOptions == true }
-    }
-
     private func _showOptions(_ shows: Bool) {
-        guard !compact else {
-            if !shows { showOptions.send(false) }
-            return
-        }
-        showInspector.send(shows)
-        if shows {
-            inspectorTab = .format
-        } else if inspectorTab == .format {
-            inspectorTab = .info
-        }
+        if !compact || !shows { showOptions.send(shows) }
     }
 
     private func _reveal(_ target: Reveal) {
@@ -305,6 +299,7 @@ final class ReaderModel: ObservableObject {
         _install(opened, pages: editor.doc.pages)
         unfitted = true
         _fitStored()
+        editor.model = self
         self.editor = editor
         editorChanges = []
         editor.navigation
@@ -333,7 +328,6 @@ final class ReaderModel: ObservableObject {
             .store(in: &editorChanges)
         fileName = name
         currentPage = 0
-        pendingReveal = Reveal(page: 0)
         lastError = nil
     }
 
@@ -493,6 +487,7 @@ extension ReaderModel {
         let mode = (defaults.object(forKey: Self.fitKey) as? Int).flatMap(ZoomFit.init(rawValue:)) ?? _defaultFit
         let stored = defaults.double(forKey: Self.zoomKey)
         _apply(mode == .none ? width * (stored == 0 ? 1 : stored) : nil, fit: mode)
+        reveal(page: 0)
     }
 }
 
@@ -526,7 +521,7 @@ extension ReaderModel {
         let terms = searchMode.terms(query)
         if terms.isEmpty {
             if inspectorTab == .search {
-                if !compact, editor?.hasOptions == true { inspectorTab = .format } else { showInspector.send(false) }
+                if !compact, editor?.hasOptions == true { showsFormat = true } else { showInspector.send(false) }
             }
         } else {
             inspectorTab = .search

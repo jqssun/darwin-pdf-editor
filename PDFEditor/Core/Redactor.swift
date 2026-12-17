@@ -348,30 +348,15 @@ enum Redactor {
 
     private static func _annotations(on page: Page, areas: [CGRect]) -> Set<Int> {
         let doc = page.doc
-        let annots = page.annots
-        var gone: Set<Int> = []
-        for annot in annots where annot.subtype != "Popup" && areas.contains(where: { _overlaps($0, annot.rect) }) {
+        var doomed: [Annot] = []
+        for annot in page.annots where annot.subtype != "Popup" && areas.contains(where: { _overlaps($0, annot.rect) }) {
             guard annot.subtype != "Widget" || areas.contains(where: { $0.insetBy(dx: -0.5, dy: -0.5).contains(annot.rect) }) else {
                 _clear(doc.field(of: annot))
                 continue
             }
-            gone.insert(annot.num)
-            if annot.subtype == "Widget" { gone.formUnion(_unlink(annot)) }
+            doomed.append(annot)
         }
-        var queue = Array(gone)
-        while let num = queue.popLast() {
-            let linked = annots.filter { annot in
-                !gone.contains(annot.num) && (annot.dict["IRT"]?.ref == num || annot.dict["Parent"]?.ref == num && annot.subtype == "Popup")
-            }
-            for annot in linked {
-                gone.insert(annot.num)
-                queue.append(annot.num)
-            }
-        }
-        for annot in annots where gone.contains(annot.num) {
-            page.remove(annot)
-        }
-        return gone
+        return page.delete(doomed)
     }
 
     private static func _clear(_ field: Field) {
@@ -386,37 +371,13 @@ enum Redactor {
             }
         }
     }
-
-    private static func _unlink(_ widget: Annot) -> Set<Int> {
-        let doc = widget.doc, store = widget.store
-        var gone: Set<Int> = []
-        var node = widget.num
-        while let parent = store.dict(store.ref(node))["Parent"]?.ref {
-            let kids = store.array(store.dict(store.ref(parent))["Kids"]).filter { $0.ref != node }
-            store.update(store.ref(parent)) { $0["Kids"] = .array(kids) }
-            guard kids.isEmpty else { break }
-            gone.insert(parent)
-            node = parent
-        }
-        guard doc.acroForm != nil else { return gone }
-        let dropped = gone.union([widget.num])
-        doc.updateForm { form in
-            form["Fields"] = .array(store.array(form["Fields"]).filter { !dropped.contains($0.ref ?? -1) })
-            if form["CO"] != nil { form["CO"] = .array(store.array(form["CO"]).filter { !dropped.contains($0.ref ?? -1) }) }
-        }
-        return gone
-    }
 }
 
 extension Doc {
     func prune(_ removed: Set<Int>) {
         guard !removed.isEmpty else { return }
         let keys = Set(removed.compactMap { store.resolve(store.dict(store.ref($0))["StructParent"]).int })
-        var seen: Set<Int> = []
-        var queue = ["Root", "Info"].compactMap { store.trailer[$0]?.ref }
-        while let num = queue.popLast() {
-            guard !removed.contains(num), seen.insert(num).inserted, let value = store.object(num) else { continue }
-            value.refs(into: &queue)
+        walk(skipping: removed) { num, value in
             if let scrubbed = _scrub(value, removed) { store.set(num, scrubbed) }
         }
         let root = store.catalog["StructTreeRoot"]

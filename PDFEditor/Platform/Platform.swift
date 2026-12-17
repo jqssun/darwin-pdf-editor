@@ -74,3 +74,13 @@ extension PlatformColor {
         #endif
     }
 }
+
+extension Platform {
+    static func tip<T>(click: T, tap: T) -> T {
+        #if os(iOS)
+        return tap
+        #else
+        return click
+        #endif
+    }
+}

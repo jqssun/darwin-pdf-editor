@@ -6,8 +6,8 @@ extension View {
         modifier(_Editing(tab: tab))
     }
 
-    func selectButton(shown: Bool) -> some View {
-        modifier(_SelectButton(shown: shown))
+    func sidebarHeader<Picker: View>(title: String, selects: Bool, close: (() -> Void)?, @ViewBuilder picker: () -> Picker) -> some View {
+        modifier(_Header(title: title, picker: picker(), selects: selects, close: close))
     }
 
     @ViewBuilder
@@ -50,18 +50,49 @@ private struct _Editing: ViewModifier {
     }
 }
 
-private struct _SelectButton: ViewModifier {
-    let shown: Bool
+private struct _Header<Picker: View>: ViewModifier {
+    let title: String
+    let picker: Picker
+    let selects: Bool
+    let close: (() -> Void)?
     @Environment(\.editMode) private var mode
 
     func body(content: Content) -> some View {
-        HStack {
-            content
-            Spacer()
-            if shown, let mode {
-                let title: LocalizedStringKey = mode.wrappedValue.isEditing ? "Done" : "Select"
-                Button(title) { withAnimation { mode.wrappedValue = mode.wrappedValue.isEditing ? .inactive : .active } }
+        let editing = mode?.wrappedValue.isEditing == true
+        let edit: LocalizedStringKey = editing ? "Done" : "Select"
+        _menu(content)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if selects, let mode {
+                        Button(edit) { withAnimation { mode.wrappedValue = editing ? .inactive : .active } }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if let close, !editing { _CloseButton(action: close) }
+                }
             }
+    }
+
+    @ViewBuilder
+    private func _menu(_ content: Content) -> some View {
+        if #available(iOS 16, *) {
+            content.toolbarTitleMenu { picker.pickerStyle(.inline) }
+        } else {
+            content.toolbar { ToolbarItem(placement: .principal) { picker.pickerStyle(.menu) } }
+        }
+    }
+}
+
+private struct _CloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        if #available(iOS 26, *) {
+            Button(role: .confirm, action: action)
+        } else {
+            Button("Done", action: action)
         }
     }
 }

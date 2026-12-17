@@ -23,6 +23,8 @@ struct Field: Hashable, Identifiable {
         static let radiosInUnison = Flags(rawValue: 1 << 25)
         static let richText = Flags(rawValue: 1 << 25)
         static let commitOnSelChange = Flags(rawValue: 1 << 26)
+
+        static let drawn: Flags = [.multiline, .password, .comb]
     }
 
     let num: Int
@@ -133,7 +135,8 @@ struct Field: Hashable, Identifiable {
     }
 
     var defaultValue: PDFValue? {
-        inherited("DV")
+        get { inherited("DV") }
+        nonmutating set { named.set("DV", newValue) }
     }
 
     var text: String? {
@@ -236,5 +239,162 @@ extension Doc {
                 catalog["AcroForm"] = .dict(form)
             }
         }
+    }
+
+    @discardableResult
+    func unlink(_ widget: Annot) -> Set<Int> {
+        let field = widget.field
+        let kind = field.kind
+        let index = widget.kidIndex
+        var gone: Set<Int> = []
+        var node = widget.num
+        var hops = 0
+        while let parent = store.dict(store.ref(node))["Parent"]?.ref, hops < 64 {
+            hops += 1
+            let kids = store.array(store.dict(store.ref(parent))["Kids"]).filter { $0.ref != node }
+            store.update(store.ref(parent)) { $0["Kids"] = .array(kids) }
+            guard kids.isEmpty else { break }
+            gone.insert(parent)
+            node = parent
+        }
+        guard acroForm != nil else { return gone }
+        let dropped = gone.union([widget.num])
+        let form = store.dict(acroForm)
+        func kept(_ key: String) -> [PDFValue] {
+            store.array(form[key]).filter { !dropped.contains($0.ref ?? -1) }
+        }
+        let fields = kept("Fields"), order = kept("CO")
+        if fields.count < store.array(form["Fields"]).count || order.count < store.array(form["CO"]).count {
+            updateForm { form in
+                form["Fields"] = .array(fields)
+                if form["CO"] != nil { form["CO"] = .array(order) }
+            }
+        }
+        if let index, field.isButton, !gone.contains(field.num) { _detach(widget, at: index, from: field) }
+        if kind == .signature { updateSigFlags() }
+        return gone
+    }
+
+    func names(under parent: Field?, except num: Int? = nil) -> Set<String> {
+        let kin = parent.map { store.array($0.dict["Kids"]) } ?? store.array(store.dict(acroForm)["Fields"])
+        return Set(kin.filter { $0.ref != num }.compactMap { store.resolve(store.dict($0)["T"]).text })
+    }
+
+    func renameReferences(from old: String, to new: String) {
+        guard old != new else { return }
+        let locks = Set(fields.compactMap { $0.dict["Lock"]?.ref })
+        var lists: Set<Int> = []
+        walk { num, value in
+            if let renamed = _retarget(value, old, new, lock: locks.contains(num), lists: &lists) { store.set(num, renamed) }
+        }
+        for num in lists {
+            if let value = store.object(num), let renamed = _list(value, old, new) { store.set(num, renamed) }
+        }
+    }
+
+    private func _detach(_ widget: Annot, at index: Int, from field: Field) {
+        let state = widget.onState
+        let shared = field.widgets.contains { $0.onState == state }
+        var renamed: [String: String] = [:]
+        var options = store.array(field.inherited("Opt"))
+        if options.indices.contains(index) {
+            options.remove(at: index)
+            field.set("Opt", .array(options))
+            for (spot, kid) in field.widgets.enumerated().dropFirst(index) where kid.states.contains(String(spot + 1)) {
+                renameState(of: kid, from: String(spot + 1), to: String(spot))
+                renamed[String(spot + 1)] = String(spot)
+            }
+        }
+        let named = field.named
+        for key in ["V", "DV"] {
+            guard let old = store.resolve(named.dict[key]).name else { continue }
+            let new = old == state && !shared ? Field.off : renamed[old] ?? old
+            if new != old { named.set(key, .name(new)) }
+        }
+    }
+
+    func renameState(of widget: Annot, from old: String, to new: String) {
+        widget.edit("AP") { appearance in
+            for key in ["N", "D", "R"] {
+                guard case var .dict(states) = store.resolve(appearance[key]), let form = states.removeValue(forKey: old) else { continue }
+                states[new] = form
+                appearance[key] = .dict(states)
+            }
+        }
+        if widget.state == old { widget.state = new }
+    }
+
+    func updateSigFlags() {
+        let flags = (fields.contains { $0.type == "Sig" } ? 1 : 0) | (isSigned ? 2 : 0)
+        guard (store.resolve(store.dict(acroForm)["SigFlags"]).int ?? 0) != flags else { return }
+        updateForm { $0["SigFlags"] = flags == 0 ? nil : .int(flags) }
+    }
+
+    private func _retarget(_ value: PDFValue, _ old: String, _ new: String, lock: Bool = false, lists: inout Set<Int>) -> PDFValue? {
+        switch value {
+        case let .array(items):
+            return _mapped(items) { _retarget($0, old, new, lists: &lists) }
+        case let .dict(entries):
+            return _retarget(entries, old, new, lock: lock, lists: &lists).map(PDFValue.dict)
+        case let .stream(entries, data):
+            return _retarget(entries, old, new, lock: lock, lists: &lists).map { .stream($0, data) }
+        default:
+            return nil
+        }
+    }
+
+    private func _retarget(
+        _ entries: [String: PDFValue],
+        _ old: String,
+        _ new: String,
+        lock: Bool,
+        lists: inout Set<Int>
+    ) -> [String: PDFValue]? {
+        var out = entries
+        var changed = false
+        let action = store.resolve(entries["S"]).name
+        let named = lock || ["ResetForm", "SubmitForm"].contains(action)
+        for (key, item) in entries {
+            let list = named && key == "Fields" || action == "Hide" && key == "T"
+            if list, let num = item.ref {
+                lists.insert(num)
+                continue
+            }
+            let next = list ? _list(item, old, new) : _retarget(item, old, new, lock: key == "Lock", lists: &lists)
+            guard let next else { continue }
+            out[key] = next
+            changed = true
+        }
+        return changed ? out : nil
+    }
+
+    private func _list(_ value: PDFValue, _ old: String, _ new: String) -> PDFValue? {
+        guard case let .array(items) = value else { return _renamed(value, old, new) }
+        return _mapped(items) { _renamed($0, old, new) }
+    }
+
+    private func _renamed(_ item: PDFValue, _ old: String, _ new: String) -> PDFValue? {
+        guard item.ref == nil, let name = item.text, name == old || name.hasPrefix(old + ".") else { return nil }
+        return .text(new + name.dropFirst(old.count))
+    }
+
+    private func _mapped(_ items: [PDFValue], _ change: (PDFValue) -> PDFValue?) -> PDFValue? {
+        var changed = false
+        let out = items.map { item in
+            guard let next = change(item) else { return item }
+            changed = true
+            return next
+        }
+        return changed ? .array(out) : nil
+    }
+}
+
+extension Set<String> {
+    func unused(from start: Int = 1, _ make: (Int) -> String) -> String {
+        var count = start
+        while contains(make(count)) {
+            count += 1
+        }
+        return make(count)
     }
 }

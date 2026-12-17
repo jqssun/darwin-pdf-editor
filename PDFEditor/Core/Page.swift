@@ -128,6 +128,37 @@ struct Page: Hashable, Identifiable {
         _annots { list in list.removeAll { $0.ref == annot.num } }
     }
 
+    @discardableResult
+    func delete(_ doomed: [Annot]) -> Set<Int> {
+        guard !doomed.isEmpty else { return [] }
+        let all = annots
+        var gone = Set(doomed.map(\.num))
+        var queue = Array(gone)
+        while let num = queue.popLast() {
+            let popup = store.dict(store.ref(num))["Popup"]?.ref
+            for annot in all where !gone.contains(annot.num)
+                && (annot.num == popup || annot.dict["IRT"]?.ref == num || annot.subtype == "Popup" && annot.dict["Parent"]?.ref == num
+                    || annot.widget?.num == num)
+            {
+                gone.insert(annot.num)
+                queue.append(annot.num)
+            }
+        }
+        let fields = all.filter { gone.contains($0.num) && $0.isWidget }.reduce(into: Set<Int>()) { $0.formUnion(doc.unlink($1)) }
+        _annots { list in list.removeAll { $0.ref.map(gone.contains) == true } }
+        return gone.union(fields)
+    }
+
+    func retarget(_ gone: Set<Int>, to target: (Int) -> Annot?) {
+        guard !gone.isEmpty else { return }
+        for annot in annots {
+            guard let num = annot.dict["IRT"]?.ref, gone.contains(num) else { continue }
+            let next = target(num)
+            annot["IRT"] = next?.ref
+            if next == nil { annot["RT"] = nil }
+        }
+    }
+
     private func _annots(_ change: (inout [PDFValue]) -> Void) {
         let holder = dict["Annots"]
         var list = store.array(holder)

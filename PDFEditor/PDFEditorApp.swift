@@ -11,10 +11,10 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Toggle("Preview compatibility", isOn: $compat)
+            Toggle("Preview Compatibility", isOn: $compat)
             FormTextField("Private Key Prefix", text: $draft)
             Text(
-                "Private keys are written as \(prefix)_Name, a second-class name per ISO 32000 Annex E. Use four ASCII characters except whitespace, # and delimiters."
+                "Private keys are prepended with \(prefix)_. This is a second-class name per ISO 32000 Annex E. You may set this to any four alphanumeric characters."
             )
             .font(.footnote)
             .foregroundStyle(PrivateKey.isValid(draft) ? Color.secondary : Color.red)

@@ -1,6 +1,5 @@
 #if os(macOS)
 import AppKit
-import CoreImage
 
 extension NSView {
     var renderSpace: CGColorSpace {
@@ -41,23 +40,9 @@ extension AnnotationOverlay {
     }
 }
 
-extension BlendOverlay {
-    override func makeBackingLayer() -> CALayer {
-        let layer = super.makeBackingLayer()
-        layer.compositingFilter = CIFilter(name: "CIMultiplyBlendMode")
-        return layer
-    }
-}
-
 extension MarkOverlay {
     override var wantsUpdateLayer: Bool {
         false
-    }
-
-    override func makeBackingLayer() -> CALayer {
-        let layer = super.makeBackingLayer()
-        if kind == .marks { layer.compositingFilter = CIFilter(name: "CIMultiplyBlendMode") }
-        return layer
     }
 
     override func draw(_ dirtyRect: NSRect) {

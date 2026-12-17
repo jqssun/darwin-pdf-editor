@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class SignatureStore: ObservableObject {
-    static let key = "PDFEditor.forms.signatures"
+    static let key = "PDFEditor.signatures"
     static let shared = SignatureStore(defaults: .standard)
 
     @Published private(set) var mine: [any Signature]

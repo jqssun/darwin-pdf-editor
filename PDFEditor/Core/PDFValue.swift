@@ -315,3 +315,14 @@ extension Data {
         }
     }
 }
+
+extension String {
+    var nameBytes: String {
+        String(decoding: utf8.map { UInt16($0) }, as: UTF16.self)
+    }
+
+    var nameText: String {
+        guard unicodeScalars.allSatisfy({ $0.value <= 0xFF }) else { return self }
+        return String(bytes: unicodeScalars.map { UInt8($0.value) }, encoding: .utf8) ?? self
+    }
+}

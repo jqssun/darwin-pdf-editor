@@ -141,16 +141,11 @@ extension Doc {
         let form = source.store.dict(source.acroForm)
         let fields = source.store.array(form["Fields"])
         guard !fields.isEmpty else { return }
-        var taken = Set(store.array(store.dict(acroForm)["Fields"]).compactMap { store.dict($0)["T"]?.text })
+        var taken = names(under: nil)
         let copied = fields.map { store.copy($0, from: source.store, map: &map) }
         for ref in copied {
             guard let name = store.dict(ref)["T"]?.text else { continue }
-            var unique = name
-            var count = 2
-            while taken.contains(unique) {
-                unique = "\(name)-\(count)"
-                count += 1
-            }
+            let unique = taken.unused(from: 1) { $0 == 1 ? name : "\(name)-\($0)" }
             if unique != name { store.update(ref) { $0["T"] = .text(unique) } }
             taken.insert(unique)
         }

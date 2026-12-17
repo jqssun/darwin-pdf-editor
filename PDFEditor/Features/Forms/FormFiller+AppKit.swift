@@ -17,10 +17,11 @@ extension FormFiller {
         )
     }
 
-    func _showCheck(_ lines: [String], from view: NSView) async {
+    func _showCheck(_ lines: [String], from view: NSView, rect: CGRect) async {
         let menu = NSMenu()
         lines.forEach { menu.addItem(withTitle: $0, action: nil, keyEquivalent: "") }
-        _ = await Modal.run { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY : 0), in: view) }
+        let spot = NSPoint(x: rect.minX, y: view.isFlipped ? rect.maxY : rect.minY)
+        _ = await Modal.run { menu.popUp(positioning: nil, at: spot, in: view) }
     }
 
     func _attach(_ inline: InlineEditor, editor: DocumentEditor) {}

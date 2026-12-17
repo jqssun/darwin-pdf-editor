@@ -6,8 +6,11 @@ extension View {
         self
     }
 
-    func selectButton(shown: Bool) -> some View {
-        self
+    func sidebarHeader<Picker: View>(title: String, selects: Bool, close: (() -> Void)?, @ViewBuilder picker: () -> Picker) -> some View {
+        VStack(spacing: 0) {
+            picker().pickerStyle(.menu).padding(8)
+            self
+        }
     }
 
     func rowMenu<Item: Hashable, Menu: View>(_ item: Item, in selection: Set<Item>, _ menu: @escaping (Set<Item>) -> Menu) -> some View {

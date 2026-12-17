@@ -219,3 +219,24 @@ enum HeaderFooter {
         return (mark, Set(store.array(info["Attached"]).compactMap { store.resolve($0).name }))
     }
 }
+
+@MainActor
+final class HeaderFooterMarks: EditorState {
+    unowned let editor: DocumentEditor
+    private var marks = PageCache<Set<HeaderFooter.Mark>>()
+
+    init(editor: DocumentEditor) {
+        self.editor = editor
+    }
+
+    func has(_ wanted: Set<HeaderFooter.Mark>) -> Bool {
+        editor.doc.pages.contains { !_marks($0).isDisjoint(with: wanted) }
+    }
+
+    private func _marks(_ page: Page) -> Set<HeaderFooter.Mark> {
+        if let known = marks[page] { return known }
+        let found = HeaderFooter.marks(on: page)
+        marks[page] = found
+        return found
+    }
+}

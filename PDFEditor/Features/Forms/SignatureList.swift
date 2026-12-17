@@ -1,30 +1,13 @@
 import SwiftUI
 
 struct SignatureList: View {
-    static func present(editor: DocumentEditor, from anchor: PopoverAnchor) {
-        if let view = anchor.view, view.window != nil {
-            _present(from: view, rect: view.bounds) { editor.use(SignatureTool($0)) }
-        } else if let view = editor.host as? PlatformView {
-            _present(from: view, rect: nil) { editor.use(SignatureTool($0)) }
-        }
-    }
-
     static func present(into widget: Annot, editor: DocumentEditor, from view: PlatformView) {
         var extra: [MenuNode] = [.action(String(localized: "Sign with Certificate…")) { DigitalSigning.sign(widget, editor: editor) }]
         if !SignaturePlacement.signatures(in: widget).isEmpty {
             extra.append(.action(String(localized: "Clear")) { SignaturePlacement.clear(widget, editor: editor) })
         }
-        _present(from: view, rect: view.bounds, extra: extra) { SignaturePlacement.place($0, into: widget, editor: editor) }
-    }
-
-    private static func _present(
-        from view: PlatformView,
-        rect: CGRect?,
-        extra: [MenuNode] = [],
-        pick: @escaping (any Signature) -> Void
-    ) {
         let presenter = view.presenter
-        Popover.show(from: view, rect: rect) { close in
+        Popover.show(from: view, rect: view.bounds) { close in
             let closing = extra.map { node -> MenuNode in
                 guard case let .action(title, enabled, checked, run) = node else { return node }
                 return .action(title, enabled: enabled, checked: checked) {
@@ -34,14 +17,17 @@ struct SignatureList: View {
             }
             return SignatureList(store: .shared, presenter: presenter, extra: closing) { signature in
                 close()
-                pick(signature)
+                SignaturePlacement.place(signature, into: widget, editor: editor)
             }
+            .padding(12)
+            .frame(width: 260)
         }
     }
 
     @ObservedObject var store: SignatureStore
     let presenter: Presenter?
     var extra: [MenuNode] = []
+    var selected: String?
     let pick: (any Signature) -> Void
 
     var body: some View {
@@ -53,7 +39,8 @@ struct SignatureList: View {
                 Button {
                     _create(saving: true)
                 } label: {
-                    Image(systemName: "plus")
+                    Label("Add signature", systemImage: "plus")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
                 .help("Add signature")
@@ -70,8 +57,10 @@ struct SignatureList: View {
                     Image(platformImage: signature.thumbnail(height: 44))
                         .frame(maxWidth: .infinity, minHeight: 52)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
+                        .picked(signature.uid == selected)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Signature")
                 .contextMenu {
                     Button("Edit") { _edit(signature) }
                     Button("Delete") { store.remove(signature) }
@@ -84,8 +73,6 @@ struct SignatureList: View {
             }
             .buttonStyle(.borderless)
         }
-        .padding(12)
-        .frame(width: 260)
     }
 
     private func _create(saving: Bool) {

@@ -161,6 +161,15 @@ final class TextSelectTool: PageTool {
     }
 }
 
+extension DocumentEditor {
+    func isText(at hit: PageHit) -> Bool {
+        guard let page = textPage(at: hit.index) else { return false }
+        let index = page.characterIndex(at: hit.point)
+        guard index >= 0, index != NSNotFound, index < page.numberOfCharacters else { return false }
+        return page.characterBounds(at: index).insetBy(dx: -1, dy: -1).contains(hit.point)
+    }
+}
+
 extension PDFSelection {
     var indices: [Int] {
         pages.compactMap { page in page.document?.index(for: page) }
@@ -186,6 +195,21 @@ extension PDFSelection {
 
     var lineRects: [Int: [CGRect]] {
         Dictionary(indices.map { ($0, lineRects(at: $0)) }) { first, _ in first }
+    }
+
+    func turn(at index: Int) -> Int {
+        guard let page = pages.first(where: { $0.document?.index(for: $0) == index }) else { return 0 }
+        let rotation = Page.quarter(page.rotation)
+        for line in selectionsByLine() {
+            let chars = (0 ..< line.numberOfTextRanges(on: page)).flatMap { Range(line.range(at: $0, on: page)) ?? 0 ..< 0 }
+            let boxes = chars.lazy.map { page.selection(for: NSRange(location: $0, length: 1))?.bounds(for: page) ?? .zero }
+                .filter { !$0.isEmpty }
+            guard let first = boxes.first, let last = boxes.last, first != last else { continue }
+            let dx = last.midX - first.midX, dy = last.midY - first.midY
+            let run = abs(dx) >= abs(dy) ? (dx > 0 ? 0 : 180) : (dy > 0 ? 90 : 270)
+            return (run - rotation) % 180 == 0 ? rotation : run
+        }
+        return rotation
     }
 }
 

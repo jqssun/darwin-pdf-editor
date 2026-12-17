@@ -8,7 +8,15 @@ import UIKit
 enum FieldAppearance {
     private nonisolated static let highlight: [Double] = [0.6, 0.757, 0.855]
     private static let quiet: Set = ["AP", "AS", "M", "F", "Ff", "AA", "TU", "TM", "T", "DV", "P", "NM", "Parent", "Lock", "SV"]
-    private static let restyling: Set = ["MK", "DA", "BS", "Border"]
+    private static let restyling: Set = ["MK", "DA", "BS", "Border", "Ff", "MaxLen"]
+    private nonisolated static let least: CGFloat = 4
+    nonisolated static let dingbat = "ZaDb"
+
+    private enum Redraw: Comparable {
+        case value
+        case build
+        case restyle
+    }
 
     static func drawer(for widget: Annot) -> ((CGContext) -> Void)? {
         let field = widget.field
@@ -22,12 +30,12 @@ enum FieldAppearance {
     }
 
     static func refresh(_ field: Field, text: String? = nil) {
-        _refresh(field, text: text, restyle: false)
+        _refresh(field, text: text, redraw: .value)
     }
 
     static func refresh(changedIn doc: Doc, display: (Field) -> String?) {
-        for (field, restyle) in _changed(doc) {
-            _refresh(field, text: display(field), restyle: restyle)
+        for (field, redraw) in _changed(doc) {
+            _refresh(field, text: display(field), redraw: redraw)
         }
     }
 
@@ -36,22 +44,21 @@ enum FieldAppearance {
         let all = store.lookup(doc.acroForm, "NeedAppearances") == .bool(true)
         var fields = _changed(doc)
         for field in doc.fields where field.kind != nil {
-            if field.widgets.contains(where: { all || store.dict($0.dict["AP"])["N"] == nil }) { fields[field] = fields[field] ?? false }
+            if field.widgets.contains(where: { all || store.dict($0.dict["AP"])["N"] == nil }) { fields[field] = max(fields[field] ?? .build, .build) }
             guard field.isButton else { continue }
             for widget in field.widgets where widget.state == nil && widget.onState != nil {
                 widget.state = field.value?.name == widget.onState ? widget.onState : Field.off
             }
         }
-        for (field, restyle) in fields {
-            _refresh(field, text: display(field), restyle: restyle)
+        for (field, redraw) in fields {
+            _refresh(field, text: display(field), redraw: redraw)
         }
     }
 
     static func font(for widget: Annot, text: String) -> PlatformFont {
         let field = widget.field
         let style = Style(widget, field: field, showing: [text])
-        let size = field.kind == .list ? style.listSize : field.flags.contains(.multiline) ? style.linesSize(text) : style.lineSize(text)
-        return style.face.system(size)
+        return style.face.system(field.flags.contains(.multiline) ? style.linesSize(text) : style.lineSize(text))
     }
 
     static func declaredFont(for widget: Annot) -> PlatformFont {
@@ -60,46 +67,86 @@ enum FieldAppearance {
     }
 
     static func alignment(of widget: Annot) -> NSTextAlignment {
-        [.left, .center, .right][min(max(widget.value("Q").int ?? widget.field.quadding, 0), 2)]
+        FreeTextLayout.quadding[quadding(of: widget)].ns
     }
 
-    private static func _changed(_ doc: Doc) -> [Field: Bool] {
+    nonisolated static func quadding(of widget: Annot) -> Int {
+        min(max(widget.value("Q").int ?? widget.field.quadding, 0), 2)
+    }
+
+    private static func _changed(_ doc: Doc) -> [Field: Redraw] {
         let store = doc.store
-        let terminal = Dictionary(doc.fields.map { ($0.num, $0) }) { first, _ in first }
-        var out: [Field: Bool] = [:]
+        lazy var terminal = Dictionary(doc.fields.map { ($0.num, $0) }) { first, _ in first }
+        var out: [Field: Redraw] = [:]
         for num in store.touched {
             guard let new = store.object(num)?.dict else { continue }
-            let old = store.original(num)?.dict ?? [:]
-            let keys = Set(new.keys).union(old.keys).filter { new[$0] != old[$0] }.subtracting(quiet)
-            guard !keys.isEmpty else { continue }
             let widget = store.resolve(new["Subtype"]).name == "Widget" ? Annot(num: num, doc: doc) : nil
+            guard let old = store.original(num)?.dict else {
+                if let field = widget?.field, field.kind != nil, store.dict(new["AP"])["N"] == nil { out[field] = .restyle }
+                continue
+            }
+            let changed = Set(new.keys).union(old.keys).filter { new[$0] != old[$0] }
+            var keys = changed.subtracting(quiet)
+            if changed.contains("Ff"), _redrawn(old["Ff"], new["Ff"], store) { keys.insert("Ff") }
+            guard !keys.isEmpty else { continue }
             guard let field = terminal[num] ?? widget?.field, field.kind != nil else { continue }
-            out[field] = out[field] == true || !keys.isDisjoint(with: restyling)
+            let restyle = !keys.isDisjoint(with: restyling) || _resized(old, new, store)
+            out[field] = max(out[field] ?? .value, restyle ? .restyle : .value)
         }
         return out
     }
 
-    private static func _refresh(_ field: Field, text: String?, restyle: Bool) {
+    private static func _resized(_ old: [String: PDFValue], _ new: [String: PDFValue], _ store: PDFStore) -> Bool {
+        guard old["Rect"] != new["Rect"], let before = store.resolve(old["Rect"]).rect?.standardized,
+              let after = store.resolve(new["Rect"]).rect?.standardized else { return false }
+        return abs(before.width - after.width) > 0.01 || abs(before.height - after.height) > 0.01
+    }
+
+    private static func _redrawn(_ old: PDFValue?, _ new: PDFValue?, _ store: PDFStore) -> Bool {
+        let flags = [old, new].map { Field.Flags(rawValue: store.resolve($0).int ?? 0).intersection(.drawn) }
+        return flags[0] != flags[1]
+    }
+
+    static func buildStates(_ widget: Annot, on name: String) {
+        let field = widget.field
+        let store = field.store
+        guard let kind = field.kind, field.isButton,
+              let checked = _form(widget, field: field, kind: kind, on: true, into: store),
+              let cleared = _form(widget, field: field, kind: kind, on: false, into: store) else { return }
+        let pressed = _pressed(widget) ? (
+            _form(widget, field: field, kind: kind, on: true, down: true, into: store) ?? checked,
+            _form(widget, field: field, kind: kind, on: false, down: true, into: store) ?? cleared
+        ) : (checked, cleared)
+        widget["AP"] = .dict(["N": .dict([name: checked, Field.off: cleared]), "D": .dict([name: pressed.0, Field.off: pressed.1])])
+        if widget.state != name, widget.state != Field.off { widget.state = field.value?.name == name ? name : Field.off }
+    }
+
+    private static func _pressed(_ widget: Annot) -> Bool {
+        let mk = widget.store.dict(widget.dict["MK"])
+        return !(widget.store.resolve(mk["BG"]).numbers ?? []).isEmpty || mk["AC"] != nil
+    }
+
+    private static func _refresh(_ field: Field, text: String?, redraw: Redraw) {
         guard let kind = field.kind else { return }
         let store = field.store
+        let restyle = redraw == .restyle
         for widget in field.widgets {
             let missing = store.dict(widget.dict["AP"])["N"] == nil
             switch kind {
             case .text, .combo, .list:
+                if redraw == .value, _splice(widget, field: field, kind: kind, text: text) { continue }
                 if let form = _form(widget, field: field, kind: kind, text: text, into: store) { widget.setAppearance(form) }
             case .checkbox, .radio:
                 guard missing || restyle || widget.onState == nil else { continue }
-                let on = widget.onState ?? _onName(widget, field: field)
-                guard let checked = _form(widget, field: field, kind: kind, on: true, into: store),
-                      let cleared = _form(widget, field: field, kind: kind, on: false, into: store) else { continue }
-                widget["AP"] = .dict(["N": .dict([on: checked, Field.off: cleared])])
-                if widget.state != on, widget.state != Field.off { widget.state = field.value?.name == on ? on : Field.off }
+                buildStates(widget, on: widget.onState ?? _onName(widget, field: field))
             case .push:
                 guard missing || restyle && store.dict(widget.dict["MK"])["I"] == nil,
                       let form = _form(widget, field: field, kind: kind, into: store) else { continue }
-                widget.setAppearance(form)
+                let down = _pressed(widget) ? _form(widget, field: field, kind: kind, down: true, into: store) ?? form : form
+                widget["AP"] = .dict(["N": form, "D": down])
             case .signature:
-                guard missing, let form = _form(widget, field: field, kind: kind, into: store) else { continue }
+                guard missing || restyle && field.value == nil,
+                      let form = _form(widget, field: field, kind: kind, into: store) else { continue }
                 widget.setAppearance(form)
             }
         }
@@ -111,32 +158,83 @@ enum FieldAppearance {
         kind: FieldKind,
         text: String? = nil,
         on: Bool = false,
+        down: Bool = false,
         into store: PDFStore
     ) -> PDFValue? {
         let size = widget.rect.size
         guard size.width > 0, size.height > 0 else { return nil }
-        if store === field.store { field.doc.addFont(DefaultAppearance(widget.defaultAppearance ?? field.defaultAppearance).font) }
-        let content = _content(widget, field: field, kind: kind, text: text, on: on)
-        let style = Style(widget, field: field, showing: content.texts)
-        let round = kind == .radio
+        if store === field.store {
+            field.doc.addFont(widget.look.font)
+            if field.isButton { field.doc.addFont(dingbat) }
+        }
+        let content = _content(widget, field: field, kind: kind, text: text, on: on, down: down)
+        let style = Style(widget, field: field, down: down, showing: content.texts)
         var canvas = Canvas(store: store, source: field.store)
         canvas.add("q")
         if style.turn != 0 { canvas.add("\(style.transform.operands) cm") }
-        canvas.frame(style, round: round)
-        switch content {
-        case let .line(text): canvas.text(style.line(text, align: style.alignment), style: style, marked: true)
-        case let .caption(text): canvas.text(style.line(text, align: 1), style: style, marked: false)
-        case let .lines(text): canvas.text(style.lines(text), style: style, marked: true)
-        case let .comb(text, cells): canvas.text(style.comb(text, cells: cells), style: style, marked: true)
-        case let .list(options, selected, top): canvas.text(style.list(options, selected: selected, top: top), style: style, marked: true)
-        case .check: canvas.check(style, round: round)
-        case .empty: break
-        }
+        canvas.frame(style)
+        canvas.draw(content, kind: kind, style: style)
         canvas.add("Q")
         return canvas.form(size)
     }
 
-    private static func _content(_ widget: Annot, field: Field, kind: FieldKind, text: String?, on: Bool) -> Content {
+    private static func _splice(_ widget: Annot, field: Field, kind: FieldKind, text: String?) -> Bool {
+        let store = field.store
+        let content = _content(widget, field: field, kind: kind, text: text, on: false, down: false)
+        let style = Style(widget, field: field, showing: content.texts)
+        var appearance = store.dict(widget.dict["AP"])
+        guard case .stream = store.resolve(appearance["N"]) else { return false }
+        var spliced = false
+        field.doc.addFont(widget.look.font)
+        for key in ["N", "D", "R"] {
+            guard case let .stream(info, _) = store.resolve(appearance[key]), let data = try? store.decoded(appearance[key]) else { continue }
+            let bytes = [UInt8](data)
+            guard let ops = try? ContentStream.ops(Data(bytes)) else { continue }
+            let range = _marked(ops)
+            let outside = ops.filter { op in range.map { !$0.contains(op.range.lowerBound) } ?? true }
+            let used = Set(outside.filter { $0.name == "Do" }.compactMap { $0.operands.first?.name })
+            var resources = store.dict(info["Resources"])
+            let forms = store.dict(resources["XObject"]).filter { used.contains($0.key) }
+            resources["XObject"] = forms.isEmpty ? nil : .dict(forms)
+            var canvas = Canvas(store: store, source: store, taken: Set(forms.keys))
+            canvas.draw(content, kind: kind, style: style)
+            for (category, entries) in canvas.resources {
+                resources[category] = .dict(store.dict(resources[category]).merging(entries) { old, _ in old })
+            }
+            let section = Data(canvas.ops.utf8)
+            let joined = if let range {
+                Data(bytes[..<range.lowerBound]) + section + Data(bytes[range.upperBound...])
+            } else {
+                Data(bytes) + Data("\n".utf8) + section
+            }
+            var entries = info
+            for drop in ["Filter", "DecodeParms", "Length", "DL"] {
+                entries[drop] = nil
+            }
+            entries["Resources"] = .dict(resources)
+            appearance[key] = store.add(.flate(joined, entries))
+            spliced = true
+        }
+        if spliced { widget["AP"] = .dict(appearance) }
+        return spliced
+    }
+
+    private static func _marked(_ ops: [ContentOp]) -> Range<Int>? {
+        guard let start = ops.firstIndex(where: { $0.name == "BMC" && $0.operands.first?.name == "Tx" }) else { return nil }
+        var depth = 0
+        for op in ops[start...] {
+            switch op.name {
+            case "BMC", "BDC": depth += 1
+            case "EMC":
+                depth -= 1
+                if depth == 0 { return ops[start].range.lowerBound ..< op.range.upperBound }
+            default: break
+            }
+        }
+        return nil
+    }
+
+    private static func _content(_ widget: Annot, field: Field, kind: FieldKind, text: String?, on: Bool, down: Bool) -> Content {
         switch kind {
         case .list:
             return .list(field.options.map(\.display), Set(field.selection), field.topIndex)
@@ -147,18 +245,27 @@ enum FieldAppearance {
             let flags = field.flags
             var shown = text ?? field.string
             if flags.contains(.password) { shown = String(repeating: "\u{2022}", count: shown.count) }
-            if flags.contains(.multiline) { return .lines(shown) }
-            if flags.contains(.comb), flags.isDisjoint(with: [.password, .fileSelect]), let cells = field.maxLength, cells > 0 {
-                return .comb(shown, cells)
-            }
-            return .line(shown)
+            if let cells = _comb(field) { return .comb(shown, cells) }
+            return flags.contains(.multiline) ? .lines(shown) : .line(shown)
         case .push:
-            return .caption(widget.store.lookup(widget.dict["MK"], "CA").text ?? "")
+            let mk = widget.store.dict(widget.dict["MK"])
+            return .caption(widget.store.resolve(down ? mk["AC"] ?? mk["CA"] : mk["CA"]).text ?? "")
         case .checkbox, .radio:
             return on ? .check : .empty
         case .signature:
             return .empty
         }
+    }
+
+    private nonisolated static func _comb(_ field: Field) -> Int? {
+        let flags = field.flags
+        guard field.kind == .text, flags.contains(.comb), flags.isDisjoint(with: [.multiline, .password, .fileSelect]),
+              let cells = field.maxLength, cells > 0 else { return nil }
+        return cells
+    }
+
+    private nonisolated static func _shade(_ parts: [Double], _ change: (Double) -> Double) -> [Double] {
+        parts.count == 4 ? parts.prefix(3) + [1 - change(1 - parts[3])] : parts.map(change)
     }
 
     private static func _onName(_ widget: Annot, field: Field) -> String {
@@ -188,6 +295,14 @@ enum FieldAppearance {
         let runs: [Run]
         let clip: CGRect
         var highlights: [CGRect] = []
+    }
+
+    private struct Glyph {
+        let glyph: String
+        let code: UInt8?
+        let size: CGFloat
+        let at: CGPoint
+        let font: PlatformFont
     }
 
     private struct Face {
@@ -224,6 +339,10 @@ enum FieldAppearance {
             font.map { CGFloat($0.descent / 1000) } ?? base.descender / base.pointSize
         }
 
+        var cap: CGFloat {
+            base.capHeight / base.pointSize
+        }
+
         var lead: CGFloat {
             ascent - descent
         }
@@ -246,36 +365,55 @@ enum FieldAppearance {
     }
 
     private struct Style {
+        let kind: FieldKind
         let rect: CGRect
         let turn: Int
         let background: [Double]
         let border: [Double]
+        let thickness: CGFloat
         let width: CGFloat
         let edge: String
         let dash: [CGFloat]
         let appearance: DefaultAppearance
         let alignment: Int
         let caption: String?
+        let cells: Int?
         let face: Face
+        let dingbats: (name: String, ref: PDFValue)?
 
-        init(_ widget: Annot, field: Field, showing texts: [String]) {
+        init(_ widget: Annot, field: Field, down: Bool = false, showing texts: [String]) {
             let store = widget.store
             let mk = store.dict(widget.dict["MK"])
+            kind = field.kind ?? .text
             rect = widget.rect
             turn = ((store.resolve(mk["R"]).int ?? 0) / 90 * 90 % 360 + 360) % 360
-            background = store.resolve(mk["BG"]).numbers ?? []
+            let fill = store.resolve(mk["BG"]).numbers ?? []
+            background = down ? FieldAppearance._shade(fill) { $0 * 0.6 } : fill
             border = store.resolve(mk["BC"]).numbers ?? []
-            width = DefaultAppearance.paint(border) == nil ? 0 : widget.borderWidth
+            thickness = widget.borderWidth
+            width = DefaultAppearance.paint(border) == nil ? 0 : thickness
             edge = store.resolve(store.dict(widget.dict["BS"])["S"]).name ?? "S"
             dash = widget.dash
-            appearance = DefaultAppearance(widget.defaultAppearance ?? field.defaultAppearance)
-            alignment = widget.value("Q").int ?? field.quadding
+            appearance = widget.look
+            alignment = FieldAppearance.quadding(of: widget)
             caption = store.resolve(mk["CA"]).text
+            cells = FieldAppearance._comb(field)
             face = Face(appearance, field: field, showing: texts)
+            let fonts = store.dict(store.lookup(field.doc.acroForm, "DR", "Font"))
+            let name = store.lookup(fonts[appearance.font], "BaseFont").name == "ZapfDingbats" ? appearance.font : FieldAppearance.dingbat
+            dingbats = fonts[name].map { (name, $0) }
         }
 
         var box: CGRect {
             turn % 180 == 0 ? CGRect(origin: .zero, size: rect.size) : CGRect(x: 0, y: 0, width: rect.height, height: rect.width)
+        }
+
+        var code: String {
+            caption ?? kind.glyph ?? ""
+        }
+
+        var round: Bool {
+            kind == .radio && code == FieldKind.radio.glyph
         }
 
         var transform: CGAffineTransform {
@@ -287,7 +425,7 @@ enum FieldAppearance {
             }
         }
 
-        func content(round: Bool = false) -> CGRect {
+        func content() -> CGRect {
             guard width > 0 else { return box }
             if round { return box.insetBy(dx: width, dy: width) }
             return switch edge {
@@ -297,80 +435,113 @@ enum FieldAppearance {
             }
         }
 
-        var listSize: CGFloat {
-            appearance.size > 0 ? appearance.size : 12
+        var area: CGRect {
+            let pad = min(thickness * 2, box.width / 2, box.height / 2)
+            return box.insetBy(dx: pad, dy: pad)
         }
 
         func lineSize(_ text: String) -> CGFloat {
+            _fit(text, in: area)
+        }
+
+        private func _fit(_ text: String, in area: CGRect) -> CGFloat {
             if appearance.size > 0 { return appearance.size }
-            let size = max(4, min(12, box.height - 4))
-            let wide = face.width(text) * size
-            let room = content().insetBy(dx: 2, dy: 2).width
-            return wide > room && wide > 0 ? max(4, size * room / wide) : size
+            let start = max(area.height, FieldAppearance.least)
+            let wide = face.width(text) * start
+            var size = wide > area.width && wide > 0 ? start * area.width / wide : start
+            while (face.cap - face.descent) * size > area.height, size > FieldAppearance.least {
+                size -= start * 0.01
+            }
+            return max(size, FieldAppearance.least)
         }
 
         func linesSize(_ text: String) -> CGFloat {
             if appearance.size > 0 { return appearance.size }
-            let area = content().insetBy(dx: 2, dy: 2)
+            let area = area
             var size: CGFloat = 12
-            while size > 4, CGFloat(_wrap(text, width: area.width, size: size).count) * face.lead * size > area.height {
-                size -= 0.5
+            while size > FieldAppearance.least, CGFloat(_wrap(text, width: area.width, size: size).count) * face.lead * size > area.height {
+                size -= 0.12
             }
-            return size
+            return max(size, FieldAppearance.least)
         }
 
-        func line(_ text: String, align: Int) -> Layout {
-            let inner = content()
-            let size = lineSize(text)
-            let area = inner.insetBy(dx: 2, dy: 0)
-            let wide = face.width(text) * size
-            let x = align == 1 ? area.midX - wide / 2 : align == 2 ? area.maxX - wide : area.minX
+        func listSize(_ options: [String], room: CGFloat) -> CGFloat {
+            if appearance.size > 0 { return appearance.size }
+            let wide = options.map(face.width).max() ?? 0
+            return wide * 12 > room && wide > 0 ? max(FieldAppearance.least, 12 * room / wide) : 12
+        }
+
+        func line(_ text: String, align: Int, clip: CGRect) -> Layout {
+            let area = area
+            let size = _fit(text, in: area)
+            let x = _x(face.width(text) * size, align: align, in: area)
             return Layout(
                 size: size,
-                runs: text.isEmpty ? [] : [Run(text: text, at: CGPoint(x: x, y: _middle(inner, size: size)))],
-                clip: inner
+                runs: text.isEmpty ? [] : [Run(text: text, at: CGPoint(x: x, y: _middle(area, size: size)))],
+                clip: clip
             )
         }
 
         func lines(_ text: String) -> Layout {
-            let inner = content()
-            let area = inner.insetBy(dx: 2, dy: 2)
+            var area = area
             let size = linesSize(text)
+            let lead = face.lead * size
+            if lead > area.height { area = area.insetBy(dx: 0, dy: (area.height - lead) / 2) }
             let top = area.maxY - face.ascent * size
             let runs = _wrap(text, width: area.width, size: size).enumerated().compactMap { index, line -> Run? in
                 guard !line.isEmpty else { return nil }
-                let wide = face.width(line) * size
-                let x = alignment == 1 ? area.midX - wide / 2 : alignment == 2 ? area.maxX - wide : area.minX
-                return Run(text: line, at: CGPoint(x: x, y: top - CGFloat(index) * face.lead * size))
+                let x = _x(face.width(line) * size, align: alignment, in: area)
+                return Run(text: line, at: CGPoint(x: x, y: top - CGFloat(index) * lead))
             }
-            return Layout(size: size, runs: runs, clip: inner)
+            return Layout(size: size, runs: runs, clip: box)
         }
 
         func comb(_ text: String, cells: Int) -> Layout {
-            let inner = content()
-            let size = appearance.size > 0 ? appearance.size : max(4, min(12, box.height - 4))
+            let area = area
             let cell = box.width / CGFloat(cells)
-            let y = _middle(inner, size: size)
-            let runs = text.prefix(cells).enumerated().map { index, character in
-                let glyph = String(character)
-                return Run(text: glyph, at: CGPoint(x: box.minX + cell * (CGFloat(index) + 0.5) - face.width(glyph) * size / 2, y: y))
+            let size = _fit("W", in: CGRect(x: box.minX, y: area.minY, width: cell, height: area.height).insetBy(dx: 1, dy: 1))
+            let glyphs = text.prefix(cells).map(String.init)
+            let spare = cells - glyphs.count
+            let offset = alignment == 2 ? spare : alignment == 1 ? spare / 2 : 0
+            let y = _middle(area, size: size)
+            let runs = glyphs.enumerated().map { index, glyph in
+                Run(text: glyph, at: CGPoint(x: box.minX + cell * (CGFloat(offset + index) + 0.5) - face.width(glyph) * size / 2, y: y))
             }
-            return Layout(size: size, runs: runs, clip: inner)
+            return Layout(size: size, runs: runs, clip: box)
         }
 
         func list(_ options: [String], selected: Set<Int>, top: Int) -> Layout {
-            let inner = content().insetBy(dx: 1, dy: 1)
-            let size = listSize
-            let line = ceil(face.lead * size)
+            let inner = width > 0 ? content() : box.insetBy(dx: 1, dy: 1)
+            let size = listSize(options, room: inner.width - 2)
+            let room = inner.insetBy(dx: 1, dy: 0)
+            let line = face.lead * size
             var runs: [Run] = []
             var highlights: [CGRect] = []
             for (row, option) in options.enumerated().dropFirst(top) {
                 let y = inner.maxY - CGFloat(row - top + 1) * line
                 guard y + line > inner.minY else { break }
                 if selected.contains(row) { highlights.append(CGRect(x: inner.minX, y: y, width: inner.width, height: line)) }
-                if !option.isEmpty { runs.append(Run(text: option, at: CGPoint(x: inner.minX + 1, y: y - face.descent * size))) }
+                guard !option.isEmpty else { continue }
+                let x = _x(face.width(option) * size, align: alignment, in: room)
+                runs.append(Run(text: option, at: CGPoint(x: x, y: y - face.descent * size)))
             }
             return Layout(size: size, runs: runs, clip: inner, highlights: highlights)
+        }
+
+        func glyph() -> Glyph? {
+            let code = code
+            let byte = code.utf8.count == 1 ? code.utf8.first : nil
+            let glyph = byte.flatMap { FontResource.text($0, base: "ZapfDingbats") } ?? code
+            let base = FontResolver.font(named: "ZapfDingbats", size: 12) ?? face.base
+            let bounds = CTLineGetBoundsWithOptions(FreeTextLayout.line(glyph, font: base, color: .black), .useGlyphPathBounds)
+            guard bounds.width > 0, bounds.height > 0 else { return nil }
+            let side = 0.8 * (min(box.width, box.height) - 2)
+            let spot = kind == .radio ? CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side) : content()
+            let fill: CGFloat = kind == .radio ? 1 : 0.8
+            let size = appearance.size > 0 ? appearance.size : 12 * min(spot.width / bounds.width, spot.height / bounds.height) * fill
+            let scale = size / 12
+            let at = CGPoint(x: spot.midX - bounds.midX * scale, y: spot.midY - bounds.midY * scale)
+            return Glyph(glyph: glyph, code: byte, size: size, at: at, font: base.resized(size))
         }
 
         func draw(_ runs: [Run], size: CGFloat, in context: CGContext) {
@@ -383,23 +554,18 @@ enum FieldAppearance {
             }
         }
 
-        func check(in context: CGContext, round: Bool) {
-            let inner = content(round: round)
-            let code = caption ?? (round ? "l" : "4")
-            let glyph = code.utf8.count == 1 ? code.utf8.first.flatMap { FontResource.text($0, base: "ZapfDingbats") } ?? code : code
-            let base = FontResolver.font(named: "ZapfDingbats", size: 12) ?? face.base
-            let color = appearance.color.platform
-            let bounds = CTLineGetBoundsWithOptions(FreeTextLayout.line(glyph, font: base, color: color), .useGlyphPathBounds)
-            guard bounds.width > 0, bounds.height > 0 else { return }
-            let size = appearance.size > 0 ? appearance.size : 12 * min(inner.width / bounds.width, inner.height / bounds.height) * 0.8
-            let scale = size / 12
+        func draw(_ mark: Glyph, in context: CGContext) {
             context.textMatrix = .identity
-            context.textPosition = CGPoint(x: inner.midX - bounds.midX * scale, y: inner.midY - bounds.midY * scale)
-            CTLineDraw(FreeTextLayout.line(glyph, font: base.resized(size), color: color), context)
+            context.textPosition = mark.at
+            CTLineDraw(FreeTextLayout.line(mark.glyph, font: mark.font, color: appearance.color.platform), context)
         }
 
-        private func _middle(_ inner: CGRect, size: CGFloat) -> CGFloat {
-            inner.midY - (face.ascent + face.descent) * size / 2
+        private func _x(_ wide: CGFloat, align: Int, in area: CGRect) -> CGFloat {
+            align == 1 ? area.midX - wide / 2 : align == 2 ? area.maxX - wide : area.minX
+        }
+
+        private func _middle(_ area: CGRect, size: CGFloat) -> CGFloat {
+            area.midY - (face.cap + face.descent) * size / 2
         }
 
         private func _wrap(_ text: String, width limit: CGFloat, size: CGFloat) -> [String] {
@@ -432,20 +598,41 @@ enum FieldAppearance {
     private struct Canvas {
         let store: PDFStore
         let source: PDFStore
-        private var ops: [String] = []
-        private var resources: [String: [String: PDFValue]] = [:]
+        private let taken: Set<String>
+        private var lines: [String] = []
+        private(set) var resources: [String: [String: PDFValue]] = [:]
 
-        init(store: PDFStore, source: PDFStore) {
+        init(store: PDFStore, source: PDFStore, taken: Set<String> = []) {
             self.store = store
             self.source = source
+            self.taken = taken
+        }
+
+        var ops: String {
+            lines.joined(separator: "\n")
         }
 
         mutating func add(_ op: String) {
-            ops.append(op)
+            lines.append(op)
         }
 
-        mutating func frame(_ style: Style, round: Bool) {
+        mutating func draw(_ content: Content, kind: FieldKind, style: Style) {
+            switch content {
+            case let .line(text):
+                let clip = kind == .combo ? style.box.insetBy(dx: 2, dy: 1) : style.box
+                self.text(style.line(text, align: style.alignment, clip: clip), style: style, marked: true)
+            case let .caption(text): self.text(style.line(text, align: 1, clip: style.box), style: style, marked: false)
+            case let .lines(text): self.text(style.lines(text), style: style, marked: true)
+            case let .comb(text, cells): self.text(style.comb(text, cells: cells), style: style, marked: true)
+            case let .list(options, selected, top): text(style.list(options, selected: selected, top: top), style: style, marked: true)
+            case .check: check(style)
+            case .empty: break
+            }
+        }
+
+        mutating func frame(_ style: Style) {
             let box = style.box
+            let round = style.round
             if let fill = DefaultAppearance.paint(style.background) {
                 add(fill)
                 if round { _path(CGPath(ellipseIn: box, transform: nil)) } else { add("\(Self._rect(box)) re") }
@@ -463,12 +650,18 @@ enum FieldAppearance {
             } else {
                 if style.edge == "D" { add(String(decoding: PDFValue.numbers(style.dash).serialized, as: UTF8.self) + " 0 d") }
                 add("\(Self._rect(line)) re")
+                if let cells = style.cells, cells > 1, !["B", "I"].contains(style.edge) {
+                    for cell in 1 ..< cells {
+                        let x = box.minX + box.width * CGFloat(cell) / CGFloat(cells)
+                        add("\(Self._xy(CGPoint(x: x, y: box.minY))) m \(Self._xy(CGPoint(x: x, y: box.maxY))) l")
+                    }
+                }
             }
             add("S")
             guard !round, style.edge == "B" || style.edge == "I" else { return }
             let light: [Double] = style.edge == "B" ? [1] : [0.5]
-            let half = style.background.map { $0 * 0.5 }
-            let shade = DefaultAppearance.paint(half) == nil ? [0.5] : half
+            let shade = DefaultAppearance.paint(style.background) == nil
+                ? [0.5] : FieldAppearance._shade(style.background) { max(0, $0 - 0.25) }
             let dark = style.edge == "B" ? shade : [0.75]
             let o = box.insetBy(dx: width, dy: width)
             let i = o.insetBy(dx: width, dy: width)
@@ -519,12 +712,22 @@ enum FieldAppearance {
             if marked { add("EMC") }
         }
 
-        mutating func check(_ style: Style, round: Bool) {
-            _place(CGRect(origin: .zero, size: style.box.size)) { style.check(in: $0, round: round) }
+        mutating func check(_ style: Style) {
+            guard let mark = style.glyph() else { return }
+            guard let code = mark.code, let font = style.dingbats else {
+                return _place(CGRect(origin: .zero, size: style.box.size)) { style.draw(mark, in: $0) }
+            }
+            resources["Font", default: [:]][font.name] = store === source ? font.ref : store.copy(font.ref, from: source)
+            add("BT")
+            add("\(String(decoding: PDFValue.name(font.name).serialized, as: UTF8.self)) \(PDFValue.format(mark.size)) Tf")
+            add(DefaultAppearance.paint(style.appearance.components) ?? "0 g")
+            add("\(Self._xy(mark.at)) Td")
+            add(String(decoding: PDFValue.string(Data([code])).serialized, as: UTF8.self) + " Tj")
+            add("ET")
         }
 
         func form(_ size: CGSize) -> PDFValue {
-            store.add(.flate(Data(ops.joined(separator: "\n").utf8), [
+            store.add(.flate(Data(ops.utf8), [
                 "Type": .name("XObject"), "Subtype": .name("Form"), "BBox": .rect(CGRect(origin: .zero, size: size)),
                 "Resources": .dict(resources.mapValues { .dict($0) })
             ]))
@@ -532,7 +735,7 @@ enum FieldAppearance {
 
         private mutating func _place(_ rect: CGRect, draw: (CGContext) -> Void) {
             guard let form = Appearance.form(rect, in: store, draw: draw) else { return }
-            let name = "Fm\(resources["XObject"]?.count ?? 0)"
+            let name = taken.union(resources["XObject", default: [:]].keys).unused(from: 0) { "Fm\($0)" }
             resources["XObject", default: [:]][name] = form
             add("/\(name) Do")
         }
@@ -550,7 +753,7 @@ enum FieldAppearance {
                 default: break
                 }
             }
-            ops += parts
+            lines += parts
         }
 
         private static func _xy(_ point: CGPoint) -> String {

@@ -1,58 +1,86 @@
 import SwiftUI
-import Vision
-
-enum DatePresets {
-    static let key = "PDFEditor.forms.dateFormat"
-
-    static var format: String {
-        get { UserDefaults.standard.string(forKey: key) ?? formats()[0] }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
-    }
-
-    static func formats(locale: Locale = .current) -> [String] {
-        [DateFormatter.Style.long, .medium, .short].map { style in
-            let formatter = DateFormatter()
-            formatter.locale = locale
-            formatter.dateStyle = style
-            formatter.timeStyle = .none
-            return formatter.dateFormat
-        }
-    }
-
-    static func string(_ date: Date, format: String, locale: Locale = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.dateFormat = format
-        return formatter.string(from: date)
-    }
-}
 
 enum FormsTool: CaseIterable, Identifiable {
-    case text, signature, date, checkmark, cross, image
+    case fill, push, checkbox, radio, text, list, combo, signature
 
     var id: Self {
         self
     }
 
+    var kind: FieldKind? {
+        switch self {
+        case .fill: nil
+        case .push: .push
+        case .checkbox: .checkbox
+        case .radio: .radio
+        case .text: .text
+        case .list: .list
+        case .combo: .combo
+        case .signature: .signature
+        }
+    }
+
     var title: String {
         switch self {
-        case .text: String(localized: "Text")
-        case .signature: String(localized: "Signature")
-        case .date: String(localized: "Date")
-        case .checkmark: String(localized: "Checkmark")
-        case .cross: String(localized: "Cross")
-        case .image: String(localized: "Image")
+        case .fill: String(localized: "Fill")
+        case .push: String(localized: "Push Button")
+        case .checkbox: String(localized: "Check Box")
+        case .radio: String(localized: "Radio Button")
+        case .text: String(localized: "Text Field")
+        case .list: String(localized: "List Box")
+        case .combo: String(localized: "Combo Box")
+        case .signature: String(localized: "Signature Field")
         }
     }
 
     var symbol: String {
         switch self {
+        case .fill: "hand.point.up.left"
+        case .push: "capsule.inset.filled"
+        case .checkbox: "checkmark.square"
+        case .radio: "circle.inset.filled"
         case .text: "character.textbox"
+        case .list: "list.bullet"
+        case .combo: "chevron.up.chevron.down"
         case .signature: "signature"
-        case .date: "calendar"
-        case .checkmark: "checkmark"
-        case .cross: "xmark"
-        case .image: "photo"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .fill: String(localized: "Fill in form fields")
+        case .push: String(localized: "Add a push button")
+        case .checkbox: String(localized: "Add a check box")
+        case .radio: String(localized: "Add a radio button")
+        case .text: String(localized: "Add a text field")
+        case .list: String(localized: "Add a list box")
+        case .combo: String(localized: "Add a combo box")
+        case .signature: String(localized: "Add a signature field")
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .fill: Platform.tip(
+                click: String(localized: "Click a field to fill it in. Press Tab to go to the next field."),
+                tap: String(localized: "Tap a field to fill it in. Press Tab to go to the next field.")
+            )
+        case .push: String(localized: "Drag to draw a button. Choose its action in the field properties.")
+        case .checkbox: Platform.tip(
+                click: String(localized: "Click to place a check box or drag to size it."),
+                tap: String(localized: "Tap to place a check box or drag to size it.")
+            )
+        case .radio: Platform.tip(
+                click: String(localized: "Click to place a radio button. Select a button first to add to its group."),
+                tap: String(localized: "Tap to place a radio button. Select a button first to add to its group.")
+            )
+        case .text: Platform.tip(
+                click: String(localized: "Drag to draw a text field or click to place one."),
+                tap: String(localized: "Drag to draw a text field or tap to place one.")
+            )
+        case .list: String(localized: "Drag to draw a list box. Add its choices in the field properties.")
+        case .combo: String(localized: "Drag to draw a combo box. Add its choices in the field properties.")
+        case .signature: String(localized: "Drag to draw a signature field. Sign it with \(FormsTool.fill.title).")
         }
     }
 }
@@ -61,129 +89,118 @@ enum FormsTool: CaseIterable, Identifiable {
 final class FormsSession: ObservableObject, EditorSession {
     static let mode = EditorMode.forms
     unowned let editor: DocumentEditor
-    let text = TextBoxTool(.formText, settings: .shared)
-    let date = TextBoxTool(.date, settings: .shared)
-    let checkmark = MarkTool(.checkmark)
-    let cross = MarkTool(.cross)
-    let image = ImageTool()
-    let anchor = PopoverAnchor()
+    let fill = FillTool()
+    private let fields: [FieldKind: FieldTool]
+    private var confirmed = false
 
     init(editor: DocumentEditor) {
         self.editor = editor
+        fields = Dictionary(uniqueKeysWithValues: FormsTool.allCases.compactMap(\.kind).map { ($0, FieldTool($0)) })
     }
 
     func page(_ tool: FormsTool) -> PageTool? {
-        switch tool {
-        case .text: text
-        case .signature: editor.tool as? SignatureTool
-        case .date: date
-        case .checkmark: checkmark
-        case .cross: cross
-        case .image: image
-        }
+        guard let kind = tool.kind else { return fill }
+        return fields[kind]
     }
 
     func select(_ tool: FormsTool) {
-        if tool == .signature {
-            if editor.mode != Self.mode { editor.choose(Self.mode) }
-            SignatureList.present(editor: editor, from: anchor)
-        } else if let page = page(tool) {
-            editor.use(page, in: Self.mode)
-        }
-    }
-}
-
-@MainActor
-final class MarkTool: PageTool {
-    static let names = Set(Mark.allCases.map(\.rawValue))
-
-    let mark: Mark
-
-    init(_ mark: Mark) {
-        self.mark = mark
+        if tool == .radio { fields[.radio]?.group = Self.group(of: editor.pointer.selected) }
+        if let page = page(tool) { editor.use(page, in: Self.mode) }
     }
 
-    var cursor: Cursor {
-        .crosshair
+    static func group(of widget: Annot?) -> Field? {
+        guard let widget, widget.isWidget else { return nil }
+        let field = widget.field
+        return field.kind == .radio && field.num != widget.num ? field : nil
     }
 
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        editor.formFiller.end(editor: editor)
-        let page = hit.page
-        if let existing = Self.mark(at: hit.point, on: page) {
-            return editor.remove([existing], name: String(localized: "Delete"))
-        }
-        let rect = Self.rect(around: hit.point, on: page)
-        guard let added = AnnotationArt.stamp(mark, rect: rect, icon: mark.rawValue, in: editor.doc, author: AnnotateSettings.shared.author)
-        else { return }
-        editor.add([added], to: page, name: mark == .checkmark ? String(localized: "Checkmark") : String(localized: "Cross"))
+    var group: Field? {
+        fields[.radio]?.group
     }
 
-    func drag(_ hit: PageHit, editor: DocumentEditor) {}
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {}
-
-    static func mark(at point: CGPoint, on page: Page) -> Annot? {
-        let probe = CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)
-        return page.annots.last { $0.subtype == "Stamp" && names.contains($0.icon ?? "") && $0.rect.intersects(probe) }
+    static var clearTitle: String {
+        String(localized: "Clear Form…")
     }
 
-    static func rect(around point: CGPoint, on page: Page) -> CGRect {
-        let area = CGRect(x: point.x - 15, y: point.y - 15, width: 30, height: 30).intersection(page.cropBox)
-        let found = boxes(in: area, on: page).filter { $0.contains(point) }.min { $0.width * $0.height < $1.width * $1.height }
-        let box = found ?? CGRect(x: point.x - 7.5, y: point.y - 7.5, width: 15, height: 15)
-        return box.integral.insetBy(dx: -0.5, dy: -0.5)
+    var canClear: Bool {
+        !editor.doc.fields.isEmpty
     }
 
-    static func boxes(in area: CGRect, on page: Page, scale: CGFloat = 4) -> [CGRect] {
-        guard !area.isEmpty, let source = CGPDFDocument.open(page.standalone())?.page(at: 1) else { return [] }
-        let width = Int(area.width * scale), height = Int(area.height * scale)
-        guard let context = CGContext.paper(width: width, height: height) else { return [] }
-        context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: -area.minX, y: -area.minY)
-        context.drawPDFPage(source)
-        guard let image = context.makeImage() else { return [] }
-        let request = VNDetectRectanglesRequest()
-        request.maximumObservations = 5
-        request.minimumAspectRatio = 0.8
-        request.maximumAspectRatio = 1.0
-        try? VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).map { observation in
-            let box = observation.boundingBox
-            return CGRect(
-                x: area.minX + box.minX * area.width,
-                y: area.minY + box.minY * area.height,
-                width: box.width * area.width,
-                height: box.height * area.height
-            )
-        }
-    }
-}
-
-@MainActor
-final class ImageTool: PageTool {
-    var cursor: Cursor {
-        .crosshair
-    }
-
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        editor.formFiller.end(editor: editor)
-    }
-
-    func drag(_ hit: PageHit, editor: DocumentEditor) {}
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {
+    func clear() {
         Task {
-            let message = String(localized: "Choose an image to insert in a page.")
-            let spot = CGRect(origin: hit.point, size: .zero)
-            guard let image = await ImagePicker.image(message: message, editor: editor, at: spot, page: hit.index)?.bitmap else { return }
-            Self.place(image, at: hit.point, page: hit.index, editor: editor)
+            guard await Confirm.ask(
+                String(localized: "Do you really want to reset the form?"),
+                action: String(localized: "Reset"),
+                on: editor.presenter
+            ) else { return }
+            editor.formFiller.reset(editor: editor)
         }
     }
 
-    static func place(_ image: CGImage, at point: CGPoint, page index: Int, editor: DocumentEditor) {
-        guard let page = editor.doc.page(at: index),
-              let annot = ImageStamp.annotation(image, in: editor.doc, author: AnnotateSettings.shared.author) else { return }
-        StampTool.place(annot, at: point, on: page, editor: editor, name: String(localized: "Insert Image"))
+    func permits(then retry: (@MainActor () -> Void)? = nil, otherwise cancel: (@MainActor () -> Void)? = nil) -> Bool {
+        let doc = editor.doc
+        guard !doc.hasXFA else {
+            Platform.beep()
+            cancel?()
+            return false
+        }
+        guard !confirmed, doc.isSigned else { return true }
+        Task {
+            guard await DigitalSigning.confirmBreaking(doc, on: editor.presenter) else {
+                cancel?()
+                return
+            }
+            confirmed = true
+            retry?()
+        }
+        return false
+    }
+
+    func change(
+        _ widget: Annot,
+        name: String = FieldAuthoring.changeName,
+        _ edit: @escaping @MainActor () -> Void,
+        done: @escaping @MainActor (Bool) -> Void = { _ in }
+    ) {
+        guard !widget.isFrozen else {
+            Platform.beep()
+            return done(false)
+        }
+        guard permits(then: { [weak self] in self?.change(widget, name: name, edit, done: done) }, otherwise: { done(false) }) else { return }
+        editor.perform(name, edit)
+        done(true)
+    }
+}
+
+@MainActor
+enum FormsPane {
+    case tool(FormsTool)
+    case field(Annot)
+    case pointer
+    case fields
+
+    init?(_ editor: DocumentEditor) {
+        if let tool = editor.session(FormsSession.self).tool {
+            self = .tool(tool)
+        } else if editor.tool === editor.pointer {
+            let selection = editor.pointer.selection
+            if selection.count > 1 {
+                self = .fields
+            } else if let widget = selection.first, widget.page != nil {
+                self = .field(widget)
+            } else {
+                self = .pointer
+            }
+        } else {
+            return nil
+        }
+    }
+
+    var title: String? {
+        switch self {
+        case let .tool(tool): tool.title
+        case let .field(widget): widget.field.kind.flatMap { kind in FormsTool.allCases.first { $0.kind == kind } }?.title
+        case .pointer, .fields: nil
+        }
     }
 }

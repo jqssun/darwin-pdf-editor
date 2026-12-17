@@ -1,12 +1,10 @@
 import SwiftUI
 
 enum EditorMode: CaseIterable, Identifiable {
-    case annotate
-    case edit
+    case annotations
+    case contents
     case forms
-    case scan
     case measure
-    case pages
 
     var id: Self {
         self
@@ -14,34 +12,28 @@ enum EditorMode: CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .annotate: String(localized: "Annotate")
-        case .edit: String(localized: "Edit")
+        case .annotations: String(localized: "Annotations")
+        case .contents: String(localized: "Contents")
         case .forms: String(localized: "Forms")
-        case .scan: String(localized: "Scan")
         case .measure: String(localized: "Measure")
-        case .pages: String(localized: "Pages")
         }
     }
 
     var symbol: String {
         switch self {
-        case .annotate: "highlighter"
-        case .edit: "pencil"
+        case .annotations: "highlighter"
+        case .contents: "pencil"
         case .forms: "list.bullet.rectangle"
-        case .scan: "doc.viewfinder"
         case .measure: "ruler"
-        case .pages: "doc.on.doc"
         }
     }
 
     var help: String {
         switch self {
-        case .annotate: String(localized: "Annotation tools")
-        case .edit: String(localized: "Edit tools")
+        case .annotations: String(localized: "Annotation tools")
+        case .contents: String(localized: "Content tools")
         case .forms: String(localized: "Form tools")
-        case .scan: String(localized: "Scan tools")
         case .measure: String(localized: "Measure tools")
-        case .pages: String(localized: "Page tools")
         }
     }
 }
@@ -53,19 +45,23 @@ struct ModeToolbar: View {
     var format: (@MainActor @Sendable () -> Void)?
 
     var body: some View {
-        if let mode = sheet ? .pages : editor.mode {
+        if sheet || editor.showsTools {
             ToolStrip {
                 if compact, !sheet {
                     ToolButton(ToolbarEntry.selection.title, symbol: ToolbarEntry.selection.symbol, selected: editor.tool === editor.marquee) {
                         editor.toggleMarquee()
                     }
+                    Divider()
                 }
             } content: {
-                ModeTools(editor: editor, mode: mode)
+                if sheet { PageButtons(editor: editor) } else { ModeTools(editor: editor) }
             } trailing: {
-                if compact { UndoButton(undo: editor.undoManager) }
+                #if os(iOS)
+                Divider()
+                UndoButton(undo: editor.undoManager)
+                #endif
             }
-            .environment(\.showFormat, compact && editor.hasOptions ? format : nil)
+            .environment(\.format, compact ? format.map { FormatAction(shown: editor.hasOptions, open: $0) } : nil)
             .modifier(_Icons(on: compact))
         }
     }
@@ -84,10 +80,6 @@ private struct _Icons: ViewModifier {
 }
 
 struct ToolStrip<Leading: View, Content: View, Trailing: View>: View {
-    private static var spacing: CGFloat {
-        12
-    }
-
     private static var inset: EdgeInsets {
         EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
     }
@@ -115,7 +107,7 @@ struct ToolStrip<Leading: View, Content: View, Trailing: View>: View {
 
     #if os(macOS)
     private var _row: some View {
-        _Flow(spacing: Self.spacing, lineSpacing: 6, inset: Self.inset) {
+        _Flow(spacing: ToolButton.spacing, lineSpacing: 6, inset: Self.inset) {
             leading
             content
             trailing
@@ -124,13 +116,19 @@ struct ToolStrip<Leading: View, Content: View, Trailing: View>: View {
     #else
     private var _row: some View {
         HStack(spacing: 0) {
-            leading.padding(.leading, Self.inset.leading)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Self.spacing) { content }
-                    .padding(Self.inset)
-                    .frame(maxHeight: .infinity)
+            leading.padding(.leading, Self.inset.leading).padding(.vertical, Self.inset.top)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: ToolButton.spacing) { content }
+                        .padding(Self.inset)
+                        .frame(maxHeight: .infinity)
+                }
+                .onPreferenceChange(_Selected.self) { id in
+                    guard let id else { return }
+                    withAnimation { proxy.scrollTo(id) }
+                }
             }
-            trailing.padding(.trailing, Self.inset.trailing)
+            trailing.padding(.trailing, Self.inset.trailing).padding(.vertical, Self.inset.top)
         }
         .dynamicTypeSize(...DynamicTypeSize.large)
     }
@@ -156,12 +154,25 @@ private struct UndoButton: View {
     }
 }
 
+struct FormatAction {
+    let shown: Bool
+    let open: @MainActor @Sendable () -> Void
+}
+
 private struct _FormatKey: EnvironmentKey {
-    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+    static let defaultValue: FormatAction? = nil
+}
+
+private struct _Selected: PreferenceKey {
+    static let defaultValue: String? = nil
+
+    static func reduce(value: inout String?, nextValue: () -> String?) {
+        value = value ?? nextValue()
+    }
 }
 
 extension EnvironmentValues {
-    var showFormat: (@MainActor @Sendable () -> Void)? {
+    var format: FormatAction? {
         get { self[_FormatKey.self] }
         set { self[_FormatKey.self] = newValue }
     }
@@ -222,30 +233,35 @@ private struct _Flow: SwiftUI.Layout {
 
 private struct ModeTools: View {
     @ObservedObject var editor: DocumentEditor
-    let mode: EditorMode
 
     var body: some View {
-        switch mode {
-        case .annotate: AnnotateToolbar(editor: editor)
-        case .edit: EditToolbar(editor: editor, session: editor.session(EditSession.self))
+        switch editor.mode {
+        case .annotations: AnnotationsToolbar(editor: editor)
+        case .contents: ContentsToolbar(editor: editor, session: editor.session(ContentsSession.self))
         case .forms: FormsToolbar(editor: editor, session: editor.session(FormsSession.self))
-        case .scan: ScanToolbar(editor: editor, session: editor.session(ScanSession.self))
         case .measure: MeasureToolbar(editor: editor, session: editor.session(MeasureSession.self))
-        case .pages: PageButtons(editor: editor, session: editor.session(PagesSession.self))
         }
     }
 }
 
 extension DocumentEditor {
     var hasOptions: Bool {
-        switch mode {
-        case .annotate: AnnotatePane(self) != nil
-        case .edit: session(EditSession.self).tool != nil
-        case .forms: session(FormsSession.self).tool?.hasOptions == true
-        case .scan: session(ScanSession.self).tool != nil
+        guard showsTools else { return false }
+        return switch mode {
+        case .annotations: AnnotationsPane(self) != nil
+        case .contents: session(ContentsSession.self).tool != nil
+        case .forms: FormsPane(self) != nil
         case .measure: true
-        case .pages: session(PagesSession.self).tool != nil
-        case nil: false
+        }
+    }
+
+    var optionsTitle: String? {
+        guard hasOptions else { return nil }
+        return switch mode {
+        case .annotations: AnnotationsPane(self)?.title
+        case .contents: session(ContentsSession.self).tool?.title
+        case .forms: FormsPane(self)?.title
+        case .measure: session(MeasureSession.self).tool?.title ?? EditorMode.measure.title
         }
     }
 }
@@ -257,13 +273,10 @@ struct ModeOptions: View {
     var body: some View {
         Group {
             switch editor.mode {
-            case .annotate: AnnotateOptions(editor: editor, revision: revision)
-            case .edit: EditOptions(editor: editor, session: editor.session(EditSession.self))
-            case .forms: FormsOptions(editor: editor, session: editor.session(FormsSession.self))
-            case .scan: ScanOptions(editor: editor, session: editor.session(ScanSession.self))
-            case .measure: MeasureOptions(editor: editor, session: editor.session(MeasureSession.self))
-            case .pages: PagesOptions(editor: editor, session: editor.session(PagesSession.self))
-            case nil: EmptyView()
+            case .annotations: AnnotationsOptions(editor: editor, revision: revision)
+            case .contents: Section { ContentsOptions(editor: editor, session: editor.session(ContentsSession.self)) }
+            case .measure: Section { MeasureOptions(editor: editor, session: editor.session(MeasureSession.self)) }
+            case .forms: FormsOptions(editor: editor)
             }
         }
         .onReceive(editor.pageChanged) { _ in revision &+= 1 }
@@ -271,36 +284,88 @@ struct ModeOptions: View {
 }
 
 struct ToolButton: View {
-    private let title: String
-    private let symbol: String
-    private let selected: Bool
-    private let toggle: () -> Void
-
-    init(_ title: some StringProtocol, symbol: String, selected: Bool, toggle: @escaping () -> Void) {
-        self.title = String(title)
-        self.symbol = symbol
-        self.selected = selected
-        self.toggle = toggle
+    static var spacing: CGFloat {
+        12
     }
 
-    @Environment(\.showFormat) private var format
+    private let title: String
+    private let symbol: String
+    private let help: String?
+    private let role: ButtonRole?
+    private let selected: Bool?
+    private let action: () -> Void
+
+    init(_ title: some StringProtocol, symbol: String, help: String? = nil, role: ButtonRole? = nil, action: @escaping () -> Void) {
+        self.title = String(title)
+        self.symbol = symbol
+        self.help = help
+        self.role = role
+        selected = nil
+        self.action = action
+    }
+
+    init(_ title: some StringProtocol, symbol: String, help: String? = nil, selected: Bool, toggle: @escaping () -> Void) {
+        self.title = String(title)
+        self.symbol = symbol
+        self.help = help
+        role = nil
+        self.selected = selected
+        action = toggle
+    }
+
+    @Environment(\.format) private var format
 
     var body: some View {
         HStack(spacing: 4) {
-            Toggle(isOn: Binding(get: { selected }, set: { _ in toggle() })) {
-                Label(title, systemImage: symbol)
-            }
-            .toggleStyle(.button)
-            .buttonStyle(.borderless)
-            .help(title)
-            if selected, let format {
-                Button(action: format) {
-                    Label(InspectorTab.format.title, systemImage: "slider.horizontal.3")
+            _control.help(help ?? title)
+            if selected == true, let format, format.shown {
+                Button(action: format.open) {
+                    Label(String(localized: "\(title) Options"), systemImage: ToolbarEntry.format.symbol)
                 }
-                .buttonStyle(.borderless)
                 .labelStyle(.iconOnly)
             }
         }
+        .buttonStyle(.borderless)
+        .id(title)
+        .preference(key: _Selected.self, value: selected == true ? title : nil)
+    }
+
+    @ViewBuilder private var _control: some View {
+        if let selected {
+            Toggle(isOn: Binding(get: { selected }, set: { on in
+                action()
+                if on { format?.open() }
+            })) { _label }
+                .toggleStyle(.button)
+        } else {
+            Button(role: role, action: action) { _label }
+        }
+    }
+
+    private var _label: some View {
+        Label(title, systemImage: symbol)
+    }
+}
+
+struct ToolMenu: View {
+    private let title: String
+    private let symbol: String
+    private let nodes: @MainActor () -> [MenuNode]
+
+    init(_ title: String, symbol: String, nodes: @escaping @MainActor () -> [MenuNode]) {
+        self.title = title
+        self.symbol = symbol
+        self.nodes = nodes
+    }
+
+    var body: some View {
+        Menu {
+            MenuNodes(nodes: nodes())
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .fixedSize()
+        .help(title)
     }
 }
 

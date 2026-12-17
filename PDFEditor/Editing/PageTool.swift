@@ -8,6 +8,10 @@ struct PageHit {
     let zoom: CGFloat
     let event: PointerEvent
 
+    func moved(to point: CGPoint) -> PageHit {
+        PageHit(page: page, index: index, point: point, zoom: zoom, event: event)
+    }
+
     func annotation(where match: (Annot) -> Bool) -> Annot? {
         let slack = (event.isTouch ? 12 : 4) / zoom
         return page.annots.reversed().first {
@@ -124,6 +128,12 @@ extension PageTool {
     func pressure(_ event: PointerEvent) {}
 
     func deactivate(editor: DocumentEditor) {}
+
+    func leave(_ key: KeyCommand, editor: DocumentEditor) -> Bool {
+        guard key == .cancel else { return false }
+        editor.use(editor.pointer)
+        return true
+    }
 }
 
 @MainActor
@@ -136,6 +146,7 @@ protocol PageHosting: AnyObject {
     var fitWidthZoom: CGFloat? { get }
     func point(of event: PointerEvent, on page: Int) -> CGPoint?
     func windowPoint(_ point: CGPoint, on page: Int) -> CGPoint?
+    func viewRect(_ rect: CGRect, page: Int) -> CGRect?
     func visibleRect(on page: Int) -> CGRect?
     func host(_ view: PlatformView, over rect: CGRect, page: Int)
     func unhost(_ view: PlatformView, refocus: Bool)

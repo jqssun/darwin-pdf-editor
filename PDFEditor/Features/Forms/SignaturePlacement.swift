@@ -11,16 +11,8 @@ enum SignaturePlacement {
     }
 
     static func annotation(for signature: any Signature, in rect: CGRect, doc: Doc) -> Annot? {
-        let image = signature is ImageSignature
-        let annot = AnnotationArt.stamp(
-            signature,
-            rect: rect,
-            icon: image ? nil : "Signature",
-            in: doc,
-            author: AnnotateSettings.shared.author
-        )
+        let annot = AnnotationArt.stamp(signature, rect: rect, icon: "Signature", in: doc, author: AnnotationsSettings.shared.author)
         annot?.isSignature = true
-        if image { annot?.intent = ImageStamp.intent }
         return annot
     }
 
@@ -37,8 +29,9 @@ enum SignaturePlacement {
 
     static func fill(_ widget: Annot, with added: Annot, editor: DocumentEditor) {
         guard let page = widget.page else { return }
+        added.widget = widget
         let name = String(localized: "Add Signature")
-        editor.fill(name) {
+        editor.perform(name) {
             editor.replace(signatures(in: widget), with: [added], on: page, name: name)
             widget.field.locked.forEach { $0.flags.insert(.readOnly) }
         }
@@ -48,42 +41,13 @@ enum SignaturePlacement {
         let removed = signatures(in: widget)
         guard !removed.isEmpty else { return }
         let name = String(localized: "Clear")
-        editor.fill(name) {
+        editor.perform(name) {
             editor.remove(removed, name: name)
             widget.field.locked.forEach { $0.flags.remove(.readOnly) }
         }
     }
 
     static func signatures(in widget: Annot) -> [Annot] {
-        let bounds = widget.rect
-        return widget.page?.annots.filter { $0.isSignature && bounds.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) } ?? []
+        widget.page?.annots.filter { $0.isSignature && $0.widget == widget } ?? []
     }
-}
-
-@MainActor
-final class SignatureTool: PageTool {
-    let signature: any Signature
-
-    init(_ signature: any Signature) {
-        self.signature = signature
-    }
-
-    var cursor: Cursor {
-        .crosshair
-    }
-
-    func begin(_ hit: PageHit, editor: DocumentEditor) {
-        if let widget = hit.page.annots
-            .last(where: { $0.isWidget && $0.isVisible && $0.field.kind == .signature && $0.rect.contains(hit.point) })
-        {
-            SignaturePlacement.place(signature, into: widget, editor: editor)
-        } else {
-            SignaturePlacement.place(signature, at: hit.point, page: hit.index, editor: editor)
-        }
-        editor.use(editor.pointer)
-    }
-
-    func drag(_ hit: PageHit, editor: DocumentEditor) {}
-
-    func end(_ hit: PageHit, editor: DocumentEditor) {}
 }

@@ -129,7 +129,7 @@ final class TouchState: NSObject, UIGestureRecognizerDelegate, UIContextMenuInte
         if let end = selection.handle(at: down.location) { return (.handle(end: end), true) }
         let locks = acting && pencil
         guard let hit = view.hit(down) else { return (.tap(nil), locks) }
-        let contact = TouchHit(hit, acts: !acting || pencil || !stylus)
+        let contact = TouchHit(hit, acts: !acting || pencil || !stylus, editor: editor)
         if TouchAnnotation.grabs(contact, editor: editor) { return (.annotation(contact), true) }
         let grabs = !editor.pointing && contact.acts && editor.tool.grabs(hit, editor: editor)
         return (grabs ? .tool(contact) : .tap(contact), locks)

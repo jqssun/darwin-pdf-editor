@@ -28,6 +28,10 @@ enum MainMenu {
         _Standard.save
     }
 
+    static var modes: [MenuNode] {
+        EditorMode.allCases.map { .command($0.title, #selector(ReaderController.chooseMode(_:)), tag: $0.tag, symbol: $0.symbol) }
+    }
+
     private static var _file: [MenuNode] {
         [.command(String(localized: "New"), _Standard.new, key: "n")]
             + ScanCommands.nodes
@@ -84,9 +88,9 @@ enum MainMenu {
                 ViewCommands.zoomToSelection,
                 .divider
             ]
-            + EditorMode.allCases.map { .command($0.title, #selector(reader.chooseMode(_:)), tag: $0.tag) }
+            + modes
             + [
-                .command(String(localized: "Hide Tools"), #selector(reader.hideTools(_:))),
+                .command(String(localized: "Hide Tools"), #selector(reader.toggleTools(_:))),
                 .divider,
                 .command(
                     String(localized: "Show Inspector"),
@@ -94,6 +98,7 @@ enum MainMenu {
                     key: MenuKey("i", [.command, .control]),
                     symbol: "info.circle"
                 ),
+                .command(String(localized: "Show Format"), #selector(reader.toggleFormatShown(_:)), symbol: ToolbarEntry.format.symbol),
                 .divider,
                 ViewCommands.theme
             ]
@@ -102,11 +107,7 @@ enum MainMenu {
     private static var _tools: [MenuNode] {
         ViewCommands.tools
             + EditorMode.allCases.map { .submenu($0.title, validate: $0.action, $0.nodes) }
-            + [
-                .divider,
-                AnnotateMenu.arrange,
-                .divider
-            ]
+            + [.divider, AnnotationsMenu.arrange, .divider]
             + BookmarkCommands.nodes
     }
 }
@@ -272,24 +273,20 @@ private enum _Standard {
 private extension EditorMode {
     var action: Selector {
         switch self {
-        case .annotate: #selector(ReaderController.annotate(_:))
-        case .edit: #selector(ReaderController.editTool(_:))
+        case .annotations: #selector(ReaderController.annotationsTool(_:))
+        case .contents: #selector(ReaderController.contentsTool(_:))
         case .forms: #selector(ReaderController.formsTool(_:))
-        case .scan: #selector(ReaderController.scanTool(_:))
         case .measure: #selector(ReaderController.measureTool(_:))
-        case .pages: #selector(ReaderController.pagesTool(_:))
         }
     }
 
     @MainActor
     var nodes: [MenuNode] {
         switch self {
-        case .annotate: AnnotateMenu.nodes
-        case .edit: EditMenu.nodes
+        case .annotations: AnnotationsMenu.nodes
+        case .contents: ContentsMenu.nodes
         case .forms: FormsMenu.nodes
-        case .scan: ScanMenu.nodes
         case .measure: MeasureMenu.nodes
-        case .pages: PagesMenu.nodes
         }
     }
 }

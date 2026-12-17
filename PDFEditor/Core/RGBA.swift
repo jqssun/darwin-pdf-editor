@@ -20,6 +20,22 @@ struct RGBA: Codable, Hashable {
         self.a = a / 255
     }
 
+    init?(pdf parts: [Double], alpha: Double = 1) {
+        let c = parts.map { Swift.max(0, Swift.min(1, $0)) }
+        let rgb: (Double, Double, Double)? = switch c.count {
+        case 1: (c[0], c[0], c[0])
+        case 3: (c[0], c[1], c[2])
+        case 4: ((1 - c[0]) * (1 - c[3]), (1 - c[1]) * (1 - c[3]), (1 - c[2]) * (1 - c[3]))
+        default: nil
+        }
+        guard let rgb else { return nil }
+        self.init(rgb.0 * 255, rgb.1 * 255, rgb.2 * 255, alpha * 255)
+    }
+
+    var pdf: PDFValue? {
+        visible ? .array([.real(r), .real(g), .real(b)]) : nil
+    }
+
     var cg: CGColor {
         CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [r, g, b, a]) ?? CGColor(gray: 0, alpha: a)
     }

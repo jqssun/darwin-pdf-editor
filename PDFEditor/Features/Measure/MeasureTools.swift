@@ -97,15 +97,29 @@ final class PolyTool: VertexTool {
 
     private static func _hints(_ kind: MeasureKind) -> Hints {
         kind == .area
-            ? Hints(
-                start: "Click on any vertex of the shape you are measuring.",
-                next: "Click the next vertex.",
-                end: "Click Complete to calculate the area."
+            ? Platform.tip(
+                click: Hints(
+                    start: "Click on any vertex of the shape you are measuring.",
+                    next: "Click the next vertex.",
+                    end: "Click Complete to calculate the area."
+                ),
+                tap: Hints(
+                    start: "Tap any vertex of the shape you are measuring.",
+                    next: "Tap the next vertex.",
+                    end: "Tap Complete to calculate the area."
+                )
             )
-            : Hints(
-                start: "Click the starting point of the path.",
-                next: "Click the next point.",
-                end: "Click Complete to finish the path."
+            : Platform.tip(
+                click: Hints(
+                    start: "Click the starting point of the path.",
+                    next: "Click the next point.",
+                    end: "Click Complete to finish the path."
+                ),
+                tap: Hints(
+                    start: "Tap the starting point of the path.",
+                    next: "Tap the next point.",
+                    end: "Tap Complete to finish the path."
+                )
             )
     }
 }

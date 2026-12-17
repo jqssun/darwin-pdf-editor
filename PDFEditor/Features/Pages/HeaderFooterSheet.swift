@@ -2,18 +2,21 @@ import SwiftUI
 
 @MainActor
 enum HeaderFooterMenu {
-    static var feed: MenuNode {
-        .feed(String(localized: "Header and Footer")) { owner in
-            guard let model = ReaderController.of(owner)?.model, let editor = model.editor else { return [] }
-            return _nodes(editor, current: model.currentPage)
-        }
+    static let symbol = "rectangle.portrait.topthird.inset.filled"
+
+    static var title: String {
+        String(localized: "Header and Footer")
     }
 
-    private static func _nodes(_ editor: DocumentEditor, current: Int) -> [MenuNode] {
-        let session = editor.session(PagesSession.self)
-        let numbers = session.has(HeaderFooter.Mode.numbers.marks), bates = session.has(HeaderFooter.Mode.bates.marks)
-        let texts = session.has(HeaderFooter.Mode.text.marks)
-        let open = { (mode: HeaderFooter.Mode) in HeaderFooterSheet.present(mode, editor: editor, current: current) }
+    static var feed: MenuNode {
+        .feed(title) { owner in ReaderController.of(owner)?.model.editor.map(nodes) ?? [] }
+    }
+
+    static func nodes(_ editor: DocumentEditor) -> [MenuNode] {
+        let marks = editor.session(HeaderFooterMarks.self)
+        let numbers = marks.has(HeaderFooter.Mode.numbers.marks), bates = marks.has(HeaderFooter.Mode.bates.marks)
+        let texts = marks.has(HeaderFooter.Mode.text.marks)
+        let open = { (mode: HeaderFooter.Mode) in HeaderFooterSheet.present(mode, editor: editor, current: editor.model?.currentPage ?? 0) }
         return [
             .action(numbers ? String(localized: "Edit Page Numbers…") : String(localized: "Add Page Numbers…")) { open(.numbers) },
             .action(bates ? String(localized: "Edit Bates Numbers…") : String(localized: "Add Bates Numbers…")) { open(.bates) },
@@ -61,9 +64,9 @@ struct HeaderFooterSheet: View {
         self.editor = editor
         self.current = current
         self.close = close
-        let session = editor.session(PagesSession.self)
-        texts = session.has(HeaderFooter.Mode.text.marks)
-        title = switch (mode, session.has(mode.marks)) {
+        let marks = editor.session(HeaderFooterMarks.self)
+        texts = marks.has(HeaderFooter.Mode.text.marks)
+        title = switch (mode, marks.has(mode.marks)) {
         case (.text, true): String(localized: "Edit Text")
         case (.text, false): String(localized: "Add Text")
         case (_, true): String(localized: "Edit Page Numbers")

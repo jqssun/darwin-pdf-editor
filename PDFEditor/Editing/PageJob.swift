@@ -131,12 +131,13 @@ struct PageRangePicker: View {
             .pickerStyle(.menu)
             #endif
             .labelsHidden()
-            HStack {
-                StepperField(value: $from, range: 1 ... max(count, 1), format: .number)
-                Text("to")
-                StepperField(value: $to, range: 1 ... max(count, 1), format: .number)
+            if range == .custom {
+                HStack {
+                    StepperField(value: $from, range: 1 ... max(count, 1), format: .number)
+                    Text("to")
+                    StepperField(value: $to, range: 1 ... max(count, 1), format: .number)
+                }
             }
-            .disabled(range != .custom)
         }
     }
 }

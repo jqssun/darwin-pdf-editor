@@ -222,34 +222,3 @@ final class ImageSignature: NSObject, Signature {
         context.restoreGState()
     }
 }
-
-enum Mark: String, Art, CaseIterable {
-    case checkmark = "Checkmark"
-    case cross = "Cross"
-
-    func draw(in rect: CGRect, context: CGContext) {
-        let side = min(rect.width, rect.height)
-        let box = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side).insetBy(
-            dx: side * 0.15,
-            dy: side * 0.15
-        )
-        context.saveGState()
-        context.setStrokeColor(PlatformColor.black.cgColor)
-        context.setLineWidth(max(1, side * 0.12))
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        switch self {
-        case .checkmark:
-            context.move(to: CGPoint(x: box.minX, y: box.minY + box.height * 0.5))
-            context.addLine(to: CGPoint(x: box.minX + box.width * 0.38, y: box.minY + box.height * 0.1))
-            context.addLine(to: CGPoint(x: box.maxX, y: box.maxY))
-        case .cross:
-            context.move(to: CGPoint(x: box.minX, y: box.minY))
-            context.addLine(to: CGPoint(x: box.maxX, y: box.maxY))
-            context.move(to: CGPoint(x: box.minX, y: box.maxY))
-            context.addLine(to: CGPoint(x: box.maxX, y: box.minY))
-        }
-        context.strokePath()
-        context.restoreGState()
-    }
-}

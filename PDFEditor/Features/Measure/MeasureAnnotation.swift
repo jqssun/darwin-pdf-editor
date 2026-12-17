@@ -69,7 +69,7 @@ enum MeasureArt {
     }
 
     static func make(_ kind: MeasureKind, _ points: [CGPoint], in doc: Doc) -> Annot {
-        let annot = Annot.make(kind.subtype, rect: CGRect(bounding: points), in: doc, author: AnnotateSettings.shared.author)
+        let annot = Annot.make(kind.subtype, rect: CGRect(bounding: points), in: doc, author: AnnotationsSettings.shared.author)
         annot.intent = kind.intent
         annot.stroke = kind.tint
         annot.setBorder(width: kind.width)
@@ -155,10 +155,12 @@ enum MeasureArt {
             case .perimeter: format.length(perimeter(annot.vertices))
             }
         }
-        if let frame = _figure(annot)?.frame { annot.rect = frame }
+        guard let figure = _figure(annot) else { return }
+        annot.rect = figure.frame
+        annot["CP"] = figure.inline ? nil : .name("Top")
     }
 
-    private static func _figure(_ annot: Annot) -> (frame: CGRect, draw: (CGContext) -> Void)? {
+    private static func _figure(_ annot: Annot) -> (frame: CGRect, draw: (CGContext) -> Void, inline: Bool)? {
         guard let kind = MeasureKind(annot) else { return nil }
         // missing c falls back to tool tint
         let stroke = annot.stroke ?? kind.tint
@@ -175,7 +177,7 @@ enum MeasureArt {
                 stroke: stroke,
                 fill: annot.fill
             )
-            return (figure.frame, figure.draw)
+            return (figure.frame, figure.draw, figure.inline)
         }
         let figure = Contour(
             vertices: annot.vertices,
@@ -187,7 +189,7 @@ enum MeasureArt {
             stroke: stroke,
             fill: kind == .area ? annot.fill : nil
         )
-        return (figure.frame, figure.draw)
+        return (figure.frame, figure.draw, true)
     }
 }
 
@@ -266,7 +268,7 @@ private struct Dimension {
         6 * width
     }
 
-    private var inline: Bool {
+    var inline: Bool {
         guard let caption else { return true }
         return length - (4 * width + caption.width) > 2 * arrow
     }

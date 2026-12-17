@@ -90,19 +90,20 @@ struct TouchRouter {
         let pointer = editor.pointer
         let found = touch.target
         if hit.event.clickCount > 1, found?.subtype != "Widget" { return false }
-        let forms = _forms(found, at: hit, actions: actions)
-        if forms > 1 { return true }
         guard let found else {
             if actions { pointer.tap(hit, target: nil, editor: editor) }
-            guard !pointer.selection.isEmpty else { return forms > 0 }
+            guard !pointer.selection.isEmpty else { return false }
             pointer.deselect(editor: editor)
             return true
         }
-        if actions, found.subtype == "Link" { pointer.tap(hit, target: found, editor: editor) }
+        let control = found.isWidget && editor.mode != .forms
+        if actions, found.subtype == "Link" || control { pointer.tap(hit, target: found, editor: editor) }
         if !pointer.selection.contains(found) { pointer.deselect(editor: editor) }
         switch found.subtype {
         case "Link":
             return actions
+        case "Widget" where control:
+            return true
         case "Text", "Caret":
             pointer.note(found, editor: editor)
         default:
@@ -133,21 +134,6 @@ struct TouchRouter {
         return true
     }
 
-    private func _forms(_ found: Annot?, at hit: PageHit, actions: Bool) -> Int {
-        let filler = editor.formFiller
-        guard let found, found.subtype == "Widget" else {
-            guard filler.focused != nil else { return 0 }
-            filler.end(editor: editor)
-            return 1
-        }
-        if actions {
-            editor.pointer.tap(hit, target: found, editor: editor)
-        } else {
-            filler.activate(found, editor: editor, actions: false)
-        }
-        return 2
-    }
-
     private func _double(_ touch: TouchHit) -> Bool {
         let pointer = editor.pointer
         let moving = TouchAnnotation.moves(pointer.selection)
@@ -158,8 +144,7 @@ struct TouchRouter {
     }
 
     private func _edit(_ free: Annot, at hit: PageHit) {
-        let inside = PageHit(page: hit.page, index: hit.index, point: hit.point.clamped(in: free.rect), zoom: hit.zoom, event: hit.event)
-        editor.pointer.edit(at: inside, editor: editor)
+        editor.pointer.edit(at: hit.moved(to: hit.point.clamped(in: free.rect)), editor: editor)
     }
 }
 
@@ -179,6 +164,8 @@ extension EraserTool: InkTool {}
 extension ShapeTool: ShapingTool {}
 
 extension DistanceTool: ShapingTool {}
+
+extension FieldTool: ShapingTool {}
 
 extension RedactTool: ActionTool {}
 
@@ -224,6 +211,19 @@ extension TextBoxTool: WaitingTool {
 
 extension NoteTool: WaitingTool {}
 
+extension FillTool {
+    func route(_ touch: TouchHit, editor: DocumentEditor) -> TapRoute {
+        guard !touch.double else { return .ignore }
+        let hit = touch.hit
+        guard let box = touch.target?.rect, !box.contains(hit.point) else { return .tool(_click(hit, editor: editor)) }
+        return .tool(_click(hit.moved(to: CGPoint(x: box.midX, y: box.midY)), editor: editor))
+    }
+
+    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
+        false
+    }
+}
+
 extension StampTool {
     func route(_ touch: TouchHit, editor: DocumentEditor) -> TapRoute {
         touch.double ? .common : .shortTap(_click(touch.hit, editor: editor))
@@ -258,25 +258,17 @@ extension InlineTool {
     }
 }
 
-extension SignatureTool: WaitingTool {
+extension PressTool {
     func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
         false
     }
 }
+
+extension SignatureTool: WaitingTool {}
 
 extension MarkTool: WaitingTool {
     func route(_ touch: TouchHit, editor: DocumentEditor) -> TapRoute {
         touch.double ? .common : .wait(_click(touch.hit, editor: editor))
-    }
-
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        false
-    }
-}
-
-extension ImageTool: WaitingTool {
-    func grabs(_ hit: PageHit, editor: DocumentEditor) -> Bool {
-        false
     }
 }
 #endif

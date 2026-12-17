@@ -17,6 +17,16 @@ enum FrameHandle: CaseIterable {
         }
     }
 
+    static func outline(_ rects: [CGRect], zoom: CGFloat, alpha: CGFloat = 1, in context: CGContext) {
+        context.saveGState()
+        context.setStrokeColor(PlatformColor.accent.withAlphaComponent(alpha).cgColor)
+        context.setLineWidth(1 / zoom)
+        context.setLineDash(phase: 0, lengths: [4 / zoom, 3 / zoom])
+        context.addRects(rects)
+        context.strokePath()
+        context.restoreGState()
+    }
+
     static func drawKnob(at point: CGPoint, from edge: CGPoint, zoom: CGFloat, in context: CGContext) {
         _style(zoom, context)
         context.strokeLineSegments(between: [edge, point])

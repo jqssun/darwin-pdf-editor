@@ -3,8 +3,18 @@ import Foundation
 @MainActor
 enum FormsMenu {
     static var nodes: [MenuNode] {
-        FormsTool.allCases.map { .command($0.title, #selector(ReaderController.formsTool(_:)), tag: $0.tag) }
-            + [.divider, .command(String(localized: "Clear Form"), #selector(ReaderController.clearForm(_:)))]
+        let tools = FormsTool.allCases
+        return tools.indices.flatMap { index in
+            let tool = tools[index]
+            let split = index > 0 && tools[index - 1].kind?.type != tool.kind?.type
+            return (split ? [.divider] : [])
+                + [MenuNode.command(tool.title, #selector(ReaderController.formsTool(_:)), tag: tool.tag)]
+                + (tool == .fill ? [_clear] : [])
+        }
+    }
+
+    private static var _clear: MenuNode {
+        .command(FormsSession.clearTitle, #selector(ReaderController.clearForm(_:)))
     }
 }
 
@@ -14,14 +24,6 @@ extension ReaderController {
     }
 
     @objc func clearForm(_ sender: Any?) {
-        guard let editor = model.editor else { return }
-        Task {
-            guard await Confirm.ask(
-                String(localized: "Do you really want to reset the form?"),
-                action: String(localized: "Reset"),
-                on: editor.presenter
-            ) else { return }
-            editor.formFiller.reset(editor: editor)
-        }
+        model.editor?.session(FormsSession.self).clear()
     }
 }

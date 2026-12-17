@@ -73,7 +73,7 @@ final class AlignmentGuides {
     private let haptic: UIFeedbackGenerator
     #endif
 
-    init?(_ selection: [Annot], on page: Page, index: Int, host: PageHosting) {
+    init?(_ selection: [Annot], on page: Page, index: Int, host: PageHosting, among: (Annot) -> Bool) {
         let union = selection.reduce(CGRect.null) { $0.union($1.rect) }
         guard !union.isNull else { return nil }
         center = CGPoint(x: union.midX, y: union.midY)
@@ -82,7 +82,7 @@ final class AlignmentGuides {
         self.index = index
         self.host = host
         swapped = page.rotation % 180 != 0
-        for annot in page.annots where annot.isManaged && !selection.contains(annot) {
+        for annot in page.annots where among(annot) && !selection.contains(annot) {
             let box = annot.rect
             guard !box.isEmpty, [box.minX, box.minY, box.width, box.height].allSatisfy(\.isFinite) else { continue }
             let mid = CGPoint(x: box.midX, y: box.midY)

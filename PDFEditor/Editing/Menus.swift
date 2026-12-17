@@ -35,6 +35,7 @@ enum MenuNode {
     case command(String, Selector, key: MenuKey? = nil, tag: Int = 0, symbol: String? = nil)
     case submenu(String, validate: Selector? = nil, enabled: Bool = true, [MenuNode])
     case feed(String, @MainActor (PlatformResponder?) -> [MenuNode])
+    case section(String, [MenuNode])
     #if os(macOS)
     case system(NSMenuItem)
     #endif
@@ -117,6 +118,8 @@ struct MenuNodes: View {
                 Menu(title) { MenuNodes(nodes: children) }.disabled(!enabled)
             case let .feed(title, build):
                 Menu(title) { MenuNodes(nodes: build(nil)) }
+            case let .section(title, children):
+                Section(title) { MenuNodes(nodes: children) }
             #if os(macOS)
             case .system:
                 EmptyView()

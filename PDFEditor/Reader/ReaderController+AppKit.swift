@@ -18,6 +18,7 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     private weak var modes: NSToolbarItemGroup?
     private weak var sheet: NSToolbarItemGroup?
     private weak var info: NSToolbarItemGroup?
+    private weak var format: NSToolbarItemGroup?
     private weak var selection: NSToolbarItemGroup?
     private weak var search: NSSearchToolbarItem?
 
@@ -44,6 +45,7 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         window.styleMask.insert(.fullSizeContentView)
         window.collectionBehavior.insert(.fullScreenPrimary)
         super.init(window: window)
+        model.presenter = window
         let toolbar = NSToolbar(identifier: "PDFEditor.reader")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -101,16 +103,18 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         sheet?.setSelected(model.contactSheet, at: 0)
         modes?.isEnabled = _canPickMode
         selection?.isEnabled = _canPickMode
+        _syncInfo()
     }
 
-    func _show(mode: EditorMode?, marquee: Bool) {
-        modes?.selectedIndex = mode?.tag ?? -1
+    func _show(mode: EditorMode, tools _: Bool, marquee: Bool) {
+        modes?.selectedIndex = mode.tag
         selection?.setSelected(marquee, at: 0)
     }
 
     private func _syncInfo() {
+        format?.setSelected(_shows(format: true), at: 0)
         guard let info else { return }
-        info.setSelected(isInspectorShown, at: 0)
+        info.setSelected(_shows(format: false), at: 0)
         info.toolTip = _infoHint
         info.subitems.first?.toolTip = info.toolTip
     }
@@ -192,6 +196,7 @@ private extension NSToolbarItem.Identifier {
     static let contactSheet = Self("PDFEditor.contactSheet")
     static let search = Self("PDFEditor.search")
     static let inspector = Self("PDFEditor.inspector")
+    static let format = Self("PDFEditor.format")
 }
 
 extension ReaderController: NSToolbarDelegate {
@@ -206,6 +211,7 @@ extension ReaderController: NSToolbarDelegate {
             .space,
             .contactSheet,
             .flexibleSpace,
+            .format,
             .inspector,
             .search
         ]
@@ -237,7 +243,7 @@ extension ReaderController: NSToolbarDelegate {
             for (item, mode) in zip(group.subitems, EditorMode.allCases) {
                 item.toolTip = mode.help
             }
-            group.selectedIndex = model.editor?.mode?.tag ?? -1
+            group.selectedIndex = model.editor?.mode.tag ?? -1
             group.isEnabled = _canPickMode
             modes = group
             return group
@@ -249,6 +255,11 @@ extension ReaderController: NSToolbarDelegate {
         case .inspector:
             let group = _toggle(id, .inspector)
             info = group
+            _syncInfo()
+            return group
+        case .format:
+            let group = _toggle(id, .format)
+            format = group
             _syncInfo()
             return group
         case .zoom:

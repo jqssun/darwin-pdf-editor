@@ -39,7 +39,7 @@ extension CGImage {
 
 extension Image {
     init(platformImage image: UIImage) {
-        self.init(uiImage: image)
+        self.init(uiImage: image.withRenderingMode(.alwaysOriginal))
     }
 }
 #endif

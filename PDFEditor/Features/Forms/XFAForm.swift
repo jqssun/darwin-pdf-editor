@@ -321,3 +321,9 @@ extension XFAForm.Notice {
         }
     }
 }
+
+extension Doc {
+    var hasXFA: Bool {
+        store.dict(acroForm)["XFA"] != nil
+    }
+}

@@ -68,7 +68,19 @@ final class DocumentBrowser: UIDocumentBrowserViewController, @preconcurrency UI
         delegate = self
         allowsDocumentCreation = true
         allowsPickingMultipleItems = UIApplication.shared.supportsMultipleScenes
-        additionalTrailingNavigationBarButtonItems = [.more(from: self) { MainMenu.browser }]
+        let title = String(localized: "More")
+        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), style: .plain, target: self, action: #selector(_more(_:)))
+        more.accessibilityLabel = title
+        if #available(iOS 16, *) {
+            more.menuRepresentation = UIAction(title: title, image: more.image) { [weak self, weak more] _ in
+                if let more { self?._more(more) }
+            }
+        }
+        additionalTrailingNavigationBarButtonItems = [more]
+    }
+
+    @objc private func _more(_ item: UIBarButtonItem) {
+        showSheet(MainMenu.browser, from: item)
     }
 
     @available(*, unavailable)

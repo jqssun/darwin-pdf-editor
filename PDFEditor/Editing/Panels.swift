@@ -31,11 +31,7 @@ final class SheetHandle {
 
 extension DocumentEditor {
     var presenter: Presenter? {
-        (host as? PlatformView)?.presenter
-    }
-
-    var model: ReaderModel? {
-        (host as? DocumentView)?.model
+        model?.presenter
     }
 }
 
@@ -59,7 +55,19 @@ extension View {
     func popoverAnchor(_ anchor: PopoverAnchor) -> some View {
         background(_AnchorView(anchor: anchor))
     }
+
+    func picked(_ on: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return padding(4)
+            .background(on ? Color.accentColor.opacity(0.12) : .clear, in: shape)
+            .overlay(shape.strokeBorder(on ? Color.accentColor : .clear, lineWidth: 2))
+            .contentShape(shape)
+            .accessibilityAddTraits(on ? .isSelected : [])
+    }
 }
+
+@MainActor
+enum FilePicker {}
 
 @MainActor
 enum ImagePicker {

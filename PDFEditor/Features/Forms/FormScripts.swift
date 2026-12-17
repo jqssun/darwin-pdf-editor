@@ -223,7 +223,7 @@ final class FormScripts {
             body()
             return _calculate()
         }
-        try? editor.fill {
+        try? editor.perform(FormFiller.fillName) {
             body()
             _calculate()
             if replay.asked { throw _Abort() }
@@ -247,9 +247,10 @@ final class FormScripts {
             calculating = false
             pending = false
         }
+        lazy var live = Set(doc.fields)
         for _ in 0 ..< 8 where pending {
             pending = false
-            for field in actions.order {
+            for field in actions.order where live.contains(field) {
                 guard let script = actions.script("C", field: field) else { continue }
                 var event = Event(name: "Calculate", target: field.name, source: source, value: field.string)
                 _run(script, &event)

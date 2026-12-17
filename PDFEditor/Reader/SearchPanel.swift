@@ -11,7 +11,9 @@ struct SearchPanel: View {
                     if search.isSearching {
                         ProgressView()
                             .controlSize(.small)
-                    } else if !model.searchMode.terms(model.query).isEmpty {
+                    } else if model.searchMode.terms(model.query).isEmpty {
+                        Text("Enter text in search field").foregroundStyle(.secondary)
+                    } else {
                         Text("No matches").foregroundStyle(.secondary)
                     }
                 } else {

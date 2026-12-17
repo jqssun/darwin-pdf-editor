@@ -5,17 +5,19 @@ import CoreGraphics
 final class TouchHit {
     let hit: PageHit
     let acts: Bool
-    private(set) lazy var target = TouchAnnotation.annotation(at: hit)
+    private let scope: (Annot) -> Bool
+    private(set) lazy var target = TouchAnnotation.annotation(at: hit, where: scope)
 
-    init(_ hit: PageHit, acts: Bool) {
+    init(_ hit: PageHit, acts: Bool, editor: DocumentEditor) {
         self.hit = hit
         self.acts = acts
+        scope = TouchAnnotation.scope(editor)
     }
 
     var double: Bool {
         guard hit.event.clickCount == 2 else { return false }
         guard let target, target.subtype == "Widget" else { return true }
-        return ![.checkbox, .radio, .push].contains(target.field.kind)
+        return target.field.kind?.actsOnRelease != true
     }
 }
 
@@ -33,17 +35,28 @@ enum TouchAnnotation {
 
     static let markups: Set = ["Highlight", "Underline", "StrikeOut", "Squiggly"]
     private static let movables: Set = [
-        "FreeText", "Square", "Circle", "Line", "Ink", "PolyLine", "Polygon", "Stamp", "Text", "FileAttachment"
+        "FreeText", "Square", "Circle", "Line", "Ink", "PolyLine", "Polygon", "Stamp", "Text", "FileAttachment", "Widget"
     ]
     private static let radius: CGFloat = 20
     private static let minimum: CGFloat = 60
 
-    static func annotation(at hit: PageHit, of types: [String]? = nil) -> Annot? {
+    static func scope(_ editor: DocumentEditor) -> (Annot) -> Bool {
+        if editor.tool is FillTool { return \.isActive }
+        let forms = editor.mode == .forms, pointing = editor.pointing
+        return { annot in
+            if annot.isWidget { return forms || pointing && annot.isActive }
+            return !annot.flags.contains(.readOnly) && (!forms || annot.subtype == "Link")
+        }
+    }
+
+    static func annotation(at hit: PageHit, of types: [String]) -> Annot? {
+        annotation(at: hit) { types.contains($0.subtype) && !$0.flags.contains(.readOnly) }
+    }
+
+    static func annotation(at hit: PageHit, where match: (Annot) -> Bool) -> Annot? {
         let candidates = hit.page.annots.compactMap { annot -> Candidate? in
-            guard annot.isVisible, !annot.flags.contains(.readOnly) else { return nil }
-            let subtype = annot.subtype
-            guard types?.contains(subtype) != false, !(subtype == "Widget" && annot.field.isReadOnly) else { return nil }
-            return Candidate(annot: annot, subtype: subtype, rect: annot.rect)
+            guard annot.isVisible, match(annot) else { return nil }
+            return Candidate(annot: annot, subtype: annot.subtype, rect: annot.rect)
         }
         for padded in [false, true] {
             var best: Candidate?
@@ -57,7 +70,7 @@ enum TouchAnnotation {
     }
 
     static func movable(_ annot: Annot) -> Bool {
-        movables.contains(annot.subtype) && !annot.flags.contains(.locked)
+        movables.contains(annot.subtype) && !annot.flags.contains(.locked) && !annot.isFrozen
     }
 
     static func moves(_ selection: [Annot]) -> Bool {

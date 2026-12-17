@@ -9,7 +9,7 @@ enum PrivateKey {
     static let widths = "Widths"
     static let stamp = "Stamp"
     static let signature = "Signature"
-    static let digital = "Digital"
+    static let widget = "Widget"
     static let rotate = "Rotate"
 
     static var prefix: String {
@@ -47,13 +47,9 @@ struct Quad: Hashable {
         self.points = points
     }
 
-    init(_ rect: CGRect) {
-        points = [
-            CGPoint(x: rect.minX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.maxY),
-            CGPoint(x: rect.minX, y: rect.maxY)
-        ]
+    init(_ rect: CGRect, turn: Int = 0) {
+        let corners = rect.corners, shift = Page.quarter(turn) / 90
+        points = Array(corners[shift...] + corners[..<shift])
     }
 
     init?(stored values: ArraySlice<Double>) {
@@ -415,6 +411,11 @@ struct Annot: Hashable, Identifiable, PrivateData {
         nonmutating set { setCustom(PrivateKey.signature, newValue ? .bool(true) : nil) }
     }
 
+    var widget: Annot? {
+        get { dict[PrivateKey.key(PrivateKey.widget)]?.ref.map { Annot(num: $0, doc: doc) } }
+        nonmutating set { setCustom(PrivateKey.widget, newValue?.ref) }
+    }
+
     var rotation: Int {
         get { ((custom(PrivateKey.rotate)?.int ?? 0) % 360 + 360) % 360 }
         nonmutating set {
@@ -424,21 +425,10 @@ struct Annot: Hashable, Identifiable, PrivateData {
     }
 
     private func _color(_ key: String, alpha: Double) -> RGBA? {
-        let parts = (value(key).numbers ?? []).map { Swift.max(0, Swift.min(1, $0)) }
-        let rgb: (Double, Double, Double)? = switch parts.count {
-        case 1: (parts[0], parts[0], parts[0])
-        case 3: (parts[0], parts[1], parts[2])
-        case 4: ((1 - parts[0]) * (1 - parts[3]), (1 - parts[1]) * (1 - parts[3]), (1 - parts[2]) * (1 - parts[3]))
-        default: nil
-        }
-        return rgb.map { RGBA($0.0 * 255, $0.1 * 255, $0.2 * 255, alpha * 255) }
+        RGBA(pdf: value(key).numbers ?? [], alpha: alpha)
     }
 
     private static func _store(_ color: RGBA?, key: String, in entries: inout [String: PDFValue]) {
-        guard let color, color.visible else {
-            entries[key] = nil
-            return
-        }
-        entries[key] = .array([.real(color.r), .real(color.g), .real(color.b)])
+        entries[key] = color?.pdf
     }
 }

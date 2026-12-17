@@ -20,7 +20,7 @@ final class ReaderContentController: UIViewController {
     private let edge = UIView()
     private lazy var span = dock.widthAnchor.constraint(equalToConstant: 0)
     private lazy var hairline = edge.widthAnchor.constraint(equalToConstant: 1)
-    private var width: CGFloat = 0
+    private(set) var width = CGFloat.infinity
 
     var isPaneShown = false {
         didSet {
@@ -36,6 +36,7 @@ final class ReaderContentController: UIViewController {
         self.model = model
         bar = UIHostingController(rootView: ModeBar(model: model, editor: nil))
         super.init(nibName: nil, bundle: nil)
+        bar.view.isHidden = true
     }
 
     @available(*, unavailable)
@@ -54,7 +55,6 @@ final class ReaderContentController: UIViewController {
         footer.contentView.addSubview(status)
         addChild(bar)
         bar.view.backgroundColor = .clear
-        bar.view.isHidden = true
         let height = bar.view.heightAnchor.constraint(equalToConstant: Self.barHeight)
         height.priority = .required - 1
         let stack = UIStackView(arrangedSubviews: [bar.view, body, footer])
@@ -96,8 +96,9 @@ final class ReaderContentController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard view.bounds.width != width else { return }
-        width = view.bounds.width
+        let room = view.bounds.inset(by: view.safeAreaInsets).width
+        guard room != width else { return }
+        width = room
         resized?(width)
     }
 

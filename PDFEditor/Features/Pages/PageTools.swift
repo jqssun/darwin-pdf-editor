@@ -126,60 +126,41 @@ struct PageTools {
 struct PageButtons: View {
     @EnvironmentObject private var model: ReaderModel
     let editor: DocumentEditor
-    @ObservedObject var session: PagesSession
 
     var body: some View {
         let tools = PageTools(model: model, editor: editor)
         Group {
-            TitledButton(String(localized: "Insert page"), symbol: "plus.rectangle.portrait") { tools.insert() }
-            TitledButton(String(localized: "Append file"), symbol: "doc.badge.plus") { tools.append() }
-            TitledButton(String(localized: "Rotate"), symbol: "arrow.clockwise") { tools.rotate(by: 90) }
+            ToolButton(String(localized: "Insert Page"), symbol: "plus.rectangle.portrait") { tools.insert() }
+            ToolButton(String(localized: "Append File"), symbol: "doc.badge.plus") { tools.append() }
+            ToolButton(String(localized: "Rotate"), symbol: "arrow.clockwise") { tools.rotate(by: 90) }
                 .disabled(!tools.canEdit)
-            TitledButton(String(localized: "Copy"), symbol: "doc.on.doc") { tools.copy() }
+            ToolButton(String(localized: "Copy"), symbol: "doc.on.doc") { tools.copy() }
                 .disabled(!tools.canEdit)
-            TitledButton(String(localized: "Paste"), symbol: "doc.on.clipboard") { tools.paste() }
+            ToolButton(String(localized: "Paste"), symbol: "doc.on.clipboard") { tools.paste() }
                 .disabled(!PageTools.canPaste)
-            TitledButton(String(localized: "Extract"), symbol: "rectangle.portrait.and.arrow.right") { tools.extract() }
+            ToolButton(String(localized: "Extract"), symbol: "rectangle.portrait.and.arrow.right") { tools.extract() }
                 .disabled(!tools.canEdit)
-            TitledButton(String(localized: "Delete"), symbol: "trash", tint: .systemRed) { tools.delete() }
+            ToolButton(String(localized: "Delete"), symbol: "trash", role: .destructive) { tools.delete() }
                 .disabled(!tools.canDelete)
-            TitledButton(String(localized: "Page Resize"), symbol: "arrow.up.left.and.arrow.down.right") {
+            ToolButton(String(localized: "Page Resize"), symbol: "arrow.up.left.and.arrow.down.right") {
                 PageResize.present(editor, current: model.currentPage)
             }
-            if !model.contactSheet {
-                ForEach(PagesTool.allCases, id: \.self) { tool in
-                    ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
-                }
+            ToolMenu(String(localized: "Page Labels"), symbol: "tag") {
+                tools.target.map { LabelCommand.nodes(at: $0, editor: editor) } ?? []
             }
+            .disabled(!tools.canEdit)
         }
-        .onReceive(NotificationCenter.default.publisher(for: Self.activated)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: activated)) { _ in
             model.objectWillChange.send()
         }
-        .alert(
-            session.notice ?? "",
-            isPresented: Binding(get: { session.notice != nil }, set: { if !$0 { session.notice = nil } })
-        ) {
-            Button("OK") { session.notice = nil }
-        }
-        if let job = session.job {
-            JobProgress(job: job)
-        }
     }
 }
 
-struct TitledButton {
-    let title: String
-    let symbol: String
-    let tint: PlatformColor?
-    let action: () -> Void
-
-    init(_ title: String, symbol: String, tint: PlatformColor? = nil, action: @escaping () -> Void) {
-        self.title = title
-        self.symbol = symbol
-        self.tint = tint
-        self.action = action
-    }
-}
+#if os(macOS)
+private let activated = NSApplication.didBecomeActiveNotification
+#else
+private let activated = UIApplication.didBecomeActiveNotification
+#endif
 
 extension Clipboard {
     func write(pages data: Data, image type: UTType) {

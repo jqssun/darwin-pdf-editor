@@ -66,9 +66,10 @@ struct ExportError: LocalizedError {
     let errorDescription: String?
 
     static var noText: Self {
-        Self(
+        let recognize = "\(EditorMode.contents.title) > \(ScanTool.recognize.title)"
+        return Self(
             errorDescription: String(
-                localized: "This document has no legible text. Try using Scan to detect and extract the text automatically."
+                localized: "This document has no legible text. Try using \(recognize) to detect and extract the text automatically."
             )
         )
     }

@@ -10,13 +10,6 @@ enum ScanCommands {
     }
 }
 
-@MainActor
-enum ScanMenu {
-    static var nodes: [MenuNode] {
-        ScanTool.allCases.map { .command($0.name, #selector(ReaderController.scanTool(_:)), tag: $0.tag) }
-    }
-}
-
 extension AppTarget {
     @objc func newFromClipboard(_ sender: Any?) {
         guard let data = ImagePDF.clipboard else { return Platform.beep() }
@@ -29,11 +22,5 @@ extension AppTarget {
             guard !urls.isEmpty, let data = ImagePDF.make(urls: urls) else { return }
             open(untitled: data)
         }
-    }
-}
-
-extension ReaderController {
-    @objc func scanTool(_ sender: Any?) {
-        model.editor?.session(ScanSession.self).select(ScanTool(tag: MenuSender.tag(of: sender)))
     }
 }

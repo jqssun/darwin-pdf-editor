@@ -7,6 +7,7 @@ final class ReaderBinding {
         let title: String
         let editing: Bool
         let sheet: Bool
+        let format: Bool
     }
 
     private weak var reader: ReaderController?
@@ -21,7 +22,8 @@ final class ReaderBinding {
         self.reader = reader
         let model = reader.model
         keep(model.objectWillChange.merge(with: model.viewportChanged).sink { [weak self] in self?._schedule() })
-        keep(model.showInspector.sink { [weak reader] in reader?._showInspector($0) })
+        keep(model.showInspector.sink { [weak reader] in reader?._inspect($0) })
+        keep(model.showOptions.sink { [weak reader] in reader?._autoFormat($0) })
         keep(model.$query.sink { [weak reader] in reader?._setQuery($0) })
         keep(model.findRequested.sink { [weak reader] in reader?._focusSearch() })
     }
@@ -46,7 +48,7 @@ final class ReaderBinding {
         guard let reader else { return }
         let model = reader.model
         reader.content.sync()
-        let chrome = _Chrome(title: model.fileName, editing: model.editor != nil, sheet: model.contactSheet)
+        let chrome = _Chrome(title: model.fileName, editing: model.editor != nil, sheet: model.contactSheet, format: model.showsFormat)
         if chrome != self.chrome {
             self.chrome = chrome
             reader._syncControls()
@@ -54,8 +56,8 @@ final class ReaderBinding {
         if model.editor !== editor {
             editor = model.editor
             editorChanges = editor.map { editor in
-                editor.$mode.combineLatest(editor.$tool).sink { [weak reader, weak editor] mode, tool in
-                    reader?._show(mode: mode, marquee: tool === editor?.marquee)
+                editor.$mode.combineLatest(editor.$showsTools, editor.$tool).sink { [weak reader, weak editor] mode, tools, tool in
+                    reader?._show(mode: mode, tools: tools, marquee: tool === editor?.marquee)
                 }
             }
             if let notice = editor?.formFiller.notice {
@@ -83,6 +85,40 @@ extension ReaderController {
         model.editor != nil && !model.contactSheet
     }
 
+    func _shows(format: Bool) -> Bool {
+        isInspectorShown && model.showsFormat == format
+    }
+
+    func _toggle(format: Bool) {
+        model.restoreInspector = nil
+        if _shows(format: format) { return _showInspector(false) }
+        model.showsFormat = format
+        _showInspector(true)
+    }
+
+    func _inspect(_ shows: Bool) {
+        model.restoreInspector = nil
+        if shows {
+            model.showsFormat = false
+            _showInspector(true)
+        } else if !model.showsFormat {
+            _showInspector(false)
+        }
+    }
+
+    func _autoFormat(_ shows: Bool) {
+        guard !model.compact else { return }
+        if shows {
+            guard !_shows(format: true) else { return }
+            model.restoreInspector = isInspectorShown
+            model.showsFormat = true
+            _showInspector(true)
+        } else if _shows(format: true), let restore = model.restoreInspector {
+            model.restoreInspector = nil
+            if restore { model.showsFormat = false } else { _showInspector(false) }
+        }
+    }
+
     func _open(_ document: PDFFileDocument, on presenter: Presenter?) {
         model.open(document.data ?? Data(), name: document.title, on: presenter, document: document, undoManager: document.undoManager)
     }
@@ -93,7 +129,7 @@ extension ReaderController {
     }
 
     var _infoHint: String {
-        isInspectorShown ? String(localized: "Hide the Inspector") : String(localized: "Show the Inspector")
+        _shows(format: false) ? String(localized: "Hide the Inspector") : String(localized: "Show the Inspector")
     }
 
     func menuState(for action: Selector, tag: Int) -> MenuState {
@@ -107,8 +143,15 @@ extension ReaderController {
             state.enabled = !model.contactSheet
         case #selector(searchMode(_:)):
             state.checked = model.searchMode.tag == tag
+        case #selector(chooseMode(_:)):
+            state.checked = model.editor?.mode.tag == tag
         case #selector(toggleInspectorShown(_:)):
-            state.title = isInspectorShown ? String(localized: "Hide Inspector") : String(localized: "Show Inspector")
+            state.title = _shows(format: false) ? String(localized: "Hide Inspector") : String(localized: "Show Inspector")
+        case #selector(toggleFormatShown(_:)):
+            state.title = _shows(format: true) ? String(localized: "Hide Format") : String(localized: "Show Format")
+            state.hidden = model.compact
+        case #selector(toggleTools(_:)):
+            state.title = model.editor?.showsTools == false ? String(localized: "Show Tools") : String(localized: "Hide Tools")
         case #selector(shape(_:)):
             state.hidden = !ShapeKind(tag: tag).isOffered
         default:
@@ -119,7 +162,7 @@ extension ReaderController {
 
     func canPerform(_ action: Selector?) -> Bool {
         switch action {
-        case #selector(toggleInspectorShown(_:)):
+        case #selector(toggleInspectorShown(_:)), #selector(toggleFormatShown(_:)):
             canToggleInspector
         case #selector(zoomIn(_:)):
             model.canZoomIn
@@ -130,12 +173,12 @@ extension ReaderController {
              #selector(showFind(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)),
              #selector(useSelectionForFind(_:)), #selector(centerSelectionInVisibleArea(_:)):
             true
-        case #selector(chooseMode(_:)), #selector(hideTools(_:)):
+        case #selector(chooseMode(_:)), #selector(toggleTools(_:)):
             !model.contactSheet
         case #selector(addBookmark(_:)):
             model.editor?.doc.canBookmark == true && !model.contactSheet
         case #selector(clearForm(_:)):
-            model.editor?.doc.fields.isEmpty == false
+            model.editor?.session(FormsSession.self).canClear == true
         case #selector(rotatePageLeft(_:)), #selector(rotatePageRight(_:)):
             model.pageTools?.canEdit == true
         default:
@@ -175,12 +218,16 @@ extension ReaderController {
         model.editor?.choose(EditorMode(tag: MenuSender.tag(of: sender)))
     }
 
-    @objc func hideTools(_ sender: Any?) {
-        model.editor?.choose(nil)
+    @objc func toggleTools(_ sender: Any?) {
+        model.editor?.toggleTools()
     }
 
     @objc func toggleInspectorShown(_ sender: Any?) {
-        isInspectorShown.toggle()
+        _toggle(format: false)
+    }
+
+    @objc func toggleFormatShown(_ sender: Any?) {
+        _toggle(format: true)
     }
 
     @objc func insertBlankPage(_ sender: Any?) {
@@ -223,6 +270,10 @@ struct ToolbarEntry {
 
     static var inspector: Self {
         Self(title: String(localized: "Inspector"), symbol: "info", action: #selector(ReaderController.toggleInspectorShown(_:)))
+    }
+
+    static var format: Self {
+        Self(title: String(localized: "Format"), symbol: "paintbrush", action: #selector(ReaderController.toggleFormatShown(_:)))
     }
 
     static var selection: Self {
