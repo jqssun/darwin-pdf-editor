@@ -78,10 +78,29 @@ final class DocumentScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func scrollClip(to origin: CGPoint) {
+        contentOffset = _clamped(CGPoint(x: origin.x * zoomScale, y: origin.y * zoomScale))
+    }
+
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+        let shown = bounds.inset(by: adjustedContentInset)
+        let target = CGPoint(
+            x: contentOffset.x + Self._shift(rect.minX, rect.maxX, into: shown.minX, shown.maxX),
+            y: contentOffset.y + Self._shift(rect.minY, rect.maxY, into: shown.minY, shown.maxY)
+        )
+        setContentOffset(_clamped(target), animated: animated)
+    }
+
+    private static func _shift(_ low: CGFloat, _ high: CGFloat, into start: CGFloat, _ end: CGFloat) -> CGFloat {
+        if low < start { return low - start }
+        if high > end { return min(high - end, low - start) }
+        return 0
+    }
+
+    private func _clamped(_ offset: CGPoint) -> CGPoint {
         let inset = adjustedContentInset
         let maxX = max(-inset.left, contentSize.width - bounds.width + inset.right)
         let maxY = max(-inset.top, contentSize.height - bounds.height + inset.bottom)
-        contentOffset = CGPoint(x: min(max(origin.x * zoomScale, -inset.left), maxX), y: min(max(origin.y * zoomScale, -inset.top), maxY))
+        return CGPoint(x: min(max(offset.x, -inset.left), maxX), y: min(max(offset.y, -inset.top), maxY))
     }
 
     func adjust(_ body: () -> Void) {

@@ -2,6 +2,7 @@
 # nix-shell -p xcodegen swiftlint swiftformat xcbeautify --run "unset LD && ./build.sh"
 
 PROJECT="PDFEditor"
+APP="Quartzsmith"
 
 xcodebuild \
   -project "$PROJECT.xcodeproj" \
@@ -12,8 +13,8 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   build | xcbeautify
 
-codesign --force --sign - ".build/DerivedData/Build/Products/Release/$PROJECT.app"
-echo "Built .build/DerivedData/Build/Products/Release/$PROJECT.app"
+codesign --force --sign - ".build/DerivedData/Build/Products/Release/$APP.app"
+echo "Built .build/DerivedData/Build/Products/Release/$APP.app"
 
 xcodebuild \
   -project "$PROJECT.xcodeproj" \
@@ -25,9 +26,9 @@ xcodebuild \
   build | xcbeautify
 
 PAYLOAD=".build/Payload"
-rm -rf "$PAYLOAD" ".build/$PROJECT.ipa"
+rm -rf "$PAYLOAD" ".build/$APP.ipa"
 mkdir -p "$PAYLOAD"
-cp -R ".build/DerivedData/Build/Products/Release-iphoneos/$PROJECT.app" "$PAYLOAD/"
-(cd .build && zip -qry "$PROJECT.ipa" Payload)
+cp -R ".build/DerivedData/Build/Products/Release-iphoneos/$APP.app" "$PAYLOAD/"
+(cd .build && zip -qry "$APP.ipa" Payload)
 rm -rf "$PAYLOAD"
-echo "Built .build/$PROJECT.ipa"
+echo "Built .build/$APP.ipa"

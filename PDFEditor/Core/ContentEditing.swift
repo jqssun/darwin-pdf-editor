@@ -4,7 +4,7 @@ import AppKit
 import UIKit
 #endif
 
-struct TextPlacement {
+struct TextPlacement: Equatable {
     var left: CGFloat
     var top: CGFloat
     var width: CGFloat?

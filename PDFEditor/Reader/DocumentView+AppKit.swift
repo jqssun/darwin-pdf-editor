@@ -213,7 +213,31 @@ extension DocumentView: NSMenuItemValidation {
         run(.selectAll)
     }
 
+    private var _undo: UndoManager? {
+        window?.firstResponder?.undoManager ?? undoManager
+    }
+
+    @objc func undo(_ sender: Any?) {
+        _undo?.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        _undo?.redo()
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if let undo = _undo {
+            switch menuItem.action {
+            case #selector(undo(_:)):
+                menuItem.title = undo.undoMenuItemTitle
+                return undo.canUndo
+            case #selector(redo(_:)):
+                menuItem.title = undo.redoMenuItemTitle
+                return undo.canRedo
+            default:
+                break
+            }
+        }
         guard let action = menuItem.action, let command = Self.edits[action] else { return true }
         return canRun(command)
     }

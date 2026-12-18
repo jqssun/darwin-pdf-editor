@@ -58,7 +58,7 @@ struct ModeToolbar: View {
             } trailing: {
                 #if os(iOS)
                 Divider()
-                UndoButton(undo: editor.undoManager)
+                UndoButton(editor: editor)
                 #endif
             }
             .environment(\.format, compact ? format.map { FormatAction(shown: editor.hasOptions, open: $0) } : nil)
@@ -136,21 +136,26 @@ struct ToolStrip<Leading: View, Content: View, Trailing: View>: View {
 }
 
 private struct UndoButton: View {
-    let undo: UndoManager
+    let editor: DocumentEditor
     @State private var able = false
 
     var body: some View {
-        Button { undo.undo() } label: {
+        Button { editor.activeUndo.undo() } label: {
             Label("Undo", systemImage: "arrow.uturn.backward")
         }
         .buttonStyle(.borderless)
         .disabled(!able)
-        .onAppear { able = undo.canUndo }
+        .onAppear(perform: _refresh)
+        .onChange(of: ObjectIdentifier(editor.tool)) { _ in _refresh() }
         .onReceive(
-            NotificationCenter.default.publisher(for: .NSUndoManagerCheckpoint, object: undo)
-                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange, object: undo))
-                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange, object: undo))
-        ) { _ in able = undo.canUndo }
+            NotificationCenter.default.publisher(for: .NSUndoManagerCheckpoint)
+                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange))
+                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange))
+        ) { _ in _refresh() }
+    }
+
+    private func _refresh() {
+        able = editor.activeUndo.canUndo
     }
 }
 

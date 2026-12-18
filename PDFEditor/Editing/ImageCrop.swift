@@ -182,8 +182,8 @@ struct CropControls: View {
             }
         }
         HStack {
-            Button("Cancel") { crop.cancel(editor: editor) }
-            Button("Done") { crop.commit(editor: editor) }
+            Button("Cancel") { crop.cancel(editor: editor) }.rowButton()
+            Button("Done") { crop.commit(editor: editor) }.rowButton()
         }
     }
 }

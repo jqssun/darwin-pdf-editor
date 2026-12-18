@@ -43,8 +43,7 @@ final class DocumentView: PlatformView {
     }
 
     override var undoManager: UndoManager? {
-        guard let editor = model?.editor else { return nil }
-        return editor.tool.undo ?? editor.undoManager
+        model?.editor?.activeUndo
     }
 
     override init(frame frameRect: CGRect) {

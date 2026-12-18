@@ -33,11 +33,11 @@ enum Redactor {
         var removed: Set<Int> = []
         func run(_ page: Page, _ rects: [CGRect], _ kind: RedactStyle, _ text: Bool) -> [CGRect]? {
             let exclusive = (drawn[page] ?? []).filter { users[$0] == 1 && !held.contains($0) }
-            let gone = _annotations(on: page, areas: rects)
+            let (gone, fields) = _annotations(on: page, areas: rects)
             removed.formUnion(gone)
             guard let content = try? PageContent(page: page),
-                  let regions = try? _redact(content, areas: rects, style: kind, text: text, exclusive: exclusive)
-            else { return gone.isEmpty ? nil : [] }
+                  let regions = try? _redact(content, areas: rects, style: kind, text: text, exclusive: exclusive, fields: fields)
+            else { return gone.isEmpty && fields.isEmpty ? nil : [] }
             let now = _drawn(page)
             for num in drawn[page] ?? [] {
                 users[num, default: 1] -= 1
@@ -76,7 +76,8 @@ enum Redactor {
         areas: [CGRect],
         style: RedactStyle,
         text: Bool,
-        exclusive: Set<Int>
+        exclusive: Set<Int>,
+        fields: [CGRect] = []
     ) throws -> [CGRect]? {
         var builder = PageBuilder(content)
         builder.exclusive = exclusive
@@ -105,8 +106,9 @@ enum Redactor {
             }
             boxes += open.map { $0.intersection(image.frame) }.filter { !$0.isNull && !$0.isEmpty }.map(\.corners)
         }
-        guard !builder.isEmpty else { return nil }
+        guard !builder.isEmpty || style == .blackout && !fields.isEmpty else { return nil }
         if vector { boxes += areas.map(\.corners) }
+        boxes += fields.map(\.corners)
         if style == .blackout { builder.appended = blackout(boxes) }
         try builder.build()
         builder.store.rewrite = true
@@ -346,17 +348,24 @@ enum Redactor {
         _scan(data, resources: own.isEmpty ? resources : own, store: store, into: &out, depth: depth)
     }
 
-    private static func _annotations(on page: Page, areas: [CGRect]) -> Set<Int> {
+    private static func _annotations(on page: Page, areas: [CGRect]) -> (gone: Set<Int>, fields: [CGRect]) {
         let doc = page.doc
         var doomed: [Annot] = []
+        var fields: [CGRect] = []
         for annot in page.annots where annot.subtype != "Popup" && areas.contains(where: { _overlaps($0, annot.rect) }) {
-            guard annot.subtype != "Widget" || areas.contains(where: { $0.insetBy(dx: -0.5, dy: -0.5).contains(annot.rect) }) else {
-                _clear(doc.field(of: annot))
+            guard annot.subtype == "Widget" else {
+                doomed.append(annot)
                 continue
             }
-            doomed.append(annot)
+            if areas.contains(where: { $0.insetBy(dx: -0.5, dy: -0.5).contains(annot.rect) }) {
+                doomed.append(annot)
+                fields.append(annot.rect)
+            } else {
+                _clear(doc.field(of: annot))
+                fields += areas.map { $0.intersection(annot.rect) }.filter { !$0.isNull && !$0.isEmpty }
+            }
         }
-        return page.delete(doomed)
+        return (page.delete(doomed), fields)
     }
 
     private static func _clear(_ field: Field) {

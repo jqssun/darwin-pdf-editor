@@ -64,6 +64,14 @@ extension View {
             .contentShape(shape)
             .accessibilityAddTraits(on ? .isSelected : [])
     }
+
+    func rowButton() -> some View {
+        #if os(iOS)
+        buttonStyle(.borderless)
+        #else
+        self
+        #endif
+    }
 }
 
 @MainActor

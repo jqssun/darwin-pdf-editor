@@ -48,8 +48,8 @@ private struct CalibrateBanner: View {
             FormTextField("Distance", text: $tool.text)
                 .onSubmit { tool.apply(editor: editor) }
             HStack {
-                Button("Apply") { tool.apply(editor: editor) }
-                Button("Cancel") { tool.restart(editor: editor) }
+                Button("Apply") { tool.apply(editor: editor) }.rowButton()
+                Button("Cancel") { tool.restart(editor: editor) }.rowButton()
             }
         case .manual:
             LabeledContent("Scale") {
@@ -61,14 +61,14 @@ private struct CalibrateBanner: View {
                 }
             }
             HStack {
-                Button("Apply") { tool.applyManual() }
-                Button("Cancel") { tool.restart(editor: editor) }
+                Button("Apply") { tool.applyManual() }.rowButton()
+                Button("Cancel") { tool.restart(editor: editor) }.rowButton()
             }
         case .done:
             Text("The scale is set: \(session.format.scaleText)").foregroundStyle(.secondary)
             HStack {
-                Button("Reset") { tool.reset(editor: editor) }
-                Button("Cancel") { editor.use(editor.pointer) }
+                Button("Reset") { tool.reset(editor: editor) }.rowButton()
+                Button("Cancel") { editor.use(editor.pointer) }.rowButton()
             }
         }
     }

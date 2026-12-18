@@ -198,8 +198,10 @@ struct VertexBanner: View {
         HStack {
             Button("Undo") { editor.undoManager.undo() }
                 .disabled(tool.placed == 0)
+                .rowButton()
             Button("Complete") { tool.complete(editor: editor) }
                 .disabled(!tool.canComplete)
+                .rowButton()
         }
     }
 }

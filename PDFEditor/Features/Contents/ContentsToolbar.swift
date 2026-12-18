@@ -59,8 +59,8 @@ private struct RotateControls: View {
 
     var body: some View {
         HStack {
-            Button { rotate(true) } label: { Label("Rotate Left", systemImage: "rotate.left") }
-            Button { rotate(false) } label: { Label("Rotate Right", systemImage: "rotate.right") }
+            Button { rotate(true) } label: { Label("Rotate Left", systemImage: "rotate.left") }.rowButton()
+            Button { rotate(false) } label: { Label("Rotate Right", systemImage: "rotate.right") }.rowButton()
         }
     }
 }

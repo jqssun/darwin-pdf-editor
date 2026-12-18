@@ -71,6 +71,10 @@ final class DocumentEditor: ObservableObject {
         doc.store
     }
 
+    var activeUndo: UndoManager {
+        tool.undo ?? undoManager
+    }
+
     func session<S: EditorState>(_ type: S.Type) -> S {
         if let found = sessions[ObjectIdentifier(type)] as? S { return found }
         let made = S(editor: self)

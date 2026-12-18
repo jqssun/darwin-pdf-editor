@@ -22,6 +22,7 @@ final class ContentTextTool: NSObject, PageTool {
     private var editing: ContentTextBox?
     private var cover: PageCover?
     private var dirty = false
+    private var opened: (text: NSAttributedString, place: TextPlacement)?
     private var gesture: Gesture?
     private var hovered: Hover?
     private var guides: (index: Int, lines: [(CGPoint, CGPoint)])?
@@ -255,7 +256,8 @@ final class ContentTextTool: NSObject, PageTool {
         guard let editing = _end() else { return }
         let text = editing.text
         let empty = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard dirty, editing.block != nil || !empty else { return }
+        guard dirty, editing.block != nil || !empty,
+              editing.place != opened?.place || text != opened?.text else { return }
         let name = editing.block == nil ? String(localized: "Add Text") : String(localized: "Edit Text")
         session.commit(on: editing.page, name: name) { _ in
             try ContentEditing.text(text, replacing: editing.block, in: editing.content, at: editing.place)
@@ -454,6 +456,7 @@ final class ContentTextTool: NSObject, PageTool {
         editing = box
         dirty = false
         _layout()
+        opened = (box.text, box.place)
         let caret = block == nil ? 0 : box.index(at: hit.point)
         _focus(focus ? caret : nil)
     }
