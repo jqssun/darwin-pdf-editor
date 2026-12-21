@@ -66,8 +66,8 @@ extension ReaderController {
             let confirmed = await Confirm.ask(
                 String(localized: "Cropping a PDF document doesn’t delete the content outside the selection."),
                 info: String(localized: """
-                The content outside the selection is hidden in \(PDFEditorApp.name), \
-                but you might be able to view it in other applications.
+                The content outside the selection is hidden in \(PDFEditorApp.name) \
+                but may still be visible in other applications.
                 """),
                 action: String(localized: "OK"),
                 suppression: ViewCommands.cropAlertKey,

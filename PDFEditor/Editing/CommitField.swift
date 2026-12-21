@@ -28,7 +28,7 @@ struct CommitField: View {
     }
 
     var body: some View {
-        FormTextField(title, text: $draft, prompt: prompt)
+        FormTextField(title, text: $draft, prompt: prompt, axis: Self._axis)
             .multilineTextAlignment(.trailing)
             .focused($focused)
             .onSubmit(_commit)
@@ -36,6 +36,12 @@ struct CommitField: View {
             .task(id: stored()) { draft = stored() }
             .onDisappear(perform: _end)
     }
+
+    #if os(macOS)
+    private static let _axis = Axis.vertical
+    #else
+    private static let _axis = Axis.horizontal
+    #endif
 
     private func _end() {
         editor.pending[key] = nil

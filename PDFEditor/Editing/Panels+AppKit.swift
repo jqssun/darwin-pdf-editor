@@ -22,7 +22,9 @@ extension NSView {
 
 extension Sheet {
     static func show(_ content: some View, on window: Presenter?) -> SheetHandle {
-        let sheet = NSWindow(contentViewController: NSHostingController(rootView: content))
+        let host = NSHostingController(rootView: content)
+        host.sizingOptions = .preferredContentSize
+        let sheet = NSWindow(contentViewController: host)
         if let window {
             window.beginSheet(sheet)
         } else {

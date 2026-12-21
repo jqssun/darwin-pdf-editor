@@ -99,12 +99,12 @@ final class PolyTool: VertexTool {
         kind == .area
             ? Platform.tip(
                 click: Hints(
-                    start: "Click on any vertex of the shape you are measuring.",
+                    start: "Click on any vertex of the shape to measure.",
                     next: "Click the next vertex.",
                     end: "Click Complete to calculate the area."
                 ),
                 tap: Hints(
-                    start: "Tap any vertex of the shape you are measuring.",
+                    start: "Tap any vertex of the shape to measure.",
                     next: "Tap the next vertex.",
                     end: "Tap Complete to calculate the area."
                 )

@@ -119,76 +119,52 @@ struct PageRangePicker: View {
     let count: Int
 
     var body: some View {
-        HStack {
-            Picker("Pages Range", selection: $range) {
-                Text("All pages").tag(PageRange.all)
-                Text("Pages from").tag(PageRange.custom)
-                Text("Current page").tag(PageRange.current)
-            }
-            #if os(macOS)
+        #if os(macOS)
+        Picker("Pages Range", selection: $range) { _options }
             .pickerStyle(.radioGroup)
-            #else
-            .pickerStyle(.menu)
-            #endif
             .labelsHidden()
-            if range == .custom {
-                HStack {
-                    StepperField(value: $from, range: 1 ... max(count, 1), format: .number)
-                    Text("to")
-                    StepperField(value: $to, range: 1 ... max(count, 1), format: .number)
-                }
+        if range == .custom {
+            HStack {
+                _field("From", $from)
+                Text("to")
+                _field("To", $to)
             }
+            .labelsHidden()
         }
+        #else
+        MenuPicker("Pages Range", selection: $range) { _options }
+        if range == .custom {
+            _field("From", $from)
+            _field("To", $to)
+        }
+        #endif
+    }
+
+    @ViewBuilder private var _options: some View {
+        Text("All pages").tag(PageRange.all)
+        Text("Pages from").tag(PageRange.custom)
+        Text("Current page").tag(PageRange.current)
+    }
+
+    private func _field(_ title: LocalizedStringKey, _ value: Binding<Int>) -> some View {
+        NumberField(title, value: value, in: 1 ... max(count, 1))
     }
 }
 
-struct StepperField<Format: ParseableFormatStyle>: View where Format.FormatInput: Strideable, Format.FormatOutput == String {
-    @Binding var value: Format.FormatInput
-    let range: ClosedRange<Format.FormatInput>
-    let format: Format
-
-    var body: some View {
-        Stepper(value: $value, in: range) {
-            TextField("", value: $value, format: format)
-                .frame(width: 48)
-        }
-    }
-}
-
-struct PageRangeSheet<Extra: View>: View {
-    let title: String
-    let count: Int
-    let current: Int
-    @ViewBuilder let extra: () -> Extra
-    let apply: ([Int]) -> Void
-    @Environment(\.dismiss) private var dismiss
+struct PageSpan: DynamicProperty {
     @AppStorage(PageRange.key) private var range = PageRange.all
-    @State private var from = 1
-    @State private var to = 1
+    @State private var from: Int?
+    @State private var to: Int?
 
-    var body: some View {
-        Dialog(
-            title,
-            confirm: "Apply",
-            enabled: !_pages.isEmpty,
-            width: 300,
-            spacing: 16,
-            onCancel: { dismiss() },
-            onConfirm: {
-                apply(_pages)
-                dismiss()
-            }
-        ) {
-            PageRangePicker(range: $range, from: $from, to: $to, count: count)
-            extra()
-        }
-        .onAppear {
-            from = current + 1
-            to = count
-        }
+    func pages(count: Int, current: Int) -> [Int] {
+        range.pages(count: count, current: current, from: from ?? current + 1, to: to ?? count)
     }
 
-    private var _pages: [Int] {
-        range.pages(count: count, current: current, from: from, to: to)
+    func picker(count: Int, current: Int) -> PageRangePicker {
+        PageRangePicker(range: $range, from: Self._bound($from, current + 1), to: Self._bound($to, count), count: count)
+    }
+
+    private static func _bound(_ value: Binding<Int?>, _ fallback: Int) -> Binding<Int> {
+        Binding { value.wrappedValue ?? fallback } set: { value.wrappedValue = $0 }
     }
 }

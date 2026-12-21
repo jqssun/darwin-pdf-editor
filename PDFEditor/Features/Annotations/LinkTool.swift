@@ -271,8 +271,10 @@ private struct LinkForm: View {
             FormTextField("Web URL", text: $url)
                 .onSubmit { tool.link(to: url, editor: editor) }
         } else {
-            FormTextField("Landing Page", value: $page, format: .number)
-                .onSubmit { tool.link(toPage: page - 1, editor: editor) }
+            NumberField("Landing Page", value: Binding(get: { page }, set: {
+                page = $0
+                tool.link(toPage: $0 - 1, editor: editor)
+            }), in: 1 ... max(editor.doc.pageCount, 1))
             Button(tool.picking ? "Select destination area" : "Select Destination") { tool.pickDestination() }
                 .help("Navigate through the PDF for the target page and select the destination area.")
             Text(_summary).foregroundStyle(.secondary)

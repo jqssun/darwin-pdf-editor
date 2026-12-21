@@ -15,6 +15,7 @@ final class ReaderContentController: NSViewController {
     init(model: ReaderModel) {
         self.model = model
         bar = NSHostingView(rootView: ModeBar(model: model, editor: nil))
+        bar.sizingOptions = []
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -41,7 +42,10 @@ final class ReaderContentController: NSViewController {
         for item in [stack, status] {
             item.translatesAutoresizingMaskIntoConstraints = false
         }
+        let height = bar.heightAnchor.constraint(equalToConstant: 0)
+        bar.rootView.onHeight = { [weak height] in height?.constant = $0 }
         NSLayoutConstraint.activate([
+            height,
             stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),

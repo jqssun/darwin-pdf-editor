@@ -12,10 +12,10 @@ extension Doc {
         store.resolve(store.dict(store.trailer["Info"])[key]).text
     }
 
-    func setInfo(_ key: String, _ text: String) {
+    func setInfo(_ key: String, _ value: PDFValue?) {
         var info = store.dict(store.trailer["Info"])
-        info[key] = text.isEmpty ? nil : .text(text)
-        info["ModDate"] = PDFDate.value(Date())
+        info[key] = value
+        if key != "ModDate" { info["ModDate"] = PDFDate.value(Date()) }
         if let num = store.trailer["Info"]?.ref {
             store.set(num, .dict(info))
         } else {

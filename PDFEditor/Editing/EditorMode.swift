@@ -279,7 +279,7 @@ struct ModeOptions: View {
         Group {
             switch editor.mode {
             case .annotations: AnnotationsOptions(editor: editor, revision: revision)
-            case .contents: Section { ContentsOptions(editor: editor, session: editor.session(ContentsSession.self)) }
+            case .contents: ContentsOptions(editor: editor, session: editor.session(ContentsSession.self))
             case .measure: Section { MeasureOptions(editor: editor, session: editor.session(MeasureSession.self)) }
             case .forms: FormsOptions(editor: editor)
             }

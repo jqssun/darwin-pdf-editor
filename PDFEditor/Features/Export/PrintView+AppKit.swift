@@ -1,5 +1,5 @@
 #if os(macOS)
-import AppKit
+import SwiftUI
 
 extension PrintSettings {
     @MainActor
@@ -54,28 +54,25 @@ final class PrintScaleController: NSViewController, NSPrintPanelAccessorizing {
     @objc dynamic var custom = PrintSettings.custom {
         didSet {
             PrintSettings.custom = custom
-            field.isEnabled = custom
+            field.rootView = _field
         }
     }
 
     @objc dynamic var percent = PrintSettings.percent {
-        didSet { PrintSettings.percent = percent }
+        didSet {
+            PrintSettings.percent = percent
+            field.rootView = _field
+        }
     }
 
-    private let field = NSTextField()
+    private lazy var field = NSHostingView(rootView: _field)
 
     override func loadView() {
         let fit = NSButton(radioButtonWithTitle: PrintSettings.fitTitle, target: self, action: #selector(_choose))
         let scale = NSButton(radioButtonWithTitle: PrintSettings.scaleTitle, target: self, action: #selector(_choose))
         scale.tag = 1
         (custom ? scale : fit).state = .on
-        field.formatter = PrintSettings.formatter
-        field.doubleValue = percent
-        field.isEnabled = custom
-        field.target = self
-        field.action = #selector(_edit)
-        field.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        let row = NSStackView(views: [scale, field, NSTextField(labelWithString: PrintSettings.percentSign)])
+        let row = NSStackView(views: [scale, field])
         let stack = NSStackView(views: [fit, row])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -91,12 +88,23 @@ final class PrintScaleController: NSViewController, NSPrintPanelAccessorizing {
         [#keyPath(custom), #keyPath(percent)]
     }
 
+    private var _field: _ScaleField {
+        _ScaleField(custom: custom, percent: Binding { [weak self] in self?.percent ?? PrintSettings.fallback } set: { [weak self] in self?.percent = $0 })
+    }
+
     @objc private func _choose(_ sender: NSButton) {
         custom = sender.tag == 1
     }
+}
 
-    @objc private func _edit(_ sender: NSTextField) {
-        percent = sender.doubleValue
+private struct _ScaleField: View {
+    let custom: Bool
+    let percent: Binding<Double>
+
+    var body: some View {
+        PrintScaleField(percent: percent)
+            .labelsHidden()
+            .disabled(!custom)
     }
 }
 #endif

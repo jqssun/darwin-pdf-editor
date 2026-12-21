@@ -212,9 +212,7 @@ struct StyleControls: View {
             HatchControls(hatch: $params.hatch)
         }
         if kind.hasWidth {
-            MenuPicker("Line Width", selection: $params.width) {
-                ForEach(ToolParams.widths.including(params.width), id: \.self) { Text("\($0, specifier: "%g") pt").tag($0) }
-            }
+            NumberField("Line Width", value: $params.width, in: 0 ... 100, digits: 2, unit: String(localized: "pt"))
         }
         if kind.hasBorder {
             MenuPicker("Border Style", selection: $params.border) {
@@ -222,9 +220,12 @@ struct StyleControls: View {
             }
         }
         if kind.hasOpacity {
-            MenuPicker("Opacity", selection: $params.opacity) {
-                ForEach(ToolParams.opacities.including(params.opacity), id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
-            }
+            NumberField(
+                "Opacity",
+                value: Binding(get: { params.opacity * 100 }, set: { params.opacity = $0 / 100 }),
+                in: 1 ... 100,
+                unit: String(localized: "%")
+            )
         }
         if kind.hasBlend {
             MenuPicker("Blend Mode", selection: $params.blend) {
@@ -247,16 +248,7 @@ struct StyleControls: View {
             ))
         }
         if kind == .eraser {
-            let size = Text("\(params.size, specifier: "%.0f") pt")
-            #if os(macOS)
-            Slider(value: $params.size, in: 4 ... 80) {
-                Text("Eraser Size")
-                size
-            }
-            #else
-            LabeledContent("Eraser Size") { size }
-            Slider(value: $params.size, in: 4 ... 80) { Text("Eraser Size") }
-            #endif
+            NumberField("Eraser Size", value: $params.size, in: 4 ... 80, unit: String(localized: "pt"))
             Toggle("Magic Eraser", isOn: $params.magic)
                 .help("Erase Whole Strokes on Touch")
         }

@@ -10,6 +10,7 @@ enum FieldAppearance {
     private static let quiet: Set = ["AP", "AS", "M", "F", "Ff", "AA", "TU", "TM", "T", "DV", "P", "NM", "Parent", "Lock", "SV"]
     private static let restyling: Set = ["MK", "DA", "BS", "Border", "Ff", "MaxLen"]
     private nonisolated static let least: CGFloat = 4
+    private nonisolated static let standard: CGFloat = 12
     nonisolated static let dingbat = "ZaDb"
 
     private enum Redraw: Comparable {
@@ -63,7 +64,17 @@ enum FieldAppearance {
 
     static func declaredFont(for widget: Annot) -> PlatformFont {
         let style = Style(widget, field: widget.field, showing: [])
-        return style.face.system(style.appearance.size > 0 ? style.appearance.size : 12)
+        return style.face.system(style.appearance.size > 0 ? style.appearance.size : standard)
+    }
+
+    static func fontSize(of widget: Annot, text: String?) -> CGFloat {
+        let field = widget.field
+        guard let kind = field.kind else { return standard }
+        let content = _content(widget, field: field, kind: kind, text: text, on: true, down: false)
+        let style = Style(widget, field: field, showing: content.texts)
+        if case .check = content { return style.glyph()?.size ?? standard }
+        guard content.texts.contains(where: { !$0.isEmpty }), let layout = style.layout(content) else { return standard }
+        return layout.size
     }
 
     static func alignment(of widget: Annot) -> NSTextAlignment {
@@ -173,7 +184,7 @@ enum FieldAppearance {
         canvas.add("q")
         if style.turn != 0 { canvas.add("\(style.transform.operands) cm") }
         canvas.frame(style)
-        canvas.draw(content, kind: kind, style: style)
+        canvas.draw(content, style: style)
         canvas.add("Q")
         return canvas.form(size)
     }
@@ -197,7 +208,7 @@ enum FieldAppearance {
             let forms = store.dict(resources["XObject"]).filter { used.contains($0.key) }
             resources["XObject"] = forms.isEmpty ? nil : .dict(forms)
             var canvas = Canvas(store: store, source: store, taken: Set(forms.keys))
-            canvas.draw(content, kind: kind, style: style)
+            canvas.draw(content, style: style)
             for (category, entries) in canvas.resources {
                 resources[category] = .dict(store.dict(resources[category]).merging(entries) { old, _ in old })
             }
@@ -458,7 +469,7 @@ enum FieldAppearance {
         func linesSize(_ text: String) -> CGFloat {
             if appearance.size > 0 { return appearance.size }
             let area = area
-            var size: CGFloat = 12
+            var size = FieldAppearance.standard
             while size > FieldAppearance.least, CGFloat(_wrap(text, width: area.width, size: size).count) * face.lead * size > area.height {
                 size -= 0.12
             }
@@ -468,7 +479,19 @@ enum FieldAppearance {
         func listSize(_ options: [String], room: CGFloat) -> CGFloat {
             if appearance.size > 0 { return appearance.size }
             let wide = options.map(face.width).max() ?? 0
-            return wide * 12 > room && wide > 0 ? max(FieldAppearance.least, 12 * room / wide) : 12
+            let standard = FieldAppearance.standard
+            return wide * standard > room && wide > 0 ? max(FieldAppearance.least, standard * room / wide) : standard
+        }
+
+        func layout(_ content: Content) -> Layout? {
+            switch content {
+            case let .line(text): line(text, align: alignment, clip: kind == .combo ? box.insetBy(dx: 2, dy: 1) : box)
+            case let .caption(text): line(text, align: 1, clip: box)
+            case let .lines(text): lines(text)
+            case let .comb(text, cells): comb(text, cells: cells)
+            case let .list(options, selected, top): list(options, selected: selected, top: top)
+            case .check, .empty: nil
+            }
         }
 
         func line(_ text: String, align: Int, clip: CGRect) -> Layout {
@@ -616,18 +639,11 @@ enum FieldAppearance {
             lines.append(op)
         }
 
-        mutating func draw(_ content: Content, kind: FieldKind, style: Style) {
-            switch content {
-            case let .line(text):
-                let clip = kind == .combo ? style.box.insetBy(dx: 2, dy: 1) : style.box
-                self.text(style.line(text, align: style.alignment, clip: clip), style: style, marked: true)
-            case let .caption(text): self.text(style.line(text, align: 1, clip: style.box), style: style, marked: false)
-            case let .lines(text): self.text(style.lines(text), style: style, marked: true)
-            case let .comb(text, cells): self.text(style.comb(text, cells: cells), style: style, marked: true)
-            case let .list(options, selected, top): text(style.list(options, selected: selected, top: top), style: style, marked: true)
-            case .check: check(style)
-            case .empty: break
-            }
+        mutating func draw(_ content: Content, style: Style) {
+            if case .check = content { return check(style) }
+            guard let layout = style.layout(content) else { return }
+            if case .caption = content { return text(layout, style: style, marked: false) }
+            text(layout, style: style, marked: true)
         }
 
         mutating func frame(_ style: Style) {

@@ -9,8 +9,7 @@ struct CropPanel: View {
         Form {
             Section {
                 ForEach(Metric.allCases) { metric in
-                    FormTextField(metric.title, value: _binding(metric), format: .number.precision(.fractionLength(0 ... 2)))
-                        .multilineTextAlignment(.trailing)
+                    _field(metric)
                         .disabled(marquee.area == nil)
                 }
             } header: {
@@ -27,18 +26,27 @@ struct CropPanel: View {
         .formStyle(.grouped)
     }
 
-    private func _binding(_ metric: Metric) -> Binding<Double?> {
-        Binding {
-            guard let area = marquee.area, let page = doc.page(at: area.page) else { return nil }
-            return Double(metric.value(of: area.rect, media: page.mediaBox) / unit.points)
-        } set: { value in
-            guard let value, let area = marquee.area, let page = doc.page(at: area.page) else { return }
-            let range = metric.range(for: area.rect, box: page.cropBox, media: page.mediaBox)
-            let wanted = CGFloat(value) * unit.points
-            let clamped = wanted < range.lower ? range.lower : wanted > range.upper ? range.upper : wanted
-            if clamped != wanted { Platform.beep() }
-            marquee.set(metric.apply(clamped, to: area.rect, media: page.mediaBox), on: area.page)
+    private func _field(_ metric: Metric) -> some View {
+        let range = _target.map { metric.range(for: $0.rect, box: $0.page.cropBox, media: $0.page.mediaBox) } ?? (0, 0)
+        let value = Binding {
+            _target.map { Double(metric.value(of: $0.rect, media: $0.page.mediaBox) / unit.points) } ?? 0
+        } set: { (value: Double) in
+            guard let target = _target else { return }
+            marquee.set(metric.apply(CGFloat(value) * unit.points, to: target.rect, media: target.page.mediaBox), on: target.index)
         }
+        return NumberField(
+            metric.title,
+            value: value,
+            in: Double(range.lower / unit.points) ... Double(max(range.lower, range.upper) / unit.points),
+            step: unit.step,
+            digits: 2,
+            unit: unit.label
+        )
+    }
+
+    private var _target: (index: Int, rect: CGRect, page: Page)? {
+        guard let area = marquee.area, let page = doc.page(at: area.page) else { return nil }
+        return (area.page, area.rect, page)
     }
 }
 
@@ -112,5 +120,17 @@ private enum CropUnit: Int, CaseIterable, Identifiable {
         case .inches: 72
         case .centimeters: 72 / 2.54
         }
+    }
+
+    var label: String {
+        switch self {
+        case .points: String(localized: "pt")
+        case .inches: UnitLength.inches.label
+        case .centimeters: UnitLength.centimeters.label
+        }
+    }
+
+    var step: Double {
+        self == .points ? 1 : 0.1
     }
 }

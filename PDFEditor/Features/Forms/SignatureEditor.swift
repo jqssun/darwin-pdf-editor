@@ -155,7 +155,7 @@ struct SignatureEditor: View {
                 .scaledToFit()
                 .padding(8)
         } else if draft.input == .keyboard {
-            TextField("Type your name", text: $name)
+            TextField("Name", text: $name)
                 .textFieldStyle(.plain)
                 .font(.custom(font, size: 36))
                 .foregroundStyle(Color(cgColor: color.cg))

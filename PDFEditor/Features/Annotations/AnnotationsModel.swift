@@ -342,9 +342,6 @@ struct ToolParams: Codable, Equatable {
     var blend = BlendMode.normal
     var icon = NoteIcon.note.rawValue
 
-    static let widths: [Double] = [1, 3, 6, 9, 12, 15, 18]
-    static let opacities: [Double] = [0.25, 0.5, 0.75, 1]
-
     var platformFont: PlatformFont {
         PlatformFont.member(of: font, size: fontSize, bold: bold, italic: italic)
             ?? PlatformFont(name: font, size: fontSize) ?? .systemFont(ofSize: fontSize)

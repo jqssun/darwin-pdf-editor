@@ -141,9 +141,13 @@ struct FormTextField: View {
     private let title: LocalizedStringKey
     private let field: TextField<Text>
 
-    init(_ title: LocalizedStringKey, text: Binding<String>, prompt: Text? = nil) {
+    init(_ title: LocalizedStringKey, text: Binding<String>, prompt: Text? = nil, axis: Axis = .horizontal) {
         self.title = title
-        field = prompt.map { TextField(title, text: text, prompt: $0) } ?? TextField(title, text: text)
+        if #available(iOS 16, *) {
+            field = TextField(title, text: text, prompt: prompt, axis: axis)
+        } else {
+            field = prompt.map { TextField(title, text: text, prompt: $0) } ?? TextField(title, text: text)
+        }
     }
 
     init<F: ParseableFormatStyle>(_ title: LocalizedStringKey, value: Binding<F.FormatInput>, format: F) where F.FormatOutput == String {
@@ -158,6 +162,61 @@ struct FormTextField: View {
 
     var body: some View {
         field._formLabel(title)
+    }
+}
+
+struct NumberField<Value: Strideable>: View {
+    private let title: LocalizedStringKey
+    private let value: Binding<Value>
+    private let range: ClosedRange<Value>
+    private let step: Value.Stride
+    private let formatter = NumberFormatter()
+    @State private var draft: String?
+    @FocusState private var focused: Bool
+
+    init(_ title: LocalizedStringKey, value: Binding<Value>, in range: ClosedRange<Value>, step: Value.Stride = 1, digits: Int = 0, unit: String? = nil) {
+        self.title = title
+        self.value = value
+        self.range = range
+        self.step = step
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = digits
+        formatter.isLenient = true
+        if let unit { formatter.positiveSuffix = " " + unit }
+    }
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                TextField(title, text: Binding { draft ?? _text } set: { draft = $0 })
+                    .labelsHidden()
+                    #if os(iOS)
+                    .keyboardType(.numbersAndPunctuation)
+                    #endif
+                    .focused($focused)
+                    .onSubmit(_commit)
+                    .onChange(of: focused) { if !$0 { _commit() } }
+                    .onDisappear(perform: _commit)
+                Stepper(title, value: Binding { value.wrappedValue } set: { _set($0) }, in: range, step: step)
+                    .labelsHidden()
+            }
+        }
+    }
+
+    private var _text: String {
+        formatter.string(for: value.wrappedValue) ?? ""
+    }
+
+    private func _commit() {
+        defer { draft = nil }
+        guard let draft, draft != _text, let next = formatter.number(from: draft) as? Value else { return }
+        _set(next)
+    }
+
+    private func _set(_ next: Value) {
+        draft = nil
+        let clamped = min(max(next, range.lowerBound), range.upperBound)
+        if clamped != value.wrappedValue { value.wrappedValue = clamped }
     }
 }
 

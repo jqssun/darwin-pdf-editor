@@ -4,12 +4,7 @@ import SwiftUI
 @MainActor
 enum FindRedact {
     static var title: String {
-        String(localized: "Find and Redact…")
-    }
-
-    static func present(_ editor: DocumentEditor) {
-        let name = editor.model?.fileName ?? ""
-        Sheet.present(on: editor.presenter) { FindRedactView(editor: editor, name: name, close: $0) }
+        String(localized: "Find and Redact")
     }
 
     static func matches(_ query: String, in text: PDFDocument) -> [Int: [CGRect]] {
@@ -22,43 +17,40 @@ enum FindRedact {
     }
 }
 
-private struct FindRedactView: View {
-    let editor: DocumentEditor
-    let name: String
-    let close: () -> Void
+struct FindRedactControls: View {
+    @ObservedObject var session: ContentsSession
     @State private var query = ""
-    @State private var matches: [Int: [CGRect]] = [:]
+    @State private var matches: [Int: [CGRect]]?
     @State private var working = false
 
     var body: some View {
-        Dialog(
-            String(localized: "Find and Redact in “\(name)”"),
-            confirm: "Blackout All",
-            busy: working,
-            width: 380,
-            onCancel: close,
-            onConfirm: { _run(.blackout) }
-        ) {
-            TextField("Find", text: $query)
-                .onSubmit { matches = FindRedact.matches(query, in: editor.text) }
-                .onChange(of: query) { _ in matches = [:] }
-            Text(working ? String(localized: "Redacting…") : String(localized: "\(matches.values.map(\.count).reduce(0, +)) matches"))
+        FormTextField("Find", text: $query)
+            .onSubmit { matches = _find() }
+            .onChange(of: query) { _ in matches = nil }
+        if working {
+            Text("Redacting…")
                 .foregroundStyle(.secondary)
-        } bar: { buttons in
-            buttons.cancel
-            Spacer()
-            Button("Erase All") { _run(.erase) }
-            buttons.confirm
+        } else if let matches {
+            Text("\(matches.values.map(\.count).reduce(0, +)) matches")
+                .foregroundStyle(.secondary)
         }
+        Button("Apply", action: _run)
+            .disabled(working || query.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 
-    private func _run(_ style: RedactStyle) {
-        if matches.isEmpty { matches = FindRedact.matches(query, in: editor.text) }
-        guard !matches.isEmpty else { return Platform.beep() }
+    private func _find() -> [Int: [CGRect]] {
+        FindRedact.matches(query, in: session.editor.text)
+    }
+
+    private func _run() {
+        let found = matches ?? _find()
+        matches = found
+        guard !found.isEmpty else { return Platform.beep() }
         working = true
         Task {
-            await editor.session(ContentsSession.self).redact(matches, text: true, style: style)
-            close()
+            await session.redact(found, text: true)
+            working = false
+            matches = nil
         }
     }
 }

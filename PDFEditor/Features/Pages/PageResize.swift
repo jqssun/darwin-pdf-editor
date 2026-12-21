@@ -76,14 +76,11 @@ private struct PageResizeSheet: View {
                     Text("Custom Size").tag(PaperSize.custom)
                 }
                 if paper == .custom {
-                    HStack(spacing: 4) {
-                        PaperFields(size: $custom, unit: unit)
-                        MenuPicker("Units", selection: $unit, hidesLabel: true) {
-                            Text("Inches").tag(UnitLength.inches)
-                            Text("Millimeter").tag(UnitLength.millimeters)
-                            Text("Centimeter").tag(UnitLength.centimeters)
-                        }
-                        .fixedSize()
+                    PaperFields(size: $custom, unit: unit)
+                    MenuPicker("Units", selection: $unit) {
+                        Text("Inches").tag(UnitLength.inches)
+                        Text("Millimeter").tag(UnitLength.millimeters)
+                        Text("Centimeter").tag(UnitLength.centimeters)
                     }
                 }
             }

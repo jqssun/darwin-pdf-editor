@@ -113,14 +113,7 @@ struct FontControls: View {
             }
         }
         .onAppear { groups = Self._groups() }
-        LabeledContent("Size") {
-            HStack {
-                TextField("Size", value: size, formatter: Self._sizes)
-                    .labelsHidden()
-                Stepper("Size", value: size, in: 4 ... 200)
-                    .labelsHidden()
-            }
-        }
+        NumberField("Size", value: size, in: 2 ... 200, unit: String(localized: "pt"))
         Self.trait("Bold", bold, faces.contains(.boldFontMask))
         Self.trait("Italic", italic, faces.contains(.italicFontMask))
     }
@@ -136,18 +129,6 @@ struct FontControls: View {
         Self._remember(name)
         groups = Self._groups()
     }
-
-    private static let _sizes: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.positiveFormat = "#,##0"
-        formatter.minimum = 2
-        formatter.maximum = 200
-        formatter.maximumFractionDigits = 0
-        formatter.positiveSuffix = " " + String(localized: "pt")
-        formatter.isLenient = true
-        return formatter
-    }()
 
     private static func _groups() -> [[String]] {
         [Array(_recents.reversed().prefix(6))] + _installed.filter { !$0.isEmpty }

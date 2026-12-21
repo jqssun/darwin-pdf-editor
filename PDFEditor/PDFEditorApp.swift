@@ -14,7 +14,7 @@ struct SettingsView: View {
             Toggle("Preview Compatibility", isOn: $compat)
             FormTextField("Private Key Prefix", text: $draft)
             Text(
-                "Private keys are prepended with \(prefix)_. This is a second-class name per ISO 32000 Annex E. You may set this to any four alphanumeric characters."
+                "Private keys are prepended with \(prefix)_. This is a second-class name per ISO 32000 Annex E. Any four alphanumeric characters are allowed."
             )
             .font(.footnote)
             .foregroundStyle(PrivateKey.isValid(draft) ? Color.secondary : Color.red)

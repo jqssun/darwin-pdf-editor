@@ -9,9 +9,10 @@ import UIKit
 enum ContentsTool: Hashable, CaseIterable, Identifiable {
     case text, image, redact
     case scan(ScanTool)
+    case headerFooter
 
     static var allCases: [ContentsTool] {
-        [.text, .image, .redact] + ScanTool.allCases.map(Self.scan)
+        [.text, .image, .redact] + ScanTool.allCases.map(Self.scan) + [.headerFooter]
     }
 
     var id: Self {
@@ -24,6 +25,7 @@ enum ContentsTool: Hashable, CaseIterable, Identifiable {
         case .image: String(localized: "Image")
         case .redact: String(localized: "Redact")
         case let .scan(tool): tool.title
+        case .headerFooter: String(localized: "Header and Footer")
         }
     }
 
@@ -33,6 +35,7 @@ enum ContentsTool: Hashable, CaseIterable, Identifiable {
         case .image: "photo"
         case .redact: "eye.slash"
         case let .scan(tool): tool.symbol
+        case .headerFooter: "rectangle.portrait.topthird.inset.filled"
         }
     }
 }
@@ -120,6 +123,7 @@ final class ContentsSession: ObservableObject, EditorSession {
     private(set) lazy var image = ContentImageTool(session: self)
     private(set) lazy var redact = RedactTool(session: self)
     private(set) lazy var scan = ScanEngine(editor: editor)
+    private(set) lazy var headerFooter = HeaderFooterTool(editor: editor)
     private var cache: [(page: Page, content: PageContent, blocks: [ContentTextBlock]?)] = []
     private var revision = -1
 
@@ -134,6 +138,7 @@ final class ContentsSession: ObservableObject, EditorSession {
         case .image: image
         case .redact: redact
         case let .scan(tool): scan.page(tool)
+        case .headerFooter: headerFooter
         }
     }
 

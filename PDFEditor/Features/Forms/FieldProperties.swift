@@ -8,7 +8,8 @@ struct FieldProperties: View {
     @State private var problem: (key: String, text: String)?
     @State private var pending: FieldAction?
 
-    private static let sizes: [CGFloat] = [6, 8, 9, 10, 11, 12, 14, 16, 18, 24]
+    private static let sizes: ClosedRange<CGFloat> = 2 ... 200
+    private static let lengths = 1 ... Int(Int32.max)
 
     private static var _runs: some View {
         Text("Only Reset Form runs in this app. Submit Form and Import Data run in other PDF apps.").foregroundStyle(.secondary)
@@ -95,15 +96,24 @@ struct FieldProperties: View {
         Section("Text") {
             _flag("Multiline", .multiline, field)
             _flag("Password", .password, field)
-            _text("Max Length", key: "MaxLen", value: field.maxLength.map(String.init) ?? "", prompt: Text("None")) { text in
-                guard text.isEmpty || (Int(text) ?? 0) > 0 else { return String(localized: "Enter a whole number.") }
-                FieldAuthoring.setMaxLength(field, Int(text))
-                editor.formFiller.protect(field)
-                return nil
+            let length = field.maxLength ?? 0
+            Toggle("Limit Length", isOn: Binding(get: { length > 0 }, set: { on in
+                _limit(field, on ? max((editor.formFiller.shown(field) ?? field.string).count, Self.lengths.lowerBound) : nil)
+            }))
+            if length > 0 {
+                NumberField("Max Length", value: Binding(get: { length }, set: { _limit(field, $0) }), in: Self.lengths)
             }
             _flag("Comb", .comb, field)
-                .disabled(field.maxLength == nil)
+                .disabled(length == 0)
                 .help(String(localized: "Comb needs a maximum length."))
+        }
+    }
+
+    private func _limit(_ field: Field, _ length: Int?) {
+        guard length != field.maxLength else { return }
+        _apply {
+            FieldAuthoring.setMaxLength(field, length)
+            editor.formFiller.protect(field)
         }
     }
 
@@ -248,9 +258,9 @@ extension FieldProperties {
                 }), options: FreeTextLayout.quadding)
             }
             if field.kind != .signature {
-                MenuPicker("Font Size", selection: Binding(get: { size }, set: { next in _apply { widget.restyle { $0.size = next } } })) {
-                    Text("Auto").tag(CGFloat(0))
-                    ForEach(Self.sizes.including(size).filter { $0 > 0 }, id: \.self) { Text("\($0, specifier: "%g") pt").tag($0) }
+                Toggle("Auto Font Size", isOn: Binding(get: { size <= 0 }, set: { auto in _resize(auto ? 0 : _shownSize(field)) }))
+                if size > 0 {
+                    NumberField("Font Size", value: Binding(get: { size }, set: _resize), in: Self.sizes, digits: 2, unit: String(localized: "pt"))
                 }
             }
             ForEach([("BC", "Border Color"), ("BG", "Fill Color")] as [(String, LocalizedStringKey)], id: \.0) { key, title in
@@ -274,5 +284,15 @@ extension FieldProperties {
                 ForEach(FieldBorder.allCases, id: \.self) { Text($0.title).tag($0) }
             }
         }
+    }
+
+    private func _resize(_ size: CGFloat) {
+        guard size != widget.look.size else { return }
+        _apply { widget.restyle { $0.size = size } }
+    }
+
+    private func _shownSize(_ field: Field) -> CGFloat {
+        let shown = FieldAppearance.fontSize(of: widget, text: editor.formFiller.shown(field)).rounded()
+        return min(max(shown, Self.sizes.lowerBound), Self.sizes.upperBound)
     }
 }

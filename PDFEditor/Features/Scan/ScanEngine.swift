@@ -21,16 +21,6 @@ enum ScanTool: String, CaseIterable, Identifiable {
         }
     }
 
-    var action: LocalizedStringKey {
-        switch self {
-        case .enhance: "Enhance…"
-        case .crop: "Crop…"
-        case .margins: "Clear Margins…"
-        case .split: "Split…"
-        case .recognize: "Recognize…"
-        }
-    }
-
     var symbol: String {
         switch self {
         case .enhance: "wand.and.stars"

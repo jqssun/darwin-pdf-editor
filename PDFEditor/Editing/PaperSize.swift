@@ -129,6 +129,16 @@ extension UnitLength {
     static var paper: UnitLength {
         Locale.current.isUS ? .inches : .millimeters
     }
+
+    var label: String {
+        let formatter = MeasurementFormatter()
+        formatter.unitStyle = .short
+        return formatter.string(from: self)
+    }
+
+    var step: Double {
+        self == .millimeters ? 1 : 0.1
+    }
 }
 
 struct PaperFields: View {
@@ -137,15 +147,14 @@ struct PaperFields: View {
 
     var body: some View {
         _field("Width", \.width)
-        Text("×")
         _field("Height", \.height)
     }
 
     private func _field(_ title: LocalizedStringKey, _ side: WritableKeyPath<CGSize, CGFloat>) -> some View {
         let points = Measurement(value: 1 / 72, unit: UnitLength.inches).converted(to: unit).value
-        return TextField(title, value: Binding(
+        return NumberField(title, value: Binding(
             get: { size[keyPath: side] * points },
-            set: { size[keyPath: side] = max($0, 1) / points }
-        ), format: .number.precision(.fractionLength(0 ... 2)))
+            set: { size[keyPath: side] = $0 / points }
+        ), in: points ... Double(Float.greatestFiniteMagnitude) * points, step: unit.step, digits: 2, unit: unit.label)
     }
 }

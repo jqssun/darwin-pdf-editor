@@ -143,10 +143,10 @@ private struct FileInfoView: View {
                 InfoField(title: "Title", key: "Title", editor: editor)
                 InfoField(title: "Author", key: "Author", editor: editor)
                 InfoField(title: "Subject", key: "Subject", editor: editor)
-                LabeledContent("PDF Producer") { Self._text(doc.info("Producer")) }
-                LabeledContent("Content Creator") { Self._text(doc.info("Creator")) }
-                LabeledContent("Creation Date") { Self._date(doc.info("CreationDate")) }
-                LabeledContent("Modification Date") { Self._date(doc.info("ModDate")) }
+                InfoField(title: "PDF Producer", key: "Producer", editor: editor)
+                InfoField(title: "Content Creator", key: "Creator", editor: editor)
+                InfoDate(title: "Creation Date", key: "CreationDate", editor: editor)
+                InfoDate(title: "Modification Date", key: "ModDate", editor: editor)
             }
         }
         .formStyle(.grouped)
@@ -160,15 +160,6 @@ private struct FileInfoView: View {
         let height = length(points.height).formatted(.measurement(width: .wide, usage: .asProvided, numberFormatStyle: digits))
         return String(localized: "\(width) × \(height)")
     }
-
-    private static func _text(_ text: String?) -> Text {
-        text.map { Text(verbatim: $0) } ?? Text("-")
-    }
-
-    private static func _date(_ text: String?) -> Text {
-        guard let date = text.flatMap(PDFDate.date) else { return Text("-") }
-        return Text(date, format: Date.FormatStyle(date: .abbreviated, time: .shortened))
-    }
 }
 
 private struct InfoField: View {
@@ -178,9 +169,31 @@ private struct InfoField: View {
 
     var body: some View {
         CommitField(title, key: key, value: editor.doc.info(key) ?? "", editor: editor) { draft in
-            editor.perform(String(localized: "Change Document Info")) { editor.doc.setInfo(key, draft) }
+            editor.changeInfo(key, draft.isEmpty ? nil : .text(draft))
             return true
         }
+    }
+}
+
+private struct InfoDate: View {
+    let title: LocalizedStringKey
+    let key: String
+    @ObservedObject var editor: DocumentEditor
+
+    var body: some View {
+        if let date = editor.doc.info(key).flatMap(PDFDate.date) {
+            DatePicker(title, selection: Binding(get: { date }, set: { editor.changeInfo(key, PDFDate.value($0)) }))
+        } else {
+            LabeledContent(title) {
+                Button("Add") { editor.changeInfo(key, PDFDate.value(Date())) }
+            }
+        }
+    }
+}
+
+private extension DocumentEditor {
+    func changeInfo(_ key: String, _ value: PDFValue?) {
+        perform(String(localized: "Change Document Info")) { doc.setInfo(key, value) }
     }
 }
 

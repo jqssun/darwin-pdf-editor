@@ -129,7 +129,7 @@ final class FormsSession: ObservableObject, EditorSession {
     func clear() {
         Task {
             guard await Confirm.ask(
-                String(localized: "Do you really want to reset the form?"),
+                String(localized: "All form fields will be reset."),
                 action: String(localized: "Reset"),
                 on: editor.presenter
             ) else { return }

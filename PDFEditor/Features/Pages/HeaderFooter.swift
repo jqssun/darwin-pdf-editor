@@ -5,7 +5,7 @@ import UIKit
 #endif
 
 enum HeaderFooter {
-    enum Mode {
+    enum Mode: CaseIterable {
         case numbers
         case bates
         case text
@@ -15,6 +15,29 @@ enum HeaderFooter {
             case .numbers: [.pageNum]
             case .bates: [.bates]
             case .text: [.header, .footer]
+            }
+        }
+
+        func found(in present: Set<Mark>) -> Bool {
+            !present.isDisjoint(with: marks)
+        }
+
+        func title(editing: Bool) -> String {
+            switch (self, editing) {
+            case (.numbers, false): String(localized: "Add Page Numbers")
+            case (.numbers, true): String(localized: "Edit Page Numbers")
+            case (.bates, false): String(localized: "Add Bates Numbers")
+            case (.bates, true): String(localized: "Edit Bates Numbers")
+            case (.text, false): String(localized: "Add Text")
+            case (.text, true): String(localized: "Edit Text")
+            }
+        }
+
+        var removal: String {
+            switch self {
+            case .numbers: String(localized: "Remove Page Numbers")
+            case .bates: String(localized: "Remove Bates Numbers")
+            case .text: String(localized: "Remove Header and Footer Text")
             }
         }
     }
@@ -221,22 +244,61 @@ enum HeaderFooter {
 }
 
 @MainActor
-final class HeaderFooterMarks: EditorState {
+final class HeaderFooterTool: PointerBacked, ObservableObject {
+    static let recentsKey = "PDFEditor.pages.recentTexts"
+
     unowned let editor: DocumentEditor
-    private var marks = PageCache<Set<HeaderFooter.Mark>>()
+    @Published var job = HeaderFooter.Job(mode: .numbers, style: .stored) {
+        didSet { if job.style != oldValue.style { job.style.store() } }
+    }
+
+    @Published private(set) var recents = UserDefaults.standard.stringArray(forKey: recentsKey) ?? []
+    private var cache = PageCache<Set<HeaderFooter.Mark>>()
 
     init(editor: DocumentEditor) {
         self.editor = editor
     }
 
-    func has(_ wanted: Set<HeaderFooter.Mark>) -> Bool {
-        editor.doc.pages.contains { !_marks($0).isDisjoint(with: wanted) }
+    var pointer: PointerTool {
+        editor.pointer
+    }
+
+    var marks: Set<HeaderFooter.Mark> {
+        editor.doc.pages.reduce(into: []) { $0.formUnion(_marks($1)) }
+    }
+
+    func apply(to pages: [Int]) {
+        let job = job, doc = editor.doc
+        let name = (job.mode == .bates ? .numbers : job.mode).title(editing: job.mode.found(in: marks))
+        if job.mode == .text {
+            recents = [job.text] + recents.filter { $0 != job.text }
+            UserDefaults.standard.set(recents, forKey: Self.recentsKey)
+        }
+        _perform(name) { try HeaderFooter.apply(job, to: pages, in: doc) }
+    }
+
+    func remove(_ mode: HeaderFooter.Mode) {
+        let doc = editor.doc
+        _perform(mode.removal) { try HeaderFooter.remove(mode.marks, from: doc) }
+    }
+
+    func clearRecents() {
+        recents = []
+        UserDefaults.standard.removeObject(forKey: Self.recentsKey)
+    }
+
+    private func _perform(_ name: String, _ body: () throws -> Void) {
+        do {
+            try editor.perform(name, body)
+        } catch {
+            Platform.beep()
+        }
     }
 
     private func _marks(_ page: Page) -> Set<HeaderFooter.Mark> {
-        if let known = marks[page] { return known }
+        if let known = cache[page] { return known }
         let found = HeaderFooter.marks(on: page)
-        marks[page] = found
+        cache[page] = found
         return found
     }
 }

@@ -8,7 +8,13 @@ extension ReaderContentController {
     func sync() {
         guard isViewLoaded else { return }
         if bar.rootView.editor !== model.editor || bar.rootView.sheet != model.contactSheet || bar.rootView.compact != model.compact {
-            bar.rootView = ModeBar(model: model, editor: model.editor, sheet: model.contactSheet, compact: model.compact)
+            bar.rootView = ModeBar(
+                model: model,
+                editor: model.editor,
+                sheet: model.contactSheet,
+                compact: model.compact,
+                onHeight: bar.rootView.onHeight
+            )
         }
         if model.file == nil {
             grid = nil
@@ -40,6 +46,7 @@ struct ModeBar: View {
     let editor: DocumentEditor?
     var sheet = false
     var compact = false
+    var onHeight: ((CGFloat) -> Void)?
 
     var body: some View {
         Group {
@@ -49,5 +56,8 @@ struct ModeBar: View {
         }
         .frame(maxWidth: .infinity)
         .environmentObject(model)
+        #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight?($0) }
+        #endif
     }
 }

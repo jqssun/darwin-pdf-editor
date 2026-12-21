@@ -31,7 +31,7 @@ extension ExportActions {
         guard FileManager.default.fileExists(atPath: url.path) else { return true }
         let place = FileManager.default.displayName(atPath: folder.path)
         return await Confirm.ask(
-            String(localized: "“\(url.lastPathComponent)” already exists. Do you want to replace it?"),
+            String(localized: "“\(url.lastPathComponent)” already exists."),
             info: String(localized: """
             A file or folder with the same name already exists in the folder “\(place)”. \
             Replacing it will overwrite its current contents.

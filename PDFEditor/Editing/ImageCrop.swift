@@ -10,7 +10,6 @@ protocol ImageCropDelegate: AnyObject {
 @MainActor
 final class ImageCrop: ObservableObject {
     static let zooms: ClosedRange<CGFloat> = 0.2 ... 5
-    static let presets: [CGFloat] = [0.25, 0.5, 0.75, 1, 1.5, 3, 5]
 
     let index: Int
     private(set) var image: CGRect
@@ -166,21 +165,13 @@ struct CropControls: View {
     let editor: DocumentEditor
 
     var body: some View {
-        LabeledContent("Zoom") {
-            HStack {
-                Slider(value: Binding(get: { crop.zoom }, set: { crop.zoom(to: $0, editor: editor) }), in: ImageCrop.zooms) {
-                    Text("Zoom")
-                }
-                .labelsHidden()
-                Menu {
-                    ForEach(ImageCrop.presets, id: \.self) { zoom in
-                        Button("\(Int(zoom * 100))%") { crop.zoom(to: zoom, editor: editor) }
-                    }
-                } label: {
-                    Text("\(Int((crop.zoom * 100).rounded()))%").monospacedDigit()
-                }
-            }
-        }
+        NumberField(
+            "Zoom",
+            value: Binding(get: { crop.zoom * 100 }, set: { crop.zoom(to: $0 / 100, editor: editor) }),
+            in: ImageCrop.zooms.lowerBound * 100 ... ImageCrop.zooms.upperBound * 100,
+            step: 10,
+            unit: String(localized: "%")
+        )
         HStack {
             Button("Cancel") { crop.cancel(editor: editor) }.rowButton()
             Button("Done") { crop.commit(editor: editor) }.rowButton()

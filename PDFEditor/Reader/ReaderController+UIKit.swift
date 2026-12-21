@@ -535,8 +535,8 @@ final class ReaderController: UIViewController {
     @objc func revertDocumentToSaved(_ sender: Any?) {
         Task {
             let confirmed = await Confirm.ask(
-                String(localized: "Do you want to revert to the most recently saved version of the document “\(model.fileName)”?"),
-                info: String(localized: "Your current changes will be lost."),
+                String(localized: "The document “\(model.fileName)” will revert to the most recently saved version."),
+                info: String(localized: "Current changes will be lost."),
                 action: String(localized: "Revert"),
                 on: self
             )

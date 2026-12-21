@@ -5,7 +5,6 @@ import UIKit
 struct PrintScaleForm: View {
     @AppStorage(PrintSettings.customKey) private var custom = false
     @AppStorage(PrintSettings.scaleKey) private var percent = PrintSettings.fallback
-    @State private var text = ""
 
     var body: some View {
         MenuPicker(selection: $custom) {
@@ -14,18 +13,8 @@ struct PrintScaleForm: View {
         } label: {
             Text(PrintSettings.title)
         }
-        LabeledContent {
-            HStack {
-                TextField("", text: $text)
-                    .multilineTextAlignment(.trailing)
-                    .onChange(of: text) { PrintSettings.parse($0).map { percent = $0 } }
-                Text(PrintSettings.percentSign)
-            }
-        } label: {
-            Text(PrintSettings.scaleTitle)
-        }
-        .disabled(!custom)
-        .onAppear { text = PrintSettings.formatter.string(for: percent) ?? "" }
+        PrintScaleField(percent: $percent)
+            .disabled(!custom)
     }
 }
 

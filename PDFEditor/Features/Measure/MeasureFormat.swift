@@ -61,24 +61,21 @@ struct Fraction: Equatable {
     init(_ value: Double, denominator: Int) {
         let base = UInt64(denominator)
         let magnitude = abs(value)
-        var count = UInt64(magnitude * Double(base))
-        if magnitude - Double(count) / Double(base) >= 1 / Double(base) * 0.5 {
+        var whole = magnitude.rounded(.down)
+        let rest = magnitude - whole
+        var count = UInt64(rest * Double(base))
+        if rest - Double(count) / Double(base) >= 1 / Double(base) * 0.5 {
             count += 1
         }
-        var den = base
-        if count == 0 {
-            den = 1
-        } else {
-            let common = Self._gcd(count, base)
-            if common >= 2 {
-                count /= common
-                den /= common
-            }
+        if count == base {
+            whole += 1
+            count = 0
         }
+        let common = Self._gcd(count, base)
         negative = value < 0
-        integer = count / den
-        numerator = count % den
-        self.denominator = den
+        integer = UInt64(whole)
+        numerator = count / common
+        self.denominator = base / common
     }
 
     var isZero: Bool {
@@ -127,7 +124,7 @@ enum MeasureScale: Equatable {
 }
 
 struct MeasureFormat: Equatable {
-    static let precisions = [1, 2, 4, 8, 16, 32]
+    static let precisions = 1 ... Int(Int32.max)
 
     var scale: MeasureScale?
     var unit: MeasureUnit
@@ -143,9 +140,7 @@ struct MeasureFormat: Equatable {
         guard unit.isMetric else {
             return Self.imperial(inches, unit: unit, style: style, precision: precision, skipZeroFeet: true)
         }
-        let text = Self._formatter(unit).string(from: Measurement(value: inches, unit: UnitLength.inches).converted(to: unit.length))
-        guard !units, let last = text.lastIndex(where: { $0.isASCII && $0.isNumber }) else { return text }
-        return String(text[...last])
+        return _text(Measurement(value: inches, unit: UnitLength.inches).converted(to: unit.length), units: units)
     }
 
     func area(_ points: Double) -> String {
@@ -155,7 +150,7 @@ struct MeasureFormat: Equatable {
         } else {
             Measurement(value: side * side, unit: UnitArea.squareInches).converted(to: unit.area)
         }
-        return Self._formatter(unit).string(from: value)
+        return _text(value)
     }
 
     var scaleText: String {
@@ -167,12 +162,12 @@ struct MeasureFormat: Equatable {
     var scaleParts: (String, String) {
         switch (scale, unit.isMetric) {
         case let (.oneToN(n), true):
-            return ("1", String(format: "%g", n))
+            return ("1", _fraction(n) ?? String(format: "%g", n))
         case let (.imperial(paper, real, _), false):
             let feet = (real / 12).rounded(.down)
             return ("\(Fraction(paper, denominator: 32).text)\"", "\(UInt64(feet))'-\(Fraction(real - feet * 12, denominator: 32).text)\"")
         case (_, true):
-            return ("1", Self.decimal(factor))
+            return ("1", _fraction(factor) ?? Self.decimal(factor))
         case (_, false):
             return ("1\"", Self.imperial(factor, unit: .feet, style: .fractional, precision: 32, skipZeroFeet: false))
         }
@@ -180,15 +175,13 @@ struct MeasureFormat: Equatable {
 
     func inches(from text: String) -> Double? {
         guard unit.isMetric else { return Self._imperialInches(text, bare: unit) }
-        let scanner = Scanner(string: text.replacingOccurrences(of: ",", with: ""))
-        guard let value = scanner.scanDouble(), value > 0 else { return nil }
+        guard let value = Self._number(text), value > 0 else { return nil }
         return Measurement(value: value, unit: unit.length).converted(to: .inches).value
     }
 
     func manualScale(numerator: String, denominator: String) -> MeasureScale? {
         if unit.isMetric {
-            guard let paper = Double(numerator.trimmingCharacters(in: .whitespaces)),
-                  let real = Double(denominator.trimmingCharacters(in: .whitespaces)), paper > 0, real > 0 else { return nil }
+            guard let paper = Self._number(numerator), let real = Self._number(denominator), paper > 0, real > 0 else { return nil }
             return .oneToN(real / paper)
         }
         guard let paper = Self._imperialInches(numerator, bare: .inches),
@@ -226,6 +219,17 @@ struct MeasureFormat: Equatable {
         (style == .decimal ? decimal(value) : Fraction(value, denominator: precision).text) + "\""
     }
 
+    private func _fraction(_ value: Double) -> String? {
+        style == .fractional ? Fraction(value, denominator: precision).text : nil
+    }
+
+    private func _text(_ value: Measurement<some Unit>, units: Bool = true) -> String {
+        let text = Self._formatter(unit).string(from: value)
+        let end = text.lastIndex(where: { $0.isASCII && $0.isNumber }).map(text.index(after:)) ?? text.endIndex
+        let number = _fraction(value.value) ?? String(text[..<end])
+        return units ? number + text[end...] : number
+    }
+
     private static func _formatter(_ unit: MeasureUnit) -> MeasurementFormatter {
         let locale = Locale(identifier: unit.isMetric ? "en_JP" : "en_US")
         let formatter = MeasurementFormatter()
@@ -245,9 +249,14 @@ struct MeasureFormat: Equatable {
         return numbers
     }
 
-    private static func _imperialInches(_ text: String, bare: MeasureUnit) -> Double? {
-        let scanner = Scanner(string: text)
+    private static func _scanner(_ text: String) -> Scanner {
+        let scanner = Scanner(string: text.replacingOccurrences(of: ",", with: ""))
         scanner.charactersToBeSkipped = .whitespaces
+        return scanner
+    }
+
+    private static func _imperialInches(_ text: String, bare: MeasureUnit) -> Double? {
+        let scanner = _scanner(text)
         guard let first = _number(scanner) else { return nil }
         var inches: Double
         if scanner.scanString("'") != nil {
@@ -264,6 +273,10 @@ struct MeasureFormat: Equatable {
             inches = bare == .feet ? first * 12 : first
         }
         return scanner.isAtEnd ? inches : nil
+    }
+
+    private static func _number(_ text: String) -> Double? {
+        _number(_scanner(text))
     }
 
     private static func _number(_ scanner: Scanner) -> Double? {
@@ -293,7 +306,7 @@ extension MeasureFormat {
         let metric = !Locale.current.isUS
         return MeasureFormat(
             unit: defaults.string(forKey: Key.unit).flatMap { MeasureUnit(rawValue: $0) } ?? (metric ? .millimeters : .feet),
-            style: (defaults.object(forKey: Key.style) as? Int).flatMap { MeasureStyle(rawValue: $0) } ?? .fractional,
+            style: (defaults.object(forKey: Key.style) as? Int).flatMap { MeasureStyle(rawValue: $0) } ?? (metric ? .decimal : .fractional),
             precision: (defaults.object(forKey: Key.precision) as? Int).flatMap { precisions.contains($0) ? $0 : nil } ?? 4
         )
     }
@@ -315,17 +328,17 @@ extension MeasureFormat {
     var measure: PDFValue {
         let perUnit = Measurement(value: 1, unit: unit.length).converted(to: .inches).value
         let rounding: [String: PDFValue] = unit == .millimeters ? ["F": .name("R")] : ["D": .int(100)]
-        let last = style == .fractional && !unit.isMetric
-            ? Self._number("in", unit == .feet ? 12 : 1, ["F": .name("F"), "D": .int(precision)])
-            : Self._number(unit.symbol, 1, rounding)
-        let distance = unit == .feet && style == .fractional ? [Self._number("ft", 1), last] : [last]
+        let display: [String: PDFValue] = style == .fractional ? ["F": .name("F"), "D": .int(precision)] : rounding
+        let compound = unit == .feet && style == .fractional
+        let last = compound ? Self._number("in", 12, display) : Self._number(unit.symbol, 1, display)
+        let distance = compound ? [Self._number("ft", 1), last] : [last]
         return .dict([
             "Type": .name("Measure"),
             "Subtype": .name("RL"),
             "R": .text(scaleText),
             "X": .array([Self._number(unit.symbol, factor / 72 / perUnit)]),
             "D": .array(distance),
-            "A": .array([Self._number("sq \(unit.symbol)", 1, rounding)])
+            "A": .array([Self._number("sq \(unit.symbol)", 1, display)])
         ])
     }
 
@@ -340,7 +353,7 @@ extension MeasureFormat {
         self = .lastUsed
         unit = MeasureUnit(symbol: label) ?? unit
         scale = Self._scale(ratio: store.resolve(info["R"]).text ?? "", factor: factor)
-        if !unit.isMetric, let last = d.last {
+        if let last = d.last {
             style = store.resolve(last["F"]).name == "F" ? .fractional : .decimal
             if style == .fractional, let den = store.resolve(last["D"]).int, Self.precisions.contains(den) { precision = den }
         }
@@ -351,7 +364,7 @@ extension MeasureFormat {
     }
 
     private static func _scale(ratio: String, factor: Double) -> MeasureScale {
-        if ratio.hasPrefix("1:"), let n = Double(ratio.dropFirst(2)), abs(n - factor) <= factor * 1e-6 {
+        if ratio.hasPrefix("1:"), let n = _number(String(ratio.dropFirst(2))), abs(n - factor) <= factor * 1e-6 {
             return .oneToN(n)
         }
         let parts = ratio.components(separatedBy: " = ")

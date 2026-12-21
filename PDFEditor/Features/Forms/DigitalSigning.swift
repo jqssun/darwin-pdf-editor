@@ -154,7 +154,7 @@ final class DigitalSigning {
         guard doc.isSigned else { return true }
         return await Confirm.ask(
             String(localized: "This file is protected with digital signature"),
-            info: String(localized: "This operation will break all existing signatures. Would you like to continue?"),
+            info: String(localized: "This operation will break all existing signatures."),
             action: String(localized: "Continue"),
             on: presenter
         )
@@ -182,7 +182,7 @@ final class DigitalSigning {
         guard !identities.isEmpty else {
             notify(
                 String(localized: "No signing certificates"),
-                info: String(localized: "Add a certificate with its private key to your keychain to sign digitally."),
+                info: String(localized: "Signing digitally requires a certificate with its private key in the keychain."),
                 on: nil
             )
             return nil

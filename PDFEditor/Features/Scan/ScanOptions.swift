@@ -15,7 +15,7 @@ struct ScanOptions: View {
     @ObservedObject var scan: ScanEngine
     let tool: ScanTool
     @EnvironmentObject private var model: ReaderModel
-    @State private var sheet: ScanTool?
+    private var span = PageSpan()
 
     var body: some View {
         Group {
@@ -28,17 +28,21 @@ struct ScanOptions: View {
         switch tool {
         case .enhance:
             EnhanceOptions(scan: scan)
+            _range
             _apply
                 .disabled(!scan.enhance.isValid)
                 .help("Applies color filter, removes distortion and sets page size")
         case .crop:
+            _range
             _apply.help("Crops pages to their content. Drag the frame to adjust.")
         case .margins:
             LabeledContent("Color") {
                 ColorWell(color: $scan.fill)
             }
-            _apply.help("Fills page margins with color to free up space for notes and improve your printing experience.")
+            _range
+            _apply.help("Fills page margins with color to free up space for notes and improve printing.")
         case .split:
+            _range
             _apply.help("Splits double-page scans in two separate pages.")
         case .recognize:
             Text(_status)
@@ -48,24 +52,19 @@ struct ScanOptions: View {
                 LanguageMenu(scan: scan)
             }
             OCRLevelPicker(scan: scan)
+            _range
             _apply
         }
     }
 
+    private var _range: some View {
+        span.picker(count: editor.doc.pageCount, current: model.currentPage)
+    }
+
     private var _apply: some View {
-        Button(tool.action) { sheet = tool }
-            .sheet(item: $sheet) { tool in
-                PageRangeSheet(title: tool.title, count: editor.doc.pageCount, current: model.currentPage) {
-                    if tool == .recognize {
-                        LabeledContent("Language") {
-                            LanguageMenu(scan: scan)
-                        }
-                        OCRLevelPicker(scan: scan)
-                    }
-                } apply: { pages in
-                    scan.run(tool, on: pages)
-                }
-            }
+        let pages = span.pages(count: editor.doc.pageCount, current: model.currentPage)
+        return Button("Apply") { scan.run(tool, on: pages) }
+            .disabled(pages.isEmpty)
     }
 
     private var _status: LocalizedStringKey {

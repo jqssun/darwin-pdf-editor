@@ -8,7 +8,6 @@ struct ContentsToolbar: View {
         ForEach(ContentsTool.allCases) { tool in
             ToolButton(tool.title, symbol: tool.symbol, selected: session.tool == tool) { session.toggle(tool) }
         }
-        ToolMenu(HeaderFooterMenu.title, symbol: HeaderFooterMenu.symbol) { HeaderFooterMenu.nodes(editor) }
         ScanProgress(scan: session.scan)
     }
 }
@@ -18,13 +17,20 @@ struct ContentsOptions: View {
     @ObservedObject var session: ContentsSession
 
     var body: some View {
-        if let tool = session.tool {
-            switch tool {
-            case .text: TextControls(session: session)
-            case .image: ImageControls(session: session, tool: session.image)
-            case .redact: RedactControls(session: session)
-            case let .scan(tool): ScanOptions(editor: editor, scan: session.scan, tool: tool)
-            }
+        switch session.tool {
+        case .headerFooter: HeaderFooterOptions(editor: editor, tool: session.headerFooter)
+        case let tool?: Section { _controls(tool) }
+        case nil: EmptyView()
+        }
+    }
+
+    @ViewBuilder private func _controls(_ tool: ContentsTool) -> some View {
+        switch tool {
+        case .text: TextControls(session: session)
+        case .image: ImageControls(session: session, tool: session.image)
+        case .redact: RedactControls(session: session)
+        case let .scan(tool): ScanOptions(editor: editor, scan: session.scan, tool: tool)
+        case .headerFooter: EmptyView()
         }
     }
 }
@@ -34,7 +40,7 @@ private struct TextControls: View {
     @AppStorage(ContentsSettings.lines) private var lines = false
 
     var body: some View {
-        SegmentedPicker("Edit By", selection: $lines) {
+        SegmentedPicker("Edit", selection: $lines) {
             Text("Paragraph").tag(false)
             Text("Line").tag(true)
         }
@@ -92,6 +98,6 @@ private struct RedactControls: View {
             Text("Erase").help("Removes selected sensitive content, leaving white space").tag(RedactStyle.erase)
             Text("Blackout").help("Replaces selected sensitive content with black boxes").tag(RedactStyle.blackout)
         }
-        Button { FindRedact.present(session.editor) } label: { Label(FindRedact.title, systemImage: "text.magnifyingglass") }
+        FindRedactControls(session: session)
     }
 }

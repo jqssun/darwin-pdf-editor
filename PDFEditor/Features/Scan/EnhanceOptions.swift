@@ -27,11 +27,8 @@ struct EnhanceOptions: View {
             .disabled(!scan.sizing)
         }
         if scan.paper == .custom {
-            HStack(spacing: 4) {
-                PaperFields(size: $scan.custom, unit: .paper)
-                Text(UnitLength.paper.symbol)
-            }
-            .disabled(!scan.sizing)
+            PaperFields(size: $scan.custom, unit: .paper)
+                .disabled(!scan.sizing)
         }
     }
 }
@@ -49,7 +46,7 @@ extension ColorFilter {
         switch self {
         case .none: "Enhance filter is disabled"
         case .blackAndWhite: "Changes contrast and removes color"
-        case .colorScan: "Changes contrast, but saves colors"
+        case .colorScan: "Changes contrast but retains colors"
         }
     }
 }
