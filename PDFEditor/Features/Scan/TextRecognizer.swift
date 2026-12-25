@@ -114,11 +114,8 @@ struct TextLayer {
 
     func apply(to page: Page) throws {
         do {
-            let content = try PageContent(page: page)
-            var builder = PageBuilder(content)
-            if content.scan() != nil {
-                builder.remove(content.glyphs.filter(\.invisible))
-            }
+            var builder = try PageBuilder(PageContent(page: page))
+            builder.removeTextLayer()
             try builder.overlay(box, canvas: canvas)
             try builder.build()
         } catch {
@@ -132,5 +129,17 @@ struct TextLayer {
             let gap = CGRect(x: left.maxX, y: word.box.minY, width: right.minX - left.maxX, height: word.box.height)
             return [word, RecognizedWord(text: " ", box: gap.standardized)]
         } + line.suffix(1)
+    }
+}
+
+extension PageContent {
+    var textLayer: [ContentGlyph] {
+        glyphs.filter { $0.render == 3 }
+    }
+}
+
+extension PageBuilder {
+    mutating func removeTextLayer() {
+        remove(content.textLayer)
     }
 }

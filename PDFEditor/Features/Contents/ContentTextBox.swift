@@ -13,10 +13,7 @@ final class ContentTextBox {
     let content: PageContent
     let block: ContentTextBlock?
     var zoom: CGFloat
-    let storage = NSTextStorage()
-    let manager = NSLayoutManager()
-    let container = NSTextContainer()
-    private(set) lazy var view = Self._makeView(container)
+    let flow = ContentTextFlow()
     let canvas = EditCanvas()
     let undo = UndoManager()
     var place: TextPlacement
@@ -30,21 +27,19 @@ final class ContentTextBox {
         self.block = block
         self.content = content
         self.place = place
-        storage.addLayoutManager(manager)
-        manager.addTextContainer(container)
-        _setUp()
-        container.lineFragmentPadding = 0
-        container.widthTracksTextView = false
-        container.heightTracksTextView = false
         reflow()
         _adopt(typing.scaled(by: zoom))
         canvas.addSubview(view)
         guard let block else { return }
-        storage.setAttributedString(block.attributed().scaled(by: zoom))
-        guard let first = block.lines.first else { return }
-        let ascent = _baseline() / zoom
-        self.place.top = first.baseline + ascent
-        self.place.ascent = ascent
+        flow.anchor(block, in: &self.place, zoom: zoom)
+    }
+
+    var view: ContentTextFlow.View {
+        flow.view
+    }
+
+    var storage: NSTextStorage {
+        flow.storage
     }
 
     var text: NSAttributedString {
@@ -103,8 +98,7 @@ final class ContentTextBox {
     }
 
     func reflow() {
-        _orient()
-        container.size = CGSize(width: place.width.map { $0 * zoom } ?? 1e6, height: 1e6)
+        flow.reflow(width: place.width.map { $0 * zoom }, vertical: place.vertical)
     }
 
     func focus(_ caret: Int?) {
@@ -157,8 +151,8 @@ final class ContentTextBox {
 
     @discardableResult
     func layout() -> Bool {
-        manager.ensureLayout(for: container)
-        let used = manager.usedRect(for: container).union(manager.extraLineFragmentRect)
+        flow.manager.ensureLayout(for: flow.container)
+        let used = flow.manager.usedRect(for: flow.container).union(flow.manager.extraLineFragmentRect)
         let height = max(used.height, 4) / zoom
         let reading = CGRect(x: place.left, y: place.top - height, width: place.width ?? max(used.width + 4, 8) / zoom, height: height)
         let middle = PageGeometry(page: page, zoom: zoom).viewPoint(CGPoint(x: reading.midX, y: reading.midY).applying(toPage))
@@ -183,7 +177,7 @@ final class ContentTextBox {
         return ContentTextStyle(
             font: font.withSize(font.pointSize / zoom),
             color: attributes[.foregroundColor] as? PlatformColor ?? .black,
-            alignment: (attributes[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .left
+            alignment: (attributes[.paragraphStyle] as? NSParagraphStyle)?.resolvedAlignment ?? .left
         )
     }
 
@@ -221,12 +215,5 @@ final class ContentTextBox {
         FrameHandle.draw(around: outer, zoom: zoom, in: context, handles: Self.grips)
         FrameHandle.drawKnob(at: stem.knob, from: stem.edge, zoom: zoom, in: context)
         context.restoreGState()
-    }
-
-    private func _baseline() -> CGFloat {
-        manager.ensureLayout(for: container)
-        guard manager.numberOfGlyphs > 0 else { return (view.typingAttributes[.font] as? PlatformFont)?.ascender ?? 0 }
-        let fragment = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
-        return place.vertical ? fragment.midY : fragment.minY + manager.location(forGlyphAt: 0).y
     }
 }

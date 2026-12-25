@@ -14,11 +14,6 @@ extension ContentTextTool: NSTextViewDelegate {
         _sync()
     }
 
-    func textView(_ view: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
-        if let font = _substitute(text, for: view.typingAttributes[.font]) { view.typingAttributes[.font] = font }
-        return true
-    }
-
     func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard KeyCommand(selector) == .cancel else { return false }
         commit()

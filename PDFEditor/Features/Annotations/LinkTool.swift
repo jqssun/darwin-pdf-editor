@@ -9,10 +9,12 @@ enum LinkEditing {
         let link = Annot.make("Link", rect: rect, in: doc)
         link["Border"] = .array([.int(0), .int(0), .int(0)])
         if lines.count > 1 { link.quads = lines.map { Quad($0) } }
-        let pasted = Clipboard.general.link.flatMap(URL.init(string:))
-            .flatMap { ["http", "https"].contains($0.scheme) ? $0.absoluteString : nil }
-        if let pasted { link["A"] = uri(pasted) }
         return link
+    }
+
+    @MainActor
+    static var pasted: String? {
+        Clipboard.general.link.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme) ? $0.absoluteString : nil }
     }
 
     static func uri(_ url: String) -> PDFValue {
@@ -166,6 +168,7 @@ final class LinkTool: ObservableObject, AnnotatingTool {
     func create(_ rect: CGRect, lines: [CGRect] = [], on index: Int, editor: DocumentEditor) {
         guard let page = editor.doc.page(at: index) else { return }
         let link = LinkEditing.make(rect, lines: lines, in: editor.doc)
+        if let pasted = LinkEditing.pasted { link["A"] = LinkEditing.uri(pasted) }
         editor.add([link], to: page, name: String(localized: "Add Link"))
         select(link, on: index, editor: editor)
     }

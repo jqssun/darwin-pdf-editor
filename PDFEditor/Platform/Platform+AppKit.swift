@@ -45,6 +45,10 @@ extension NSView {
         window?.backingScaleFactor ?? 2
     }
 
+    var isOnScreen: Bool {
+        window?.occlusionState.contains(.visible) == true
+    }
+
     func fill(_ child: NSView) {
         child.frame = bounds
         child.autoresizingMask = [.width, .height]

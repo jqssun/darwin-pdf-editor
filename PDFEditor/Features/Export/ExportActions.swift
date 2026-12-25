@@ -125,17 +125,12 @@ struct ExportActions {
     }
 
     func _copy(_ editor: DocumentEditor) -> Doc? {
-        let doc = editor.doc
-        guard !editor.formFiller.signing.isPending else {
-            _fail(ExportError.pendingSignature)
+        do {
+            return try Exporter.copy(of: editor)
+        } catch {
+            _fail(error)
             return nil
         }
-        guard let copy = try? Doc(data: doc.store.saved(), password: doc.password) else {
-            _fail(CocoaError(.fileReadCorruptFile))
-            return nil
-        }
-        doc.preparers.forEach { $0(copy) }
-        return copy
     }
 
     func _sheet(_ view: some View) -> SheetHandle {

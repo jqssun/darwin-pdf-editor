@@ -27,8 +27,12 @@ struct ContentGlyph {
     let font: ContentFont
     let color: CGColor
     let adjust: Double
-    let invisible: Bool
+    let render: Int
     let marks: [OpKey]
+
+    var invisible: Bool {
+        render == 3 || render == 7
+    }
 
     var flow: CGFloat {
         vertical ? angle - .pi / 2 : angle
@@ -52,6 +56,7 @@ struct ContentImage {
     let pixels: CGSize
     let fill: CGColor
     let oc: [PDFValue]
+    let mcid: Int?
 
     var frame: CGRect {
         CGRect(x: 0, y: 0, width: 1, height: 1).applying(ctm)
@@ -90,9 +95,10 @@ final class PageContent {
         let actual: String?
         let first: Int
         let oc: PDFValue?
+        let mcid: Int?
     }
 
-    private struct State {
+    struct State {
         var ctm = CGAffineTransform.identity
         var fill = CGColor(gray: 0, alpha: 1)
         var fillAlpha = 1.0
@@ -109,6 +115,15 @@ final class PageContent {
         var clip = CGRect.infinite
     }
 
+    struct Spot {
+        let state: State
+        let tm: CGAffineTransform
+        let tlm: CGAffineTransform
+        let text: Bool
+    }
+
+    private static let spotted: Set = ["Tj", "TJ", "'", "\"", "Do", "BDC", "BMC", "EMC"]
+
     let store: PDFObjects
     let page: [String: PDFValue]
     let num: Int?
@@ -120,11 +135,14 @@ final class PageContent {
     private(set) var images: [ContentImage] = []
     private(set) var paints: [ContentPaint] = []
     private(set) var actualTexts: Set<OpKey> = []
+    private(set) var mcids: Set<Int> = []
+    private(set) var spots: [OpKey: Spot] = [:]
     private var fonts: [String: ContentFont] = [:]
     private var state = State()
     private var stack: [State] = []
     private var tm = CGAffineTransform.identity
     private var tlm = CGAffineTransform.identity
+    private var text = false
     private var path: [OpKey] = []
     private var parts: [(ops: [OpKey], bounds: CGRect)] = []
     private var shape = CGMutablePath()
@@ -176,6 +194,7 @@ final class PageContent {
         let depth = stack.count
         for (index, op) in stream.ops.enumerated() {
             let key = OpKey(usage: usage, op: index)
+            if Self.spotted.contains(op.name) { spots[key] = Spot(state: state, tm: tm, tlm: tlm, text: text) }
             switch op.name {
             case "BT", "ET", "Td", "TD", "Tm", "T*", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Tj", "TJ", "'", "\"":
                 try _text(op, key: key, resources: stream.resources)
@@ -202,7 +221,15 @@ final class PageContent {
                 }
                 let actual = properties?["ActualText"].flatMap { store.resolve($0).text }
                 if actual != nil { actualTexts.insert(key) }
-                marks.append(_Mark(op: key, actual: actual, first: glyphs.count, oc: op.operands.first?.name == "OC" ? named : nil))
+                let mcid = properties.flatMap { store.resolve($0["MCID"]).int }
+                if key.usage.isEmpty, let mcid { mcids.insert(mcid) }
+                marks.append(_Mark(
+                    op: key,
+                    actual: actual,
+                    first: glyphs.count,
+                    oc: op.operands.first?.name == "OC" ? named : nil,
+                    mcid: mcid
+                ))
             case "EMC":
                 if let mark = marks.popLast(), let actual = mark.actual, mark.first < glyphs.count {
                     glyphs[mark.first].text = actual
@@ -259,7 +286,9 @@ final class PageContent {
         default:
             guard let array = space.array, let family = store.resolve(array.first).name else { return 0 }
             switch family {
-            case "ICCBased": return store.resolve(array.count > 1 ? array[1] : nil)["N"]?.int ?? 3
+            case "ICCBased":
+                let count = store.resolve(array.count > 1 ? array[1] : nil)["N"]?.int ?? 3
+                return [1, 3, 4].contains(count) ? count : 0
             case "CalRGB", "Lab": return 3
             case "CalGray": return 1
             default: return 0
@@ -382,7 +411,8 @@ final class PageContent {
                 isMask: isMask,
                 pixels: pixels,
                 fill: state.fill,
-                oc: marks.compactMap(\.oc)
+                oc: marks.compactMap(\.oc),
+                mcid: marks.last { $0.mcid != nil }?.mcid
             ))
         case "Form":
             let id = ref.ref ?? -1
@@ -391,6 +421,8 @@ final class PageContent {
             defer { drawing.remove(id) }
             let saved = state
             let savedStack = stack
+            let savedText = text
+            text = false
             if let matrix = store.resolve(dict["Matrix"]).matrix {
                 state.ctm = matrix.concatenating(state.ctm)
             }
@@ -403,6 +435,7 @@ final class PageContent {
             )
             state = saved
             stack = savedStack
+            text = savedText
         default:
             break
         }
@@ -421,6 +454,9 @@ final class PageContent {
         case "BT":
             tm = .identity
             tlm = .identity
+            text = true
+        case "ET":
+            text = false
         case "Td" where numbers.count == 2, "TD" where numbers.count == 2:
             if op.name == "TD" { state.leading = -numbers[1] }
             tlm = CGAffineTransform(translationX: numbers[0], y: numbers[1]).concatenating(tlm)
@@ -434,7 +470,7 @@ final class PageContent {
         case "Tw": state.wordSpacing = numbers.first ?? 0
         case "Tz": state.scale = (numbers.first ?? 100) / 100
         case "TL": state.leading = numbers.first ?? 0
-        case "Tr": state.render = Int(numbers.first ?? 0)
+        case "Tr": state.render = numbers.first.flatMap { Int(exactly: $0.rounded(.towardZero)) } ?? 0
         case "Ts": state.rise = numbers.first ?? 0
         case "Tf":
             guard let name = op.operands.first?.name, let ref = store.dict(resources["Font"])[name] else { return }
@@ -505,7 +541,7 @@ final class PageContent {
                 font: font,
                 color: state.fill.copy(alpha: state.fillAlpha) ?? state.fill,
                 adjust: state.size == 0 ? -shift.advance * 1000 : -(shift.advance * 1000 + 1000 * spacing / state.size),
-                invisible: state.render == 3 || state.render == 7,
+                render: state.render,
                 marks: marked
             ))
             tm = (font.vertical

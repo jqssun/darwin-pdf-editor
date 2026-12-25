@@ -26,12 +26,24 @@ final class EditCanvas: EditorHost, PinchHidden {
     }
 }
 
-extension ContentTextBox {
-    static let verticalLayout = false
+extension ContentTextFlow {
+    typealias View = EditorTextView
 
     static func _makeView(_ container: NSTextContainer) -> EditorTextView {
-        EditorTextView(frame: .zero, textContainer: container)
+        let view = EditorTextView(frame: .zero, textContainer: container)
+        view.allowsEditingTextAttributes = true
+        view.backgroundColor = .clear
+        view.isScrollEnabled = false
+        view.contentInsetAdjustmentBehavior = .never
+        view.textContainerInset = .zero
+        return view
     }
+
+    func _orient(_ vertical: Bool) {}
+}
+
+extension ContentTextBox {
+    static let verticalLayout = false
 
     var string: String {
         view.text ?? ""
@@ -49,20 +61,9 @@ extension ContentTextBox {
         reflow()
     }
 
-    func _setUp() {
-        canvas.undo = undo
-        view.allowsEditingTextAttributes = true
-        view.backgroundColor = .clear
-        view.isScrollEnabled = false
-        view.contentInsetAdjustmentBehavior = .never
-        view.textContainerInset = .zero
-    }
-
     func _adopt(_ typing: TextAttributes) {
         view.adopt(typing)
     }
-
-    func _orient() {}
 
     func _index(at point: CGPoint) -> Int {
         guard let position = view.closestPosition(to: point) else { return 0 }

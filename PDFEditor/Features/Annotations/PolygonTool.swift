@@ -40,7 +40,7 @@ final class PolygonTool: VertexTool, AnnotatingTool {
     }
 
     override func finish(_ vertices: [CGPoint], on page: Page, at index: Int, editor: DocumentEditor) {
-        let annot = _make(vertices, in: editor.doc)
+        let annot = Self.make(shape, vertices, params: settings[shape.params], in: editor.doc, author: settings.author)
         AnnotationArt.refresh(annot)
         editor.add([annot], to: page, name: shape.params.name)
         editor.select([annot])
@@ -64,21 +64,19 @@ final class PolygonTool: VertexTool, AnnotatingTool {
         super.draw(on: page, zoom: zoom, in: context)
     }
 
-    private func _make(_ vertices: [CGPoint], in doc: Doc) -> Annot {
-        let kind = shape.params
-        let params = settings[kind]
-        let cloud = _closed ? params.cloud : nil
+    static func make(_ shape: ShapeKind, _ vertices: [CGPoint], params: ToolParams, in doc: Doc, author: String) -> Annot {
+        let kind = shape.params, closed = shape == .polygon
+        let cloud = closed ? params.cloud : nil
         let frame = Cloud.frame(vertices, width: params.width, intensity: cloud)
-        let annot = Annot.make(_closed ? "Polygon" : "PolyLine", rect: frame, in: doc, author: settings.author)
+        let annot = Annot.make(closed ? "Polygon" : "PolyLine", rect: frame, in: doc, author: author)
         annot.vertices = vertices
         annot.stroke = params.faded(params.color, kind: kind)
-        if _closed {
+        if closed {
             annot.fill = params.faded(params.fill, kind: kind)
             annot.hatch = params.hatch
         }
         annot.setBorder(width: params.width, dash: params.border.dash)
-        annot.cloud = cloud
-        annot.intent = cloud == nil ? nil : "PolygonCloud"
+        annot.clouded(cloud)
         annot.blend = params.blend
         return annot
     }

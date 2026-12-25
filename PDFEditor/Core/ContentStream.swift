@@ -44,7 +44,7 @@ enum ContentStream {
         }
         let bytes = lexer.bytes
         let begin = lexer.pos + 1
-        if let length = (dict["L"] ?? dict["Length"])?.int, begin + length <= bytes.count {
+        if let length = (dict["L"] ?? dict["Length"])?.int, length >= 0, begin + length <= bytes.count {
             var probe = PDFLexer(bytes, at: begin + length)
             if case let (.keyword("EI"), range)? = try? probe.next() {
                 lexer.pos = range.upperBound

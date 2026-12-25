@@ -72,7 +72,10 @@ extension FormScripts {
         },
         "fillColor": { _, field, value in _characteristic(field, "BG", value) },
         "strokeColor": { _, field, value in _characteristic(field, "BC", value) },
-        "lineWidth": { _, field, value in _border(field) { $0["W"] = .real(value.toDouble()) } },
+        "lineWidth": { _, field, value in
+            guard let width = _finite(value.toDouble()), width >= 0 else { return }
+            _border(field) { $0["W"] = .real(width) }
+        },
         "textColor": { _, field, value in
             guard let parts = _components(value), !parts.isEmpty else { return }
             _appearance(field) { $0.components = parts }
@@ -82,12 +85,12 @@ extension FormScripts {
             _appearance(field) { $0.font = name }
         },
         "textSize": { _, field, value in
-            guard value.toDouble() >= 0 else { return }
-            _appearance(field) { $0.size = CGFloat(value.toDouble()) }
+            guard let size = _finite(value.toDouble()), size >= 0 else { return }
+            _appearance(field) { $0.size = CGFloat(size) }
         },
         "rect": { _, field, value in
             let numbers = value.toArray()?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
-            guard numbers.count == 4 else { return }
+            guard numbers.count == 4, numbers.allSatisfy(\.isFinite) else { return }
             field.widgets
                 .forEach { $0.rect = CGRect(corners: CGPoint(x: numbers[0], y: numbers[1]), CGPoint(x: numbers[2], y: numbers[3])) }
         },
@@ -288,9 +291,13 @@ extension FormScripts {
         }
     }
 
+    private static func _finite(_ number: Double?) -> Double? {
+        number.flatMap { $0.isFinite ? $0 : nil }
+    }
+
     private static func _components(_ value: JSValue) -> [Double]? {
         guard let array = value.toArray(), let space = array.first as? String else { return nil }
-        let parts = array.dropFirst().map { ($0 as? NSNumber)?.doubleValue ?? 0 }
+        let parts = array.dropFirst().map { _finite(($0 as? NSNumber)?.doubleValue) ?? 0 }
         let count = ["T": 0, "G": 1, "RGB": 3, "CMYK": 4][space]
         guard let count, parts.count >= count else { return nil }
         return Array(parts.prefix(count))

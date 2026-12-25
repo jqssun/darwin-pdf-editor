@@ -68,8 +68,8 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         switch finished {
         case let .frame(drag):
             guard let selected, frame != drag.original else { return }
-            let ctm = ContentEditing.moved(selected.image.ctm, to: frame)
-            _commit(selected.page, index: selected.index, name: drag.name) { try ContentEditing.transform(selected.image, to: ctm, in: $0) }
+            let frame = frame
+            _commit(selected.page, index: selected.index, name: drag.name) { try ContentEditing.move(selected.image, to: frame, in: $0) }
         case let .add(start, end):
             let rect = CGRect(corners: start, end)
             let index = gesturePage
@@ -224,9 +224,8 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         let message = String(localized: "Choose an image to replace the selected one.")
         guard let picking = selected, let picked = await _choose(message, at: picking.image.frame, page: picking.index),
               let selected else { return }
-        let target = _oriented(picked.size, on: selected.page).fitted(in: selected.image.frame)
         _commit(selected.page, index: selected.index, name: String(localized: "Replace Image")) {
-            try ContentEditing.place(picked.image, frame: target, replacing: selected.image, in: $0)
+            try Self.replace(selected.image, with: picked, on: selected.page, in: $0)
         }
     }
 
@@ -237,12 +236,20 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         index: Int,
         name: String = String(localized: "Add Image")
     ) {
-        guard let page = session.editor.doc.page(at: index), let content = session.content(of: page) else { return }
+        guard let page = session.editor.doc.page(at: index), session.content(of: page) != nil else { return }
+        _commit(page, index: index, name: name) { try Self.insert(picked, in: rect, at: point, on: page, in: $0) }
+    }
+
+    static func insert(_ picked: (image: CGImage, size: CGSize), in rect: CGRect?, at point: CGPoint, on page: Page, in content: PageContent) throws {
         let oriented = _oriented(picked.size, on: page)
         let target = (rect.map { oriented.fitted(in: $0) }
             ?? CGRect(x: point.x - oriented.width / 2, y: point.y - oriented.height / 2, width: oriented.width, height: oriented.height))
             .clamped(in: content.cropBox)
-        _commit(page, index: index, name: name) { try ContentEditing.place(picked.image, frame: target, replacing: nil, in: $0) }
+        try ContentEditing.place(picked.image, frame: target, replacing: nil, in: content)
+    }
+
+    static func replace(_ image: ContentImage, with picked: (image: CGImage, size: CGSize), on page: Page, in content: PageContent) throws {
+        try ContentEditing.place(picked.image, frame: _oriented(picked.size, on: page).fitted(in: image.frame), replacing: image, in: content)
     }
 
     func startCrop() {
@@ -296,15 +303,17 @@ final class ContentImageTool: PageTool, ImageCropDelegate {
         session.content(of: hit.page)?.images.last { $0.frame.contains(hit.point) }
     }
 
-    private func _oriented(_ size: CGSize, on page: Page) -> CGSize {
+    private static func _oriented(_ size: CGSize, on page: Page) -> CGSize {
         page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
     }
 
     private func _commit(_ page: Page, index: Int, name: String, select: Bool = true, _ edit: (PageContent) throws -> Void) {
+        let old = session.content(of: page)?.images ?? []
         selected = nil
         preview = nil
         guard session.commit(on: page, name: name, edit) else { return session.changed() }
-        if select, let image = session.content(of: page)?.images.last {
+        let images = session.content(of: page)?.images ?? []
+        if select, let image = images.first(where: { new in !old.contains { $0.ref == new.ref && $0.ctm == new.ctm } }) ?? images.last {
             self.select(image, on: page, index: index)
         } else {
             session.changed()

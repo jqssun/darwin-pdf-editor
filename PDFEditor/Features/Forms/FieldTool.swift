@@ -53,12 +53,6 @@ final class FieldTool: PageTool {
     private func _place(_ rect: CGRect, on page: Page, editor: DocumentEditor) {
         guard editor.session(FormsSession.self).permits(then: { [weak self] in self?._place(rect, on: page, editor: editor) })
         else { return }
-        var widget: Annot?
-        editor.perform(FieldAuthoring.addName) {
-            let made = FieldAuthoring.make(kind, rect: rect, on: page, joining: group)
-            editor.add([made], to: page, name: FieldAuthoring.addName)
-            widget = made
-        }
-        if let widget { editor.select([widget]) }
+        editor.select([FieldAuthoring.add(kind, rect: rect, on: page, joining: group, editor: editor)])
     }
 }

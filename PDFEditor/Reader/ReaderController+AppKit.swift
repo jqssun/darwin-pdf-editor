@@ -83,6 +83,12 @@ final class ReaderController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         binding.bind(self)
         binding.keep(sidebar.publisher(for: \.isCollapsed).dropFirst().sink { UserDefaults.standard.set(!$0, forKey: Self.sidebarKey) })
         binding.keep(inspector.publisher(for: \.isCollapsed).sink { [weak self] _ in self?._syncInfo() })
+        binding.keep(model.$editor
+            .map { $0.map { $0.pendingChanged.prepend(!$0.pending.isEmpty).eraseToAnyPublisher() } ?? Just(false).eraseToAnyPublisher() }
+            .switchToLatest()
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] in self?._editing($0) })
     }
 
     func _showInspector(_ shows: Bool) {
@@ -354,6 +360,33 @@ extension ViewCommands {
 
 extension NSToolbarItem.Identifier {
     static let selection = Self("PDFEditor.selection")
+}
+
+extension ReaderController: NSEditor {
+    func _editing(_ on: Bool) {
+        guard let document = document as? NSDocument else { return }
+        if on { document.objectDidBeginEditing(self) } else { document.objectDidEndEditing(self) }
+    }
+
+    func discardEditing() {
+        model.editor?.commitPending()
+    }
+
+    func commitEditing() -> Bool {
+        model.editor?.commitPending()
+        return true
+    }
+
+    func commitEditing(withDelegate delegate: Any?, didCommit selector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
+        let done = commitEditing()
+        guard let delegate = delegate as? NSObject, let selector else { return }
+        typealias Reply = @convention(c) (NSObject, Selector, AnyObject, Bool, UnsafeMutableRawPointer?) -> Void
+        unsafeBitCast(delegate.method(for: selector), to: Reply.self)(delegate, selector, self, done, contextInfo)
+    }
+
+    func commitEditingWithoutPresentingError() throws {
+        _ = commitEditing()
+    }
 }
 
 

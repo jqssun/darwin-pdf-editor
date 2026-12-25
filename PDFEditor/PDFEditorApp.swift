@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension PDFEditorApp {
-    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ProcessInfo.processInfo.processName
+    nonisolated static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ProcessInfo.processInfo.processName
 }
 
 struct SettingsView: View {
@@ -19,6 +19,7 @@ struct SettingsView: View {
             .font(.footnote)
             .foregroundStyle(PrivateKey.isValid(draft) ? Color.secondary : Color.red)
             .fixedSize(horizontal: false, vertical: true)
+            MCPSettings()
         }
         #if os(macOS)
         .padding(20)

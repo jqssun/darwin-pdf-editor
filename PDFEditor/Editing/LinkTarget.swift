@@ -98,11 +98,10 @@ final class TextLinks {
     }
 
     private nonisolated static func _detect(on page: PDFPage, index: Int) -> [Match] {
-        let types: NSTextCheckingResult.CheckingType = [.link, .phoneNumber]
-        guard let text = page.string, let detector = try? NSDataDetector(types: types.rawValue) else { return [] }
+        guard let text = page.string, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        else { return [] }
         return detector.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).compactMap { result in
-            let url = result.url ?? result.phoneNumber.flatMap { number in URL(string: "tel:" + number.filter { !$0.isWhitespace }) }
-            guard let url, let rects = page.selection(for: result.range)?.lineRects(at: index), !rects.isEmpty else { return nil }
+            guard let url = result.url, let rects = page.selection(for: result.range)?.lineRects(at: index), !rects.isEmpty else { return nil }
             return Match(url: url, rects: rects)
         }
     }

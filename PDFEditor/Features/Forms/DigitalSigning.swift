@@ -152,9 +152,25 @@ final class DigitalSigning {
 
     static func confirmBreaking(_ doc: Doc, on presenter: Presenter?) async -> Bool {
         guard doc.isSigned else { return true }
-        return await Confirm.ask(
+        return await _ask(String(localized: "This operation will break all existing signatures."), on: presenter)
+    }
+
+    static func confirmChange(_ doc: Doc, on presenter: Presenter?) async -> Bool {
+        guard doc.isSigned else { return true }
+        return await _ask(String(localized: "Signature checks will show that the document was changed after signing."), on: presenter)
+    }
+
+    static func confirmChange(_ editor: DocumentEditor, then change: @escaping () -> Void) {
+        guard editor.doc.isSigned else { return change() }
+        Task {
+            if await confirmChange(editor.doc, on: editor.presenter) { change() }
+        }
+    }
+
+    private static func _ask(_ info: String, on presenter: Presenter?) async -> Bool {
+        await Confirm.ask(
             String(localized: "This file is protected with digital signature"),
-            info: String(localized: "This operation will break all existing signatures."),
+            info: info,
             action: String(localized: "Continue"),
             on: presenter
         )

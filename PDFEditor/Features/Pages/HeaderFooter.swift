@@ -42,7 +42,7 @@ enum HeaderFooter {
         }
     }
 
-    enum Mark: String {
+    enum Mark: String, CaseIterable {
         case pageNum = "PageNum"
         case bates = "Bates"
         case header = "Header"
@@ -147,6 +147,10 @@ enum HeaderFooter {
             mode == .text ? text : format.text(format.start + index - first, of: format.start + count - 1 - first)
         }
 
+        func title(editing present: Set<Mark>) -> String {
+            (mode == .bates ? .numbers : mode).title(editing: mode.found(in: present))
+        }
+
         func replaces(_ old: Found) -> Bool {
             switch mode {
             case .numbers, .bates: Mode.numbers.marks.union(Mode.bates.marks).contains(old.mark)
@@ -159,6 +163,7 @@ enum HeaderFooter {
         let ops: [OpKey]
         let mark: Mark
         let attached: Set<String>
+        let text: String?
     }
 
     static func apply(_ job: Job, to indices: [Int], in doc: Doc) throws {
@@ -202,6 +207,10 @@ enum HeaderFooter {
         }
     }
 
+    static func marks(in doc: Doc) -> Set<Mark> {
+        doc.pages.reduce(into: []) { $0.formUnion(marks(on: $1)) }
+    }
+
     static func marks(on page: Page) -> Set<Mark> {
         guard let data = try? PageContent.data(of: page.attribute("Contents"), in: page.store),
               let ops = try? ContentStream.ops(data) else { return [] }
@@ -215,7 +224,7 @@ enum HeaderFooter {
 
     private static func _marks(_ ops: [ContentOp], resources: [String: PDFValue], store: PDFObjects) -> [Found] {
         var out: [Found] = []
-        var open: [(start: Int, found: (mark: Mark, attached: Set<String>)?)] = []
+        var open: [(start: Int, found: (mark: Mark, attached: Set<String>, text: String?)?)] = []
         for (index, op) in ops.enumerated() {
             switch op.name {
             case "BMC":
@@ -224,7 +233,7 @@ enum HeaderFooter {
                 open.append((index, op.operands.first?.name == "Artifact" ? _pagination(op.operands.last, resources, store) : nil))
             case "EMC":
                 guard let last = open.popLast(), let found = last.found else { continue }
-                out.append(Found(ops: (last.start ... index).map { OpKey(usage: [], op: $0) }, mark: found.mark, attached: found.attached))
+                out.append(Found(ops: (last.start ... index).map { OpKey(usage: [], op: $0) }, mark: found.mark, attached: found.attached, text: found.text))
             default:
                 break
             }
@@ -233,13 +242,13 @@ enum HeaderFooter {
     }
 
     private static func _pagination(_ operand: PDFValue?, _ resources: [String: PDFValue], _ store: PDFObjects)
-        -> (mark: Mark, attached: Set<String>)?
+        -> (mark: Mark, attached: Set<String>, text: String?)?
     {
         let info = operand?.name.map { store.dict(store.dict(resources["Properties"])[$0]) } ?? store.dict(operand)
         guard store.resolve(info["Type"]).name == "Pagination", let mark = store.resolve(info["Subtype"]).name.flatMap(Mark.init) else {
             return nil
         }
-        return (mark, Set(store.array(info["Attached"]).compactMap { store.resolve($0).name }))
+        return (mark, Set(store.array(info["Attached"]).compactMap { store.resolve($0).name }), store.resolve(info["ActualText"]).text)
     }
 }
 
@@ -269,7 +278,7 @@ final class HeaderFooterTool: PointerBacked, ObservableObject {
 
     func apply(to pages: [Int]) {
         let job = job, doc = editor.doc
-        let name = (job.mode == .bates ? .numbers : job.mode).title(editing: job.mode.found(in: marks))
+        let name = job.title(editing: marks)
         if job.mode == .text {
             recents = [job.text] + recents.filter { $0 != job.text }
             UserDefaults.standard.set(recents, forKey: Self.recentsKey)
@@ -287,11 +296,13 @@ final class HeaderFooterTool: PointerBacked, ObservableObject {
         UserDefaults.standard.removeObject(forKey: Self.recentsKey)
     }
 
-    private func _perform(_ name: String, _ body: () throws -> Void) {
-        do {
-            try editor.perform(name, body)
-        } catch {
-            Platform.beep()
+    private func _perform(_ name: String, _ body: @escaping () throws -> Void) {
+        DigitalSigning.confirmChange(editor) { [editor] in
+            do {
+                try editor.perform(name, body)
+            } catch {
+                Platform.beep()
+            }
         }
     }
 

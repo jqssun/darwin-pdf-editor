@@ -4,6 +4,7 @@ import AppKit
 final class PDFFileDocument: NSDocument {
     nonisolated(unsafe) var data: Data?
     nonisolated(unsafe) var doc: Doc?
+    var password = ""
 
     override nonisolated init() {
         super.init()

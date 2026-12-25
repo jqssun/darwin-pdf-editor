@@ -50,8 +50,8 @@ enum Annotations {
         let tool = make(button, settings: settings)
         let selection = editor.selectTool.selection
         editor.use(tool, in: .annotations)
-        if let kind = tool.params, kind.markup != nil, let selection {
-            Markup.apply(kind, params: settings[kind], to: selection, editor: editor, author: settings.author)
+        if let markup = tool as? MarkupTool, let selection {
+            markup.apply(selection, editor: editor)
         }
     }
 

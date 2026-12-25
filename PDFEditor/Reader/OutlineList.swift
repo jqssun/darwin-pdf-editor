@@ -1,11 +1,11 @@
 import SwiftUI
 
 extension DocumentEditor {
-    func editOutline(_ name: String, _ change: (inout OutlineTree) -> Void) {
+    func editOutline(_ name: String, _ change: (inout OutlineTree) throws -> Void) rethrows {
         guard doc.canBookmark else { return }
-        perform(name) {
+        try perform(name) {
             var tree = OutlineTree(store)
-            change(&tree)
+            try change(&tree)
             tree.save()
         }
     }
@@ -118,7 +118,7 @@ struct OutlineList: View {
             .divider,
             .action(String(localized: "Rename"), enabled: allowed && roots.count == 1) { renaming = roots.first },
             .action(String(localized: "Set to Current Page"), enabled: allowed) {
-                if let here = _here { editor.editOutline(String(localized: "Set to Current Page")) { $0.point(roots, to: here) } }
+                if let here = _here { editor.editOutline(String(localized: "Set to Current Page")) { $0.point(roots, to: OutlineTree.dest(here)) } }
             },
             .submenu(String(localized: "Style"), enabled: allowed, _styles(roots, items: roots.compactMap { found[$0] })),
             .divider,
@@ -162,7 +162,7 @@ struct OutlineList: View {
         let title = String(localized: "Page \(editor.doc.label(at: page) ?? String(page + 1))")
         var added: Int?
         editor.editOutline(child ? String(localized: "Add Child") : String(localized: "Add Item")) {
-            added = $0.add(title, target: here, into: parent, after: after)
+            added = $0.add(title, target: OutlineTree.dest(here), into: parent, after: after)
         }
         guard let added else { return }
         shown[parent] = true

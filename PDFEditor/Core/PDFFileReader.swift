@@ -36,6 +36,7 @@ final class PDFFileReader: PDFObjects {
         "FDecodeParms",
         "DL"
     ]
+    private static let _nesting = 32
 
     let bytes: Data
     let version: String
@@ -64,7 +65,7 @@ final class PDFFileReader: PDFObjects {
         if let encrypt = trailer["Encrypt"] {
             encryptNum = encrypt.ref
             let id = resolve(trailer["ID"]).array?.first?.data ?? Data()
-            guard var security = SecurityHandler(dict(encrypt), id: id, password: password) else { throw Locked() }
+            var security = try SecurityHandler(dict(encrypt), id: id, password: password)
             cache = [:]
             packs = [:]
             self.security = security
@@ -96,7 +97,7 @@ final class PDFFileReader: PDFObjects {
 
     func object(_ num: Int) -> PDFValue? {
         if let hit = cache[num] { return hit }
-        guard let entry = entries[num], loading.insert(num).inserted else { return nil }
+        guard let entry = entries[num], loading.count < Self._nesting, loading.insert(num).inserted else { return nil }
         defer { loading.remove(num) }
         let value: PDFValue?
         switch entry {
@@ -264,11 +265,11 @@ final class PDFFileReader: PDFObjects {
     private func _pack(_ stream: Int) -> _Pack? {
         if let hit = packs[stream] { return hit }
         guard case let .stream(info, _)? = object(stream), let data = try? decoded(.ref(stream, 0)),
-              let count = resolve(info["N"]).int, let first = resolve(info["First"]).int else { return nil }
+              let count = resolve(info["N"]).int, let first = resolve(info["First"]).int, count >= 0, first >= 0 else { return nil }
         var lexer = PDFLexer(data)
         var pairs: [(num: Int, offset: Int)] = []
         for _ in 0 ..< count {
-            guard case let .int(num)? = try? lexer.value(), case let .int(offset)? = try? lexer.value() else { break }
+            guard case let .int(num)? = try? lexer.value(), case let .int(offset)? = try? lexer.value(), offset >= 0 else { break }
             pairs.append((num, offset))
         }
         let pack = _Pack(body: lexer.bytes, first: first, pairs: pairs)
@@ -278,6 +279,7 @@ final class PDFFileReader: PDFObjects {
 
     private func _rescue(_ num: Int) -> PDFValue? {
         if scanned == nil {
+            scanned = [:]
             var found: [Int: Int] = [:]
             _walk { num, _, offset, _ in found[num] = offset }
             scanned = found

@@ -70,9 +70,11 @@ struct ScanOptions: View {
     private var _status: LocalizedStringKey {
         let number = model.currentPage + 1
         guard let page = editor.doc.page(at: model.currentPage) else { return "" }
-        return scan.recognizer.hasText(page)
-            ? "Page \(number) already has selectable text."
-            : "There is no selectable text on page \(number)."
+        return switch scan.recognizer.text(of: page) {
+        case .empty: "There is no selectable text on page \(number)."
+        case .recognized: "Page \(number) has recognized text. Recognizing again replaces it."
+        case .digital: "Page \(number) already has selectable text, so it’s skipped."
+        }
     }
 }
 

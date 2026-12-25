@@ -8,9 +8,18 @@ extension PDFFileDocument {
         } catch is PDFFileReader.Locked {
             doc = nil
         } catch {
-            throw CocoaError(.fileReadCorruptFile)
+            throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedFailureReasonErrorKey: Self.reason(for: error)])
         }
         self.data = data
+    }
+
+    nonisolated static func reason(for error: any Error) -> String {
+        switch error {
+        case is PDFFileReader.Locked: String(localized: "The password is incorrect.")
+        case let refused as SecurityHandler.Unsupported where refused.certificate: String(localized: "The PDF is encrypted with a certificate.")
+        case is SecurityHandler.Unsupported: String(localized: "The PDF uses an unsupported encryption method.")
+        default: String(localized: "The file is damaged or isn’t a PDF.")
+        }
     }
 
     nonisolated func _contents() throws -> Data {

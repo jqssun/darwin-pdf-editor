@@ -123,9 +123,7 @@ extension MainMenu {
             .divider,
             .command(String(localized: "Bring All to Front"), #selector(NSApplication.arrangeInFront(_:)))
         ])
-        let help = NSMenu(title: String(localized: "Help"), nodes: [
-            .command(String(localized: "\(name) Help"), #selector(NSApplication.showHelp(_:)))
-        ])
+        let help = NSMenu(title: String(localized: "Help"))
         let app: MenuNode = .submenu(name, [
             .command(String(localized: "About \(name)"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .divider,

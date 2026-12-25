@@ -5,7 +5,7 @@ import UIKit
 #endif
 
 @MainActor
-final class ContentTextTool: NSObject, PageTool {
+final class ContentTextTool: NSObject, PageTool, ObservableObject {
     private enum Gesture {
         case add(index: Int, start: CGPoint, end: CGPoint, snap: FrameSnap?)
         case frame(FrameDrag, limit: CGFloat, snap: FrameSnap?, before: TextPlacement)
@@ -18,10 +18,22 @@ final class ContentTextTool: NSObject, PageTool {
         let angle: CGFloat
     }
 
+    private static let _key = "contentText"
+
     unowned let session: ContentsSession
+    @Published private(set) var substitutions: [FontSubstitution] = []
     private var editing: ContentTextBox?
     private var cover: PageCover?
-    private var dirty = false
+    private var dirty = false {
+        didSet {
+            guard dirty != oldValue else { return }
+            if dirty {
+                session.editor.pending[Self._key] = { [weak self] in self?.commit() }
+            } else {
+                session.editor.pending[Self._key] = nil
+            }
+        }
+    }
     private var opened: (text: NSAttributedString, place: TextPlacement)?
     private var gesture: Gesture?
     private var hovered: Hover?
@@ -125,11 +137,7 @@ final class ContentTextTool: NSObject, PageTool {
         switch finished {
         case let .add(index, start, end, _):
             editor.preview(page: index)
-            let angle = CGFloat(hit.page.rotation) * .pi / 180
-            let back = CGAffineTransform(rotationAngle: -angle)
-            let rect = CGRect(corners: start.applying(back), end.applying(back))
-            let place = TextPlacement(left: rect.minX, top: rect.maxY, width: rect.width > 8 ? rect.width : nil, angle: angle)
-            _start(nil, hit: hit, place: place, focus: true)
+            _start(nil, hit: hit, place: TextPlacement(from: start, to: end, on: hit.page), focus: true)
         case let .frame(drag, _, _, before):
             guard let editing else { return }
             let moved = editing.frame != drag.original
@@ -284,6 +292,7 @@ final class ContentTextTool: NSObject, PageTool {
     func apply(_ change: ContentTextChange) {
         editing?.apply(change)
         _sync()
+        _audit()
     }
 
     private func _block(at hit: PageHit) -> ContentTextBlock? {
@@ -421,8 +430,10 @@ final class ContentTextTool: NSObject, PageTool {
 
     private func _end() -> ContentTextBox? {
         guard let editing else { return nil }
+        session.editor.pending[Self._key] = nil
         self.editing = nil
         cover = nil
+        _audit()
         session.editor.host?.unhost(editing.canvas)
         session.typing = ContentTextStyle.stored
         session.editor.preview(page: editing.index)
@@ -431,14 +442,7 @@ final class ContentTextTool: NSObject, PageTool {
     }
 
     private func _open(_ block: ContentTextBlock, hit: PageHit, focus: Bool) {
-        let place = TextPlacement(
-            left: block.frame.minX,
-            top: 0,
-            width: block.frame.width + 2,
-            angle: block.angle,
-            vertical: block.vertical
-        )
-        _start(block, hit: hit, place: place, focus: focus)
+        _start(block, hit: hit, place: TextPlacement(editing: block), focus: focus)
     }
 
     private func _start(_ block: ContentTextBlock?, hit: PageHit, place: TextPlacement, focus: Bool) {
@@ -457,6 +461,7 @@ final class ContentTextTool: NSObject, PageTool {
         dirty = false
         _layout()
         opened = (box.text, box.place)
+        _audit()
         let caret = block == nil ? 0 : box.index(at: hit.point)
         _focus(focus ? caret : nil)
     }
@@ -473,12 +478,11 @@ final class ContentTextTool: NSObject, PageTool {
     func _typed() {
         dirty = true
         _layout()
+        _audit()
     }
 
-    func _substitute(_ text: String?, for font: Any?) -> PlatformFont? {
-        guard let text, !text.isEmpty, let font = font as? PlatformFont, !FontResolver.canDisplay(text, with: font) else { return nil }
-        let named = FontResolver.font(named: font.fontName, size: font.pointSize)
-        return named.flatMap { FontResolver.canDisplay(text, with: $0) ? $0 : nil }
-            ?? PlatformFont(name: ContentsSettings.defaultFontName, size: font.pointSize)
+    private func _audit() {
+        let found = editing.flatMap { box in box.block.map { FontSubstitution.found(in: box.text, fonts: $0.glyphs.map(\.font)) } } ?? []
+        if found != substitutions { substitutions = found }
     }
 }

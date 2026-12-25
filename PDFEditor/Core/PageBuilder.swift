@@ -15,8 +15,10 @@ struct PageBuilder {
     var removed: Set<GlyphKey> = []
     var dropped: Set<OpKey> = []
     var replaced: [OpKey: Data] = [:]
+    var wrapped: [OpKey: (before: Data, after: Data)] = [:]
     var stripped: Set<OpKey> = []
     var images: [OpKey: PDFValue] = [:]
+    var placed: [OpKey: [(object: PDFValue, ctm: CGAffineTransform)]] = [:]
     var appended = Data()
     var exclusive: Set<Int> = []
     var clean = false
@@ -33,7 +35,7 @@ struct PageBuilder {
     }
 
     var isEmpty: Bool {
-        removed.isEmpty && dropped.isEmpty && replaced.isEmpty && images.isEmpty && appended.isEmpty
+        removed.isEmpty && dropped.isEmpty && replaced.isEmpty && wrapped.isEmpty && images.isEmpty && placed.isEmpty && appended.isEmpty
     }
 
     func add(_ value: PDFValue) -> PDFValue {
@@ -53,6 +55,18 @@ struct PageBuilder {
         let name = Self._unique(prefix, taken: taken)
         names[kind, default: [:]][name] = value
         return name
+    }
+
+    mutating func place(_ object: PDFValue, ctm: CGAffineTransform, at key: OpKey) -> Bool {
+        let source = content.store
+        let info = source.resolve(object)
+        let box = (source.resolve(info["BBox"]).rect ?? CGRect(x: 0, y: 0, width: 1, height: 1))
+            .applying(source.resolve(info["Matrix"]).matrix ?? .identity)
+        let shown = box.applying(ctm).intersection(content.cropBox)
+        guard let spot = content.spots[key], Self._invertible(spot.state.ctm),
+              shown.isNull || spot.state.clip.insetBy(dx: -1, dy: -1).contains(shown) else { return false }
+        placed[key, default: []].append((object, ctm))
+        return true
     }
 
     mutating func remove(_ glyphs: [ContentGlyph]) {
@@ -150,12 +164,15 @@ struct PageBuilder {
         let bytes = stream.data
         var keys = Set(removed.map(\.op)).union(dropped).union(stripped)
         keys.formUnion(replaced.keys)
+        keys.formUnion(wrapped.keys)
         keys.formUnion(images.keys)
+        keys.formUnion(placed.keys)
         let touched = Set(keys.map(\.usage))
         let glyphs = Dictionary(grouping: content.glyphs.filter { $0.key.op.usage == usage }, by: \.key.op)
         let objects = content.store.dict(stream.resources["XObject"])
         var out = _Rewrite()
         out.used["XObject"] = _type3(stream.resources)
+        let plan = _plan(usage, stream: stream, into: &out)
         var cursor = bytes.startIndex
         var depth = 0
         for (index, op) in stream.ops.enumerated() {
@@ -201,12 +218,115 @@ struct PageBuilder {
                 if depth == 0, !Self.neutral.contains(op.name) { out.bare = true }
             }
             out.body.append(bytes[cursor ..< bytes.startIndex + op.range.lowerBound])
-            out.body.append(kept)
+            let around = plan[index]
+            out.body.append((wrapped[key]?.before ?? Data()) + (around?.before ?? Data()) + kept + (around?.after ?? Data()) + (wrapped[key]?.after ?? Data()))
             cursor = bytes.startIndex + op.range.upperBound
         }
         out.body.append(bytes[cursor...])
         out.body.append(contentsOf: Array(String(repeating: "\nQ", count: max(0, depth)).utf8))
         return out
+    }
+
+    private func _plan(_ usage: [Int], stream: PageContent.Stream, into out: inout _Rewrite) -> [Int: (before: Data, after: Data)] {
+        var plan: [Int: (before: Data, after: Data)] = [:]
+        func add(_ index: Int, before: Data, after: Data = Data()) {
+            plan[index, default: (Data(), Data())].before.append(before)
+            plan[index, default: (Data(), Data())].after.append(after)
+        }
+        var lifted = Set<Int>()
+        for (key, items) in placed.filter({ $0.key.usage == usage }).sorted(by: { $0.key.op < $1.key.op }) {
+            guard let spot = content.spots[key] else { continue }
+            let drawing = items.reduce(into: Data()) { $0.append(_drawing($1, spot: spot, resources: stream.resources, usage: usage, into: &out)) }
+            guard spot.text, let start = stream.ops[..<key.op].lastIndex(where: { $0.name == "BT" }) else {
+                add(key.op, before: drawing)
+                continue
+            }
+            let marks = Self._open(stream.ops, from: start, to: key.op)
+            let splits = [key.op] + marks + marks.compactMap { Self._close($0, in: stream.ops) }
+            let restores = splits.compactMap { content.spots[OpKey(usage: usage, op: $0)].flatMap(Self._restore) }
+            guard splits.count == marks.count * 2 + 1, restores.count == splits.count, !_clips(usage, stream.ops, from: start) else {
+                add(start, before: drawing)
+                continue
+            }
+            add(key.op, before: Data("\nET".utf8) + drawing + Data("BT\n".utf8) + restores[0])
+            for (index, restore) in zip(splits, restores).dropFirst() where lifted.insert(index).inserted {
+                add(index, before: Data("\nET\n".utf8), after: Data("\nBT\n".utf8) + restore)
+            }
+        }
+        return plan
+    }
+
+    private func _drawing(
+        _ item: (object: PDFValue, ctm: CGAffineTransform),
+        spot: PageContent.Spot,
+        resources: [String: PDFValue],
+        usage: [Int],
+        into out: inout _Rewrite
+    ) -> Data {
+        let source = content.store
+        let name = source.dict(resources["XObject"]).first { $0.value == item.object }?.key ?? {
+            let prefix = source.resolve(item.object)["Subtype"]?.name == "Form" ? "Fm" : "Im"
+            let fresh = _fresh(prefix, kind: "XObject", usage: usage, resources: resources, in: out)
+            out.added["XObject", default: [:]][fresh] = item.object
+            return fresh
+        }()
+        out.used["XObject", default: []].insert(name)
+        let state = spot.state
+        let resets = [(state.charSpacing, 0, "Tc"), (state.wordSpacing, 0, "Tw"), (state.scale * 100, 100, "Tz"),
+                      (state.leading, 0, "TL"), (Double(state.render), 0, "Tr"), (state.rise, 0, "Ts")]
+            .filter { $0.0 != $0.1 }
+            .map { "\(PDFValue.format($0.1)) \($0.2)\n" }
+            .joined()
+        return Data("\nq\n\(resets)\(item.ctm.concatenating(state.ctm.inverted()).operands) cm\n/\(name) Do\nQ\n".utf8)
+    }
+
+    private func _clips(_ usage: [Int], _ ops: [ContentOp], from start: Int) -> Bool {
+        for index in start + 1 ..< ops.count {
+            if ops[index].name == "ET" { return false }
+            if let spot = content.spots[OpKey(usage: usage, op: index)], spot.state.render >= 4 { return true }
+        }
+        return false
+    }
+
+    private static func _open(_ ops: [ContentOp], from start: Int, to end: Int) -> [Int] {
+        var open: [Int] = []
+        for index in start + 1 ..< end {
+            switch ops[index].name {
+            case "BDC", "BMC": open.append(index)
+            case "EMC": _ = open.popLast()
+            default: break
+            }
+        }
+        return open
+    }
+
+    private static func _close(_ mark: Int, in ops: [ContentOp]) -> Int? {
+        var depth = 0
+        for index in mark + 1 ..< ops.count {
+            switch ops[index].name {
+            case "BDC", "BMC": depth += 1
+            case "EMC" where depth == 0: return index
+            case "EMC": depth -= 1
+            default: break
+            }
+        }
+        return nil
+    }
+
+    private static func _restore(_ spot: PageContent.Spot) -> Data? {
+        guard spot.text, _invertible(spot.tlm) else { return nil }
+        let shift = spot.tm.concatenating(spot.tlm.inverted())
+        let vertical = spot.state.font?.vertical == true
+        let (along, across) = vertical ? (shift.ty, shift.tx) : (shift.tx, shift.ty)
+        let unit = spot.state.size * (vertical ? 1 : spot.state.scale)
+        let moved = abs(along) > 1e-4
+        guard abs(across) <= 1e-4, !moved || unit != 0 else { return nil }
+        let line = spot.tlm == .identity ? "" : "\(spot.tlm.operands) Tm\n"
+        return Data((line + (moved ? "[\(PDFValue.format(-along * 1000 / unit))] TJ\n" : "")).utf8)
+    }
+
+    private static func _invertible(_ matrix: CGAffineTransform) -> Bool {
+        abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12
     }
 
     private func _borrowed(_ usage: [Int], form: PDFValue?, into used: inout [String: Set<String>]) {

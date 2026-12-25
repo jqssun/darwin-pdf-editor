@@ -13,12 +13,18 @@ final class ContentFont {
     let ascent: Double
     let descent: Double
     let vertical: Bool
-    private(set) lazy var program: Data? = file.flatMap { try? store.decoded($0) }
     private(set) lazy var extent = Self._extent(dict, base: base, widths: widths, store: store)
+    private lazy var source: (data: Data, descriptor: CTFontDescriptor, font: CTFont)? = file
+        .flatMap { try? store.decoded($0) }
+        .flatMap { data in
+            CTFontManagerCreateFontDescriptorFromData(data as CFData).map { (data, $0, CTFontCreateWithFontDescriptor($0, 1000, nil)) }
+        }
+    private lazy var program: CTFontDescriptor? = _program()
     private let dict: [String: PDFValue]
     private let base: String
     private let file: PDFValue?
     private let store: PDFObjects
+    private let flags: Int
     private let widths: [UInt32: Double]
     private let defaultWidth: Double
     private let verticals: [UInt32: [Double]]
@@ -27,6 +33,7 @@ final class ContentFont {
     private let unicodes: [UInt32: String]
     private let collection: [UInt32: String]
     private let encoding: [UInt32: String]
+    private let names: [UInt32: String]
     private let codespace: [(lo: [UInt8], hi: [UInt8])]
     private let cids: [UInt32: UInt32]
     private let system: PlatformFont?
@@ -35,13 +42,15 @@ final class ContentFont {
         let raw = store.resolve(dict["BaseFont"]).name ?? ""
         self.dict = dict
         base = raw
-        name = raw.count > 7 && raw.dropFirst(6).first == "+" ? String(raw.dropFirst(7)) : raw
+        name = FontResolver.unprefixed(raw)
         subtype = store.resolve(dict["Subtype"]).name ?? "Type1"
         let isType0 = subtype == "Type0"
         let descendant = Self._descendant(dict, store: store) ?? [:]
         let descriptor = store.dict((isType0 ? descendant : dict)["FontDescriptor"])
         scale = subtype == "Type3" ? (store.resolve(dict["FontMatrix"]).numbers?.first ?? 0.001) : 0.001
         let flags = store.resolve(descriptor["Flags"]).int ?? 0
+        self.flags = flags | (store.resolve(descriptor["ItalicAngle"]).number ?? 0 != 0 ? FontResolver.italic : 0)
+            | (store.resolve(descriptor["FontWeight"]).number ?? 0 >= 600 ? FontResolver.bold : 0)
         if subtype == "Type3", let box = store.resolve(dict["FontBBox"]).numbers, box.count == 4 {
             ascent = box[3] * scale * 1000
             descent = box[1] * scale * 1000
@@ -51,7 +60,7 @@ final class ContentFont {
             ascent = top > 0 ? top : 800
             descent = bottom < 0 ? bottom : -200
         }
-        file = descriptor["FontFile2"] ?? descriptor["FontFile3"]
+        file = descriptor["FontFile"] ?? descriptor["FontFile2"] ?? descriptor["FontFile3"]
         self.store = store
         var unicodes: [UInt32: String] = [:]
         var codespace: [(lo: [UInt8], hi: [UInt8])] = []
@@ -80,14 +89,18 @@ final class ContentFont {
             defaultWidth = fallback
             widths = Self._metrics(store.resolve(descendant["W"]).array ?? [], count: 1, store: store).mapValues { $0.first ?? fallback }
             encoding = [:]
+            names = [:]
         } else {
             codespace = [([0], [0xFF])]
             defaultWidth = store.resolve(descriptor["MissingWidth"]).number ?? 0
             let first = store.resolve(dict["FirstChar"]).int ?? 0
             for (offset, width) in (store.resolve(dict["Widths"]).array ?? []).enumerated() {
-                widths[UInt32(first + offset)] = store.resolve(width).number
+                if let code = Self._code(first, offset) { widths[code] = store.resolve(width).number }
             }
-            encoding = Self._encoding(store.resolve(dict["Encoding"]), store: store, symbolic: flags & 4 != 0)
+            let value = store.resolve(dict["Encoding"])
+            let names = Self._differences(value["Differences"], store: store)
+            self.names = names
+            encoding = Self._encoding(value, names: names, store: store, symbolic: flags & 4 != 0)
         }
         let ordering = store.resolve(store.dict(descendant["CIDSystemInfo"])["Ordering"]).text
         collection = isType0 && unicodes.isEmpty && ordering == "Japan1" ? Self.japan1 : [:]
@@ -146,8 +159,11 @@ final class ContentFont {
     }
 
     func text(_ code: UInt32) -> String {
+        _known(code) ?? (subtype == "Type0" ? "" : String(UnicodeScalar(UInt8(truncatingIfNeeded: code))))
+    }
+
+    private func _known(_ code: UInt32) -> String? {
         unicodes[code] ?? encoding[code] ?? collection[cids[code] ?? code]
-            ?? (subtype == "Type0" ? "" : String(UnicodeScalar(UInt8(truncatingIfNeeded: code))))
     }
 
     private static let japan1: [UInt32: String] = {
@@ -209,15 +225,7 @@ final class ContentFont {
             let text = String(UnicodeScalar(UInt8(code)))
             return (UInt32(code), letters.contains(Character(text)) ? text : ".")
         })
-        var code: UInt32 = 0
-        for item in store.resolve(store.resolve(dict["Encoding"])["Differences"]).array ?? [] {
-            if let number = store.resolve(item).int {
-                code = UInt32(max(0, number))
-            } else if let name = store.resolve(item).name {
-                if code <= 255 { names[code] = name }
-                code += 1
-            }
-        }
+        names.merge(_differences(store.resolve(dict["Encoding"])["Differences"], store: store)) { _, new in new }
         var (m, alpha, first): (UInt32?, UInt32?, UInt32?) = (nil, nil, nil)
         for code in names.keys.sorted() {
             let name = names[code] ?? ""
@@ -308,12 +316,15 @@ final class ContentFont {
                     guard let lo = operands[triple].data.map(Self._number), let hi = operands[triple + 1].data.map(Self._number),
                           let cid = operands[triple + 2].int, hi >= lo, hi - lo < 65536 else { continue }
                     for code in lo ... hi {
-                        cids[code] = UInt32(cid) + code - lo
+                        guard let value = ContentFont._code(cid, Int(code - lo)) else { break }
+                        cids[code] = value
                     }
                 }
             case "endcidchar":
                 for pair in stride(from: 0, to: operands.count - 1, by: 2) {
-                    if let code = operands[pair].data, let cid = operands[pair + 1].int { cids[Self._number(code)] = UInt32(cid) }
+                    if let code = operands[pair].data, let cid = operands[pair + 1].int.flatMap({ UInt32(exactly: $0) }) {
+                        cids[Self._number(code)] = cid
+                    }
                 }
             case "def" where operands.count == 2 && operands[0] == .name("WMode"):
                 mode = operands[1].int ?? 0
@@ -329,7 +340,7 @@ final class ContentFont {
                 guard let lo = operands[triple].data.map(Self._number), let hi = operands[triple + 1].data.map(Self._number), hi >= lo,
                       hi - lo < 65536 else { continue }
                 if let list = operands[triple + 2].array {
-                    for (offset, item) in list.enumerated() where lo + UInt32(offset) <= hi {
+                    for (offset, item) in list.prefix(Int(hi - lo) + 1).enumerated() {
                         if let target = item.data { unicodes[lo + UInt32(offset)] = ContentFont._utf16(target) }
                     }
                 } else if var target = operands[triple + 2].data, !target.isEmpty {
@@ -354,14 +365,16 @@ final class ContentFont {
             if let run = store.resolve(list[index + 1]).array {
                 let values = run.map { store.resolve($0).number ?? 0 }
                 for offset in stride(from: 0, to: values.count - count + 1, by: count) {
-                    out[UInt32(first + offset / count)] = Array(values[offset ..< offset + count])
+                    if let cid = _code(first, offset / count) { out[cid] = Array(values[offset ..< offset + count]) }
                 }
                 index += 2
-            } else if index + 1 + count < list.count, let last = store.resolve(list[index + 1]).int, last >= first, last - first < 65536 {
+            } else if index + 1 + count < list.count, let last = store.resolve(list[index + 1]).int {
                 let values = list[index + 2 ..< index + 2 + count].compactMap { store.resolve($0).number }
                 guard values.count == count else { break }
-                for cid in first ... last {
-                    out[UInt32(cid)] = values
+                if let low = UInt32(exactly: first), let high = UInt32(exactly: last), high >= low, high - low < 65536 {
+                    for cid in low ... high {
+                        out[cid] = values
+                    }
                 }
                 index += 2 + count
             } else {
@@ -375,7 +388,26 @@ final class ContentFont {
         String(data: data, encoding: .utf16BigEndian) ?? ""
     }
 
-    private static func _encoding(_ value: PDFValue, store: PDFObjects, symbolic: Bool) -> [UInt32: String] {
+    private static func _code(_ base: Int, _ offset: Int) -> UInt32? {
+        let (sum, overflow) = base.addingReportingOverflow(offset)
+        return overflow ? nil : UInt32(exactly: sum)
+    }
+
+    private static func _differences(_ value: PDFValue?, store: PDFObjects) -> [UInt32: String] {
+        var out: [UInt32: String] = [:]
+        var code: UInt32?
+        for item in store.resolve(value).array ?? [] {
+            if let number = store.resolve(item).int {
+                code = UInt32(exactly: number)
+            } else if let name = store.resolve(item).name, let current = code, current <= 255 {
+                out[current] = name
+                code = current + 1
+            }
+        }
+        return out
+    }
+
+    private static func _encoding(_ value: PDFValue, names: [UInt32: String], store: PDFObjects, symbolic: Bool) -> [UInt32: String] {
         let base = value.name ?? store.resolve(value["BaseEncoding"]).name ?? (symbolic ? "" : "StandardEncoding")
         let table: String.Encoding? = switch base {
         case "WinAnsiEncoding": .windowsCP1252
@@ -393,16 +425,87 @@ final class ContentFont {
                 out[0x60] = "\u{2018}"
             }
         }
-        var code: UInt32 = 0
-        for item in store.resolve(value["Differences"]).array ?? [] {
-            if let number = item.int {
-                code = UInt32(max(0, number))
-            } else if let glyph = item.name {
-                if let text = GlyphNames.unicode(glyph) { out[code] = text }
-                code += 1
-            }
+        for (code, name) in names {
+            if let text = GlyphNames.unicode(name) { out[code] = text }
         }
         return out
+    }
+}
+
+extension ContentFont {
+    func embedded(size: CGFloat) -> CTFont? {
+        program.map { CTFontCreateWithFontDescriptor($0, size, nil) }
+    }
+
+    func fallback(size: CGFloat) -> PlatformFont {
+        let family = source.map { CTFontCopyFamilyName($0.font) as String }
+        let style = flags | (source.map { FontResolver.flags(of: $0.font) } ?? 0)
+        return FontResolver.font(named: name, size: size, flags: style, family: family) ?? .systemFont(ofSize: size)
+    }
+
+    var reason: FontSubstitution.Reason {
+        guard let font = embedded(size: 12) else { return .unavailable }
+        return (CTFontCopyCharacterSet(font) as CharacterSet).isEmpty ? .unmapped : .missing
+    }
+
+    private func _program() -> CTFontDescriptor? {
+        guard let source else { return nil }
+        let glyphs = _glyphs(source.data, font: source.font)
+        let agrees = glyphs.allSatisfy { scalar, glyph in
+            var units = Array(String(Character(Unicode.Scalar(scalar) ?? " ")).utf16)
+            var found = [CGGlyph](repeating: 0, count: units.count)
+            return CTFontGetGlyphsForCharacters(source.font, &units, &found, units.count) && found.first == glyph
+        }
+        let keyed = FontProgram.cids(source.data)?.contains { $0.key != $0.value } == true
+        let mapped = agrees && !keyed ? nil : FontProgram.mapped(source.data, glyphs: glyphs, font: source.font, name: name)
+        let descriptor = mapped.flatMap { CTFontManagerCreateFontDescriptorFromData($0 as CFData) } ?? source.descriptor
+        let cascade = CTFontDescriptorCreateWithNameAndSize(fallback(size: 12).fontName as CFString, 0)
+        return CTFontDescriptorCreateCopyWithAttributes(descriptor, [kCTFontCascadeListAttribute: [cascade]] as CFDictionary)
+    }
+
+    private func _glyphs(_ data: Data, font: CTFont) -> [UInt32: CGGlyph] {
+        let keys = cids.isEmpty ? Array(widths.keys) : Array(cids.keys)
+        let codes: Set<UInt32> = subtype == "Type0" ? Set(unicodes.keys).union(keys) : Set(0 ... 255)
+        let glyph = _glyph(data, font: font)
+        let count = CTFontGetGlyphCount(font)
+        var out: [UInt32: CGGlyph] = [:]
+        for code in codes {
+            guard let scalars = _known(code)?.unicodeScalars, scalars.count == 1, let scalar = scalars.first,
+                  let id = glyph(code, scalar), id > 0, id < count else { continue }
+            out[scalar.value] = CGGlyph(id)
+        }
+        return out
+    }
+
+    private func _glyph(_ data: Data, font: CTFont) -> (UInt32, Unicode.Scalar) -> Int? {
+        let names = self.names
+        let named = { (code: UInt32, scalar: Unicode.Scalar) -> Int? in
+            ([names[code]].compactMap(\.self) + GlyphNames.names(scalar)).lazy
+                .map { Int(CTFontGetGlyphWithName(font, $0 as CFString)) }.first { $0 > 0 }
+        }
+        guard let descendant = Self._descendant(dict, store: store) else {
+            guard store.dict(dict["FontDescriptor"])["FontFile2"] != nil else { return named }
+            let tables = FontProgram.cmaps(data)
+            let encoding = self.encoding
+            let encoded = ["WinAnsiEncoding", "MacRomanEncoding"].contains(store.resolve(dict["Encoding"]).name ?? "") || flags & 32 != 0
+            return { code, scalar in
+                let text = encoding[code].flatMap { $0.unicodeScalars.count == 1 ? $0.unicodeScalars.first : nil }
+                let roman = text.flatMap { String($0).data(using: .macOSRoman) }.flatMap { $0.count == 1 ? UInt32($0[0]) : nil }
+                let byName = encoded ? text.flatMap { tables[0x30001]?[$0.value] } ?? roman.flatMap { tables[0x10000]?[$0] } : nil
+                return byName ?? [code, 0xF000 | code, 0xF100 | code, 0xF200 | code].lazy.compactMap { tables[0x30000]?[$0] }.first
+                    ?? tables[0x10000]?[code] ?? named(code, scalar)
+            }
+        }
+        let gids: (Int) -> Int?
+        if store.resolve(descendant["Subtype"]).name == "CIDFontType2" {
+            let map = (try? store.decoded(descendant["CIDToGIDMap"])).map { [UInt8]($0) }
+            gids = { cid in map.map { 2 * cid + 1 < $0.count ? Int($0[2 * cid]) << 8 | Int($0[2 * cid + 1]) : nil } ?? cid }
+        } else {
+            let charset = FontProgram.cids(data)
+            gids = { cid in charset.map { $0[cid] } ?? cid }
+        }
+        let cids = self.cids
+        return { code, _ in gids(Int(cids[code] ?? code)) }
     }
 }
 
@@ -443,6 +546,19 @@ enum GlyphNames {
         }
         return out
     }()
+
+    private static let inverse: [String: String] = {
+        var out: [String: String] = [:]
+        for (name, text) in table where out[text] == nil || name.count < out[text]?.count ?? 0 {
+            out[text] = name
+        }
+        return out
+    }()
+
+    static func names(_ scalar: Unicode.Scalar) -> [String] {
+        let hex = String(format: "%04X", scalar.value)
+        return [inverse[String(scalar)]].compactMap(\.self) + ["uni\(hex)", "u\(hex)"]
+    }
 
     static func unicode(_ name: String) -> String? {
         if let text = table[name] { return text }

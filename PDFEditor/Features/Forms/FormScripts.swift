@@ -30,9 +30,7 @@ final class FormScripts {
     private static let alertLimit = 5
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PDFEditor", category: "FormScripts")
 
-    #if os(macOS)
-    var present: @MainActor (Alert) -> Int = FormScripts._present
-    #endif
+    var present: (@MainActor (Alert) -> Int)?
     var println: @MainActor (String) -> Void = { FormScripts.logger.info("\($0)") }
     var calculate = true
     let doc: Doc
@@ -49,7 +47,7 @@ final class FormScripts {
     private var alerts = 0
     private var replay = _Replay()
 
-    init?(doc: Doc) {
+    init?(doc: Doc, opening: Bool = true) {
         let actions = FormActions(doc: doc)
         guard !actions.isEmpty, let context = JSContext() else { return nil }
         self.doc = doc
@@ -61,7 +59,7 @@ final class FormScripts {
             MainActor.assumeIsolated { if self?.replay.asked == false { self?.println(message) } }
         }
         _install()
-        _open()
+        if opening { _open() }
     }
 
     var names: [String] {
@@ -323,8 +321,10 @@ final class FormScripts {
         let docSet: @convention(block) (String, JSValue) -> Void = { [weak self] prop, value in
             MainActor.assumeIsolated { self?.setDocProperty(prop, value) }
         }
-        let alert: @convention(block) (String, Double, Double, String) -> Double = { [weak self] message, icon, type, title in
-            MainActor.assumeIsolated { Double(self?._alert(Alert(message: message, title: title, icon: Int(icon), type: Int(type))) ?? 1) }
+        let alert: @convention(block) (String, JSValue, JSValue, String) -> Double = { [weak self] message, icon, type, title in
+            MainActor.assumeIsolated {
+                Double(self?._alert(Alert(message: message, title: title, icon: Int(icon.toInt32()), type: Int(type.toInt32()))) ?? 1)
+            }
         }
         let beep: @convention(block) () -> Void = { MainActor.assumeIsolated { Platform.beep() } }
         let println: @convention(block) (String) -> Void = { [weak self] message in
@@ -362,8 +362,9 @@ final class FormScripts {
     private func _alert(_ alert: Alert) -> Int {
         alerts += 1
         guard alerts <= Self.alertLimit else { return 1 }
+        if let present { return present(alert) }
         #if os(macOS)
-        return present(alert)
+        return Self._present(alert)
         #else
         return _ask(alert)
         #endif
@@ -386,7 +387,7 @@ final class FormScripts {
         unsafeBitCast(symbol, to: _SetLimit.self)(JSContextGetGroup(context.jsGlobalContextRef), limit, { _, _ in true }, nil)
     }
 
-    private static func _buttons(_ type: Int) -> [(String, Int)] {
+    fileprivate nonisolated static func _buttons(_ type: Int) -> [(String, Int)] {
         let ok = String(localized: "OK"), cancel = String(localized: "Cancel"), yes = String(localized: "Yes"), no = String(localized: "No")
         return switch type {
         case 1: [(ok, 1), (cancel, 2)]
@@ -427,7 +428,7 @@ final class FormScripts {
             return replay.answers[replay.used - 1]
         }
         let buttons = Self._buttons(alert.type)
-        let fallback = buttons.last?.1 ?? 1
+        let fallback = alert.fallback
         guard !replay.asked else { return fallback }
         guard buttons.count > 1, let again = replay.again else {
             if buttons.count > 1 {
@@ -462,6 +463,10 @@ final class FormScripts {
 }
 
 extension FormScripts.Alert {
+    var fallback: Int {
+        FormScripts._buttons(type).last?.1 ?? 1
+    }
+
     var heading: String {
         title.isEmpty ? message : title
     }

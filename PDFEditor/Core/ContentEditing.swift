@@ -14,6 +14,13 @@ struct TextPlacement: Equatable {
 }
 
 extension TextPlacement {
+    init(from start: CGPoint, to end: CGPoint, on page: Page) {
+        let angle = CGFloat(page.rotation) * .pi / 180
+        let back = CGAffineTransform(rotationAngle: -angle)
+        let rect = CGRect(corners: start.applying(back), end.applying(back))
+        self.init(left: rect.minX, top: rect.maxY, width: rect.width > 8 ? rect.width : nil, angle: angle)
+    }
+
     init(centering text: NSAttributedString, at point: CGPoint, width: CGFloat?, angle: CGFloat, vertical: Bool) {
         let size = ContentEditing.size(of: text, width: width, vertical: vertical)
         let flow = vertical ? CGSize(width: size.height, height: size.width) : size
@@ -29,9 +36,19 @@ enum ContentEditing {
         in content: PageContent,
         at place: TextPlacement
     ) throws {
+        try texts([(text, block, place)], in: content)
+    }
+
+    static func texts(_ edits: [(text: NSAttributedString, block: ContentTextBlock?, place: TextPlacement)], in content: PageContent) throws {
         var builder = PageBuilder(content)
-        if let block { builder.remove(block.glyphs) }
-        builder.appended = try drawn(text, at: place, skew: block?.skew ?? 0, into: &builder)
+        for edit in edits {
+            let keys = Set(edit.block?.glyphs.map(\.key) ?? [])
+            let first = content.glyphs.first { keys.contains($0.key) }?.key.op
+            if let block = edit.block { builder.remove(block.glyphs) }
+            guard let laid = try _laid(edit.text, at: edit.place, skew: edit.block?.skew ?? 0, into: &builder) else { continue }
+            if let first, builder.place(laid.form, ctm: laid.ctm, at: first) { continue }
+            builder.appended += _draw(builder.xobject(laid.form, prefix: "Form"), ctm: laid.ctm)
+        }
         try builder.build()
     }
 
@@ -41,7 +58,14 @@ enum ContentEditing {
         skew: CGFloat = 0,
         into builder: inout PageBuilder
     ) throws -> Data {
-        guard !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Data() }
+        guard let laid = try _laid(text, at: place, skew: skew, into: &builder) else { return Data() }
+        return _draw(builder.xobject(laid.form, prefix: "Form"), ctm: laid.ctm)
+    }
+
+    private static func _laid(_ text: NSAttributedString, at place: TextPlacement, skew: CGFloat, into builder: inout PageBuilder) throws
+        -> (form: PDFValue, ctm: CGAffineTransform)?
+    {
+        guard !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let layout = try _form(text, width: place.width, vertical: place.vertical, into: &builder)
         let orient = CGAffineTransform(rotationAngle: place.vertical ? .pi / 2 : 0)
         let anchor = layout.anchor.applying(orient)
@@ -50,7 +74,7 @@ enum ContentEditing {
             .concatenating(CGAffineTransform(translationX: place.left - anchor.x, y: baseline - anchor.y))
             .concatenating(CGAffineTransform(a: 1, b: 0, c: skew, d: 1, tx: -skew * baseline, ty: 0))
             .concatenating(CGAffineTransform(rotationAngle: place.angle))
-        return _draw(layout.name, ctm: matrix)
+        return (layout.form, matrix)
     }
 
     static func without(_ glyphs: [ContentGlyph], in content: PageContent) throws {
@@ -80,17 +104,17 @@ enum ContentEditing {
 
     static func transform(_ image: ContentImage, to ctm: CGAffineTransform, in content: PageContent) throws {
         var builder = PageBuilder(content)
-        builder.dropped.insert(image.key)
-        let name = builder.xobject(image.ref, prefix: "Im")
-        builder.appended = _placed(name, like: image, ctm: ctm, into: &builder)
+        _swap(image, for: image.ref, ctm: ctm, into: &builder)
         try builder.build()
+    }
+
+    static func move(_ image: ContentImage, to frame: CGRect, in content: PageContent) throws {
+        try transform(image, to: moved(image.ctm, to: frame), in: content)
     }
 
     static func place(_ picture: CGImage, frame: CGRect, replacing image: ContentImage?, in content: PageContent) throws {
         var builder = PageBuilder(content)
-        if let image { builder.dropped.insert(image.key) }
         guard let object = ImageCodec.xobject(picture, into: &builder) else { throw PDFFileReader.Unsupported() }
-        let name = builder.xobject(object, prefix: "Im")
         let turn = CGFloat(content.rotation) * .pi / 180
         let upright = turn.truncatingRemainder(dividingBy: .pi) != 0
         let size = upright ? CGSize(width: frame.height, height: frame.width) : frame.size
@@ -98,20 +122,22 @@ enum ContentEditing {
             .concatenating(CGAffineTransform(translationX: -size.width / 2, y: -size.height / 2))
             .concatenating(CGAffineTransform(rotationAngle: turn))
             .concatenating(CGAffineTransform(translationX: frame.midX, y: frame.midY))
-        builder.appended = image.map { _placed(name, like: $0, ctm: ctm, into: &builder) } ?? _draw(name, ctm: ctm)
+        if let image {
+            _swap(image, for: object, ctm: ctm, into: &builder)
+        } else {
+            builder.appended = _draw(builder.xobject(object, prefix: "Im"), ctm: ctm)
+        }
         try builder.build()
     }
 
     static func crop(_ image: ContentImage, placed ctm: CGAffineTransform, to area: CGRect, in content: PageContent) throws {
         var builder = PageBuilder(content)
-        builder.dropped.insert(image.key)
         let unit = area.applying(ctm.inverted()).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         guard !unit.isEmpty, let part = ImageCodec.cropped(image, in: content, to: unit, into: &builder) else {
             throw PDFFileReader.Unsupported()
         }
-        let name = builder.xobject(part.object, prefix: "Im")
         let kept = CGAffineTransform(a: part.unit.width, b: 0, c: 0, d: part.unit.height, tx: part.unit.minX, ty: part.unit.minY)
-        builder.appended = _placed(name, like: image, ctm: kept.concatenating(ctm), into: &builder)
+        _swap(image, for: part.object, ctm: kept.concatenating(ctm), into: &builder)
         try builder.build()
     }
 
@@ -154,6 +180,12 @@ enum ContentEditing {
         Data("q\n\(fill.map(_fill) ?? "")\(ctm.operands) cm\n/\(name) Do\nQ\n".utf8)
     }
 
+    private static func _swap(_ image: ContentImage, for object: PDFValue, ctm: CGAffineTransform, into builder: inout PageBuilder) {
+        builder.dropped.insert(image.key)
+        guard !builder.place(object, ctm: ctm, at: image.key) else { return }
+        builder.appended = _placed(builder.xobject(object, prefix: "Im"), like: image, ctm: ctm, into: &builder)
+    }
+
     private static func _placed(_ name: String, like image: ContentImage, ctm: CGAffineTransform, into builder: inout PageBuilder) -> Data {
         let tags = image.oc.map { builder.resource($0, kind: "Properties", prefix: "OC") }
         var out = Data(tags.map { "/OC /\($0) BDC\n" }.joined().utf8)
@@ -188,7 +220,7 @@ enum ContentEditing {
     }
 
     private static func _form(_ text: NSAttributedString, width: CGFloat?, vertical: Bool, into builder: inout PageBuilder) throws
-        -> (name: String, ascent: CGFloat, anchor: CGPoint)
+        -> (form: PDFValue, ascent: CGFloat, anchor: CGPoint)
     {
         let string = NSMutableAttributedString(attributedString: text)
         let whole = NSRange(location: 0, length: string.length)
@@ -217,7 +249,7 @@ enum ContentEditing {
             CTFrameDraw(frame, context)
         }) else { throw PDFFileReader.Unsupported() }
         return (
-            builder.xobject(form, prefix: "Form"),
+            form,
             vertical ? size.width - origin.x : size.height - origin.y,
             vertical ? CGPoint(x: origin.x, y: size.height) : CGPoint(x: 0, y: origin.y)
         )

@@ -73,7 +73,7 @@ extension ReaderController {
                 suppression: ViewCommands.cropAlertKey,
                 on: editor.presenter
             )
-            if confirmed { crop() }
+            if confirmed { DigitalSigning.confirmChange(editor, then: crop) }
         }
     }
 

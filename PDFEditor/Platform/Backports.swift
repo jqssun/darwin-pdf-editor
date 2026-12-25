@@ -174,13 +174,22 @@ struct NumberField<Value: Strideable>: View {
     @State private var draft: String?
     @FocusState private var focused: Bool
 
-    init(_ title: LocalizedStringKey, value: Binding<Value>, in range: ClosedRange<Value>, step: Value.Stride = 1, digits: Int = 0, unit: String? = nil) {
+    init(
+        _ title: LocalizedStringKey,
+        value: Binding<Value>,
+        in range: ClosedRange<Value>,
+        step: Value.Stride = 1,
+        digits: Int = 0,
+        unit: String? = nil,
+        grouping: Bool = true
+    ) {
         self.title = title
         self.value = value
         self.range = range
         self.step = step
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = digits
+        formatter.usesGroupingSeparator = grouping
         formatter.isLenient = true
         if let unit { formatter.positiveSuffix = " " + unit }
     }

@@ -16,6 +16,7 @@ struct EnhancedScan: @unchecked Sendable {
         let image: CGImage
         let key: OpKey
         let ctm: CGAffineTransform
+        let flattened: Bool
     }
 
     let picture: Picture?
@@ -40,7 +41,7 @@ enum ScanEnhance {
         }
         let filtered = ScanFilter.apply(settings.filter, to: bitmap)
         guard settings.flatten || filtered != nil, let image = (filtered ?? bitmap).image else { return nil }
-        return EnhancedScan.Picture(image: image, key: scan.key, ctm: scan.ctm)
+        return EnhancedScan.Picture(image: image, key: scan.key, ctm: scan.ctm, flattened: settings.flatten)
     }
 
     static func apply(_ scan: EnhancedScan, to page: Page) throws {
@@ -55,6 +56,7 @@ enum ScanEnhance {
             ImageCodec.keep(original.ref, in: object, store: builder.store)
         }
         builder.images[picture.key] = object
+        if picture.flattened { builder.removeTextLayer() }
         try builder.build()
     }
 

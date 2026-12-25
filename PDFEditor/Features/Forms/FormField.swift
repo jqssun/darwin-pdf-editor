@@ -3,6 +3,16 @@ import Foundation
 enum FieldKind {
     case text, checkbox, radio, push, combo, list, signature
 
+    init?(type: String?, flags: Field.Flags) {
+        switch type {
+        case "Tx": self = .text
+        case "Ch": self = flags.contains(.combo) ? .combo : .list
+        case "Sig": self = .signature
+        case "Btn": self = flags.contains(.pushbutton) ? .push : flags.contains(.radio) ? .radio : .checkbox
+        default: return nil
+        }
+    }
+
     var actsOnRelease: Bool {
         self == .checkbox || self == .radio || self == .push
     }
@@ -20,13 +30,7 @@ extension Field {
     static let off = "Off"
 
     var kind: FieldKind? {
-        switch type {
-        case "Tx": .text
-        case "Ch": flags.contains(.combo) ? .combo : .list
-        case "Sig": .signature
-        case "Btn": flags.contains(.pushbutton) ? .push : flags.contains(.radio) ? .radio : .checkbox
-        default: nil
-        }
+        FieldKind(type: type, flags: flags)
     }
 
     var isButton: Bool {

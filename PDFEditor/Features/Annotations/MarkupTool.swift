@@ -43,8 +43,12 @@ final class MarkupTool: AnnotatingTool {
 
     func end(_ hit: PageHit, editor: DocumentEditor) {
         editor.selectTool.end(hit, editor: editor)
-        Markup.commit(preview, kind, editor: editor)
+        _commit(preview, editor: editor)
         deactivate(editor: editor)
+    }
+
+    func apply(_ selection: PDFSelection, editor: DocumentEditor) {
+        _commit(Markup.plan(kind, params: settings[kind], to: selection, editor: editor, author: settings.author), editor: editor)
     }
 
     func previews(on page: Page) -> [Annot] {
@@ -60,6 +64,11 @@ final class MarkupTool: AnnotatingTool {
         editor.selectTool.deactivate(editor: editor)
     }
 
+    private func _commit(_ changes: [Markup.Change], editor: DocumentEditor) {
+        Markup.commit(changes, kind, editor: editor)
+        if changes.allSatisfy({ $0.page == changes.first?.page }) { editor.pick(changes.map(\.new)) }
+    }
+
     private func _plan(_ editor: DocumentEditor) {
         preview = editor.selectTool.selection.map {
             Markup.plan(kind, params: settings[kind], to: $0, editor: editor, author: settings.author)
@@ -71,7 +80,7 @@ final class MarkupTool: AnnotatingTool {
 enum Markup {
     struct Change {
         let page: Page
-        let old: [Annot]
+        var old: [Annot] = []
         let new: Annot
     }
 
@@ -80,23 +89,40 @@ enum Markup {
     }
 
     static func plan(_ kind: ToolKind, params: ToolParams, to selection: PDFSelection, editor: DocumentEditor, author: String) -> [Change] {
-        guard let type = kind.markup else { return [] }
-        return selection.indices.compactMap { index in
-            let rects = selection.lineRects(at: index).filter { !$0.isEmpty }
-            guard !rects.isEmpty, let page = editor.doc.page(at: index) else { return nil }
-            let old = page.annots.filter {
-                let quads = $0.quads.map(\.bounds)
-                return $0.subtype == type && Geometry.overlaps(quads, rects)
-                    && ($0.stroke?.near(params.color) == true && $0.blend == params.blend || Geometry.contained(quads, in: rects))
+        selection.indices.compactMap { index in
+            editor.doc.page(at: index).flatMap { page in
+                plan(kind, params: params, to: selection.lineRects(at: index), turn: selection.turn(at: index), on: page, author: author)
             }
-            let merged = Geometry.merge(old.flatMap { $0.quads.map(\.bounds) } + rects)
-            let annot = Annot.make(type, rect: merged.reduce(CGRect.null) { $0.union($1) }, in: editor.doc, author: author)
-            annot.stroke = params.color
-            annot.blend = params.blend
-            let turn = selection.turn(at: index)
-            annot.quads = merged.map { Quad($0, turn: turn) }
-            return Change(page: page, old: old, new: annot)
         }
+    }
+
+    static func plan(_ kind: ToolKind, params: ToolParams, to spans: [(lines: [CGRect], turn: Int)], on page: Page, author: String) -> [Change] {
+        var changes: [Change] = []
+        for span in spans {
+            let claimed = Set(changes.flatMap(\.old)), pending = changes.map(\.new)
+            let among = page.annots.filter { !claimed.contains($0) } + pending
+            guard let next = plan(kind, params: params, to: span.lines, turn: span.turn, on: page, among: among, author: author) else { continue }
+            let merged = changes.filter { next.old.contains($0.new) }
+            changes.removeAll { next.old.contains($0.new) }
+            changes.append(Change(page: page, old: next.old.filter { !pending.contains($0) } + merged.flatMap(\.old), new: next.new))
+        }
+        return changes
+    }
+
+    static func plan(_ kind: ToolKind, params: ToolParams, to lines: [CGRect], turn: Int, on page: Page, among annots: [Annot]? = nil, author: String) -> Change? {
+        let rects = lines.filter { !$0.isEmpty }
+        guard let type = kind.markup, !rects.isEmpty else { return nil }
+        let old = (annots ?? page.annots).filter {
+            let quads = $0.quads.map(\.bounds)
+            return $0.subtype == type && Geometry.overlaps(quads, rects)
+                && ($0.stroke?.near(params.color) == true && $0.blend == params.blend || Geometry.contained(quads, in: rects))
+        }
+        let merged = Geometry.merge(old.flatMap { $0.quads.map(\.bounds) } + rects)
+        let annot = Annot.make(type, rect: merged.reduce(CGRect.null) { $0.union($1) }, in: page.doc, author: author)
+        annot.stroke = params.color
+        annot.blend = params.blend
+        annot.quads = merged.map { Quad($0, turn: turn) }
+        return Change(page: page, old: old, new: annot)
     }
 
     static func commit(_ changes: [Change], _ kind: ToolKind, editor: DocumentEditor) {

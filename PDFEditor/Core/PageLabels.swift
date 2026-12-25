@@ -23,9 +23,11 @@ struct PageLabel: Equatable {
             (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")
         ]
 
+        private static let _repeats = 100
+
         private static func _roman(_ number: Int) -> String {
-            var rest = number
-            return _numerals.reduce(into: "") { out, numeral in
+            var rest = number % 1000
+            return _numerals.dropFirst().reduce(into: String(repeating: "M", count: min(max(number, 0) / 1000, _repeats))) { out, numeral in
                 while rest >= numeral.0 {
                     out += numeral.1
                     rest -= numeral.0
@@ -35,7 +37,7 @@ struct PageLabel: Equatable {
 
         private static func _alpha(_ number: Int) -> String {
             guard number > 0, let letter = UnicodeScalar(65 + (number - 1) % 26) else { return "" }
-            return String(repeating: Character(letter), count: (number - 1) / 26 + 1)
+            return String(repeating: Character(letter), count: min((number - 1) / 26 + 1, _repeats))
         }
     }
 
@@ -62,15 +64,16 @@ extension Doc {
         }
         set {
             guard let root = store.root else { return }
-            let nums = newValue.keys.sorted().flatMap { key -> [PDFValue] in
-                guard let label = newValue[key] else { return [] }
-                var info: [String: PDFValue] = [:]
+            var ranges = newValue
+            if !ranges.isEmpty, ranges[0] == nil { ranges[0] = PageLabel(style: .decimal) }
+            let entries = ranges.map { key, label in
+                var info: [String: PDFValue] = ["Type": .name("PageLabel")]
                 if let style = label.style { info["S"] = .name(style.rawValue) }
                 if !label.prefix.isEmpty { info["P"] = .text(label.prefix) }
                 if label.start != 1 { info["St"] = .int(label.start) }
-                return [.int(key), .dict(info)]
+                return (key: key, value: PDFValue.dict(info))
             }
-            store.update(root) { $0["PageLabels"] = nums.isEmpty ? nil : .dict(["Nums": .array(nums)]) }
+            store.update(root) { $0["PageLabels"] = entries.isEmpty ? nil : PDFTree<Int>.node(entries) }
         }
     }
 
@@ -102,7 +105,7 @@ extension Doc {
 
     private var _labeled: PageLabels {
         if let labeled, labeled.revision == store.revision, labeled.count == pageCount { return labeled }
-        let tree = PDFTree(numbers: store, root: store.lookup(store.root, "PageLabels"))
+        let tree = PDFTree<Int>(store: store, root: store.lookup(store.root, "PageLabels"))
         let ranges = Dictionary(tree.all.map { entry in
             let info = store.dict(entry.value)
             let label = PageLabel(

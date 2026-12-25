@@ -56,16 +56,7 @@ enum FontResource {
 
     private static func _descriptor(_ font: CTFont, name: String, symbolic: Bool) -> [String: PDFValue] {
         let traits = CTFontGetSymbolicTraits(font)
-        let style = traits.rawValue & CTFontSymbolicTraits.traitClassMask.rawValue
-        let serifs: [CTFontStylisticClass] = [
-            .classOldStyleSerifs, .classTransitionalSerifs, .classModernSerifs, .classClarendonSerifs, .classSlabSerifs,
-            .classFreeformSerifs
-        ]
-        var flags = symbolic ? 4 : 32
-        if traits.contains(.traitMonoSpace) { flags |= 1 }
-        if serifs.contains(where: { $0.rawValue == style }) { flags |= 2 }
-        if style == CTFontStylisticClass.classScripts.rawValue { flags |= 8 }
-        if traits.contains(.traitItalic) { flags |= 64 }
+        let flags = (symbolic ? 4 : 32) | FontResolver.flags(of: font) & ~FontResolver.bold
         let os2 = CTFontCopyTable(font, CTFontTableTag(kCTFontTableOS2), []) as Data?
         let weight = os2.flatMap { $0.count > 5 ? Double(Int($0[4]) << 8 | Int($0[5])) : nil } ?? (traits.contains(.traitBold) ? 700 : 400)
         let box = CTFontGetBoundingBox(font)

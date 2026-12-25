@@ -34,6 +34,10 @@ extension CGPDFAccessPermissions {
 struct SecurityHandler {
     enum Cipher { case none, rc4, aes }
 
+    struct Unsupported: Error {
+        let certificate: Bool
+    }
+
     let key: Data
     let revision: Int
     let strings: Cipher
@@ -41,14 +45,17 @@ struct SecurityHandler {
     let metadata: Bool
     var document: Int?
 
+    private static let publicKey: Set = ["adbe.pkcs7.s3", "adbe.pkcs7.s4", "adbe.pkcs7.s5"]
+
     private static let padding = Data([
         0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
         0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A
     ])
 
-    init?(_ dict: [String: PDFValue], id: Data, password: String) {
+    init(_ dict: [String: PDFValue], id: Data, password: String) throws {
         guard dict["Filter"]?.name == "Standard", let revision = dict["R"]?.int, (2 ... 6).contains(revision),
-              let owner = dict["O"]?.data, let user = dict["U"]?.data else { return nil }
+              let owner = dict["O"]?.data, let user = dict["U"]?.data
+        else { throw Unsupported(certificate: Self.publicKey.contains(dict["SubFilter"]?.name ?? "")) }
         let version = dict["V"]?.int ?? 0
         let metadata = dict["EncryptMetadata"] != .bool(false)
         self.revision = revision
@@ -71,7 +78,7 @@ struct SecurityHandler {
         if revision >= 5 {
             let secret = Self._secret(password)
             // permissions unenforced
-            guard let key = Self._modern(secret, owner: owner, user: user, dict: dict) else { return nil }
+            guard let key = Self._modern(secret, owner: owner, user: user, dict: dict) else { throw PDFFileReader.Locked() }
             self.key = key
         } else {
             let length = version == 1 ? 5 : min(16, max(5, (dict["Length"]?.int ?? (version >= 4 ? 128 : 40)) / 8))
@@ -84,7 +91,9 @@ struct SecurityHandler {
             let candidates = [Self._pad(secret), Self._owner(secret, owner: owner, length: length, revision: revision)].map {
                 Self._legacy($0 + salt, length: length, revision: revision)
             }
-            guard let key = candidates.first(where: { Self._matches($0, user: user, id: id, revision: revision) }) else { return nil }
+            guard let key = candidates.first(where: { Self._matches($0, user: user, id: id, revision: revision) }) else {
+                throw PDFFileReader.Locked()
+            }
             self.key = key
         }
     }

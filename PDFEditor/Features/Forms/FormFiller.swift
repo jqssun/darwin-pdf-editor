@@ -12,7 +12,8 @@ final class FormFiller {
     }
 
     let doc: Doc
-    let scripts: FormScripts?
+    private(set) var scripts: FormScripts?
+    private var known: FormActions
     let signing: DigitalSigning
     let notice: XFAForm.Notice?
     private var editing: (inline: InlineEditor, widget: Annot)?
@@ -28,6 +29,7 @@ final class FormFiller {
         doc.store.begin()
         let scripts = FormScripts(doc: doc)
         self.scripts = scripts
+        known = scripts?.actions ?? FormActions(doc: doc)
         notice = XFAForm.open(doc)
         FieldAppearance.prepare(doc) { scripts?.display($0) }
         _ = doc.store.end()
@@ -37,6 +39,13 @@ final class FormFiller {
 
     var focused: Annot? {
         editing?.widget ?? ring?.widget
+    }
+
+    func reloadScripts() {
+        let fresh = FormActions(doc: doc)
+        guard fresh != known else { return }
+        known = fresh
+        if let scripts { scripts.actions = fresh } else { scripts = FormScripts(doc: doc, opening: false) }
     }
 
     func shown(_ field: Field) -> String? {

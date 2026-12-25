@@ -12,10 +12,10 @@ enum Flattener {
         var removed = _fields(doc)
         for page in doc.pages {
             let annots = page.annots
-            let burned = annots.filter { !live.contains($0.subtype) }
-            for widget in burned where widget.subtype == "Widget" && widget.isVisible && widget.appearance == nil {
-                AnnotationArt.refresh(widget)
-            }
+            let shown = annots.filter { !live.contains($0.subtype) && $0.isVisible && $0.isPrintable }
+            shown.filter { !_placed($0) }.forEach(AnnotationArt.paint)
+            let kept = Set(shown.filter { !_placed($0) })
+            let burned = annots.filter { !live.contains($0.subtype) && !kept.contains($0) }
             for annot in burned {
                 page.remove(annot)
             }
@@ -23,9 +23,9 @@ enum Flattener {
             for annot in annots where live.contains(annot.subtype) && annot.dict["Popup"] != nil {
                 annot["Popup"] = nil
             }
-            _burn(burned.filter { $0.isVisible && $0.isPrintable }, on: page)
+            _burn(shown, on: page)
             var notes: [Int: Annot] = [:]
-            for annot in annots where markup.contains(annot.subtype) && annot.contents?.isEmpty == false {
+            for annot in burned where markup.contains(annot.subtype) && annot.contents?.isEmpty == false {
                 let note = _note(for: annot)
                 page.insert(note)
                 notes[annot.num] = note
@@ -52,6 +52,10 @@ enum Flattener {
             queue += store.array(store.dict(node)["Kids"])
         }
         return out
+    }
+
+    private static func _placed(_ annot: Annot) -> Bool {
+        annot.appearance.flatMap { Appearance.placement(of: $0, in: annot.store, onto: annot.rect) } != nil
     }
 
     private static func _note(for markup: Annot) -> Annot {

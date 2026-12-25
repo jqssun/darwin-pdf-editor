@@ -20,6 +20,7 @@ final class PDFEditorApp: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make()
         ContinuityCamera.shared.install(open: open(untitled:))
+        MCPServer.shared.restore()
     }
 
     func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {

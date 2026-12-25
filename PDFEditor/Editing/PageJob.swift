@@ -29,15 +29,18 @@ final class PageJob<Outcome: Sendable>: ObservableObject {
     ) {
         let job = PageJob(total: pages.count, lanes: lanes)
         show(job)
-        let sources = pages.map { $0.standalone() }
         Task {
-            if let results = await job._run(sources, work: work) {
+            if let results = await job._run(pages, work: work) {
                 job.finishing = true
                 await Task.yield()
-                apply(zip(pages, results).map { (page: $0, result: $1) })
+                apply(results)
             }
             show(nil)
         }
+    }
+
+    static func run(_ pages: [Page], lanes: Int, work: @escaping Work) async -> Results {
+        await PageJob(total: pages.count, lanes: lanes)._run(pages, work: work) ?? []
     }
 
     func cancel() {
@@ -46,8 +49,11 @@ final class PageJob<Outcome: Sendable>: ObservableObject {
         _resume(nil)
     }
 
-    private func _run(_ sources: [Data], work: @escaping Work) async -> [Result<Outcome, Error>]? {
-        await withCheckedContinuation { waiter in
+    private func _run(_ pages: [Page], work: @escaping Work) async -> Results? {
+        guard !cancelled else { return nil }
+        guard !pages.isEmpty else { return [] }
+        let sources = pages.map { $0.standalone() }
+        let outcomes = await withCheckedContinuation { waiter in
             self.waiter = waiter
             for (position, source) in sources.enumerated() {
                 queue.addOperation { [weak self] in
@@ -59,6 +65,7 @@ final class PageJob<Outcome: Sendable>: ObservableObject {
                 }
             }
         }
+        return outcomes.map { zip(pages, $0).map { (page: $0, result: $1) } }
     }
 
     private func _record(_ result: Result<Outcome, Error>, at position: Int) {

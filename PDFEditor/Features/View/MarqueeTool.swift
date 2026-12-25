@@ -277,6 +277,8 @@ private final class MarqueeView: LayerView {
     private weak var tool: MarqueeTool?
     private var counter: CGFloat = 0
     private var timer: Timer?
+    private var marching = false
+    private var visibility: AnyCancellable?
 
     init(tool: MarqueeTool) {
         self.tool = tool
@@ -302,6 +304,32 @@ private final class MarqueeView: LayerView {
     }
 
     func animate(_ on: Bool) {
+        marching = on
+        _sync()
+    }
+
+    #if os(macOS)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        _watch(window, [NSWindow.didChangeOcclusionStateNotification])
+    }
+    #else
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        _watch(window?.windowScene, [UIScene.didEnterBackgroundNotification, UIScene.willEnterForegroundNotification, UIScene.didActivateNotification])
+    }
+    #endif
+
+    private func _watch(_ owner: AnyObject?, _ names: [Notification.Name]) {
+        visibility = owner.map { owner in
+            Publishers.MergeMany(names.map { NotificationCenter.default.publisher(for: $0, object: owner) })
+                .sink { [weak self] _ in self?._sync() }
+        }
+        _sync()
+    }
+
+    private func _sync() {
+        let on = marching && isOnScreen
         guard on != (timer != nil) else { return }
         timer?.invalidate()
         timer = nil

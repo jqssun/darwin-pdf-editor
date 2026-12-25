@@ -19,47 +19,24 @@ struct PrintScaleForm: View {
 }
 
 final class PrintRenderer: UIPrintPageRenderer {
-    private struct _Page {
-        let pdf: CGPDFDocument
-        let number: Int
-        let size: CGSize
-        let transform: CGAffineTransform
-        let crop: CGRect?
-    }
+    private let drawing: PageDrawing
+    private let count: Int
 
-    private let pages: [_Page]
-
-    private init(_ pages: [_Page]) {
-        self.pages = pages
+    @MainActor
+    private init(_ drawing: PageDrawing) {
+        self.drawing = drawing
+        count = drawing.doc.pageCount
     }
 
     @MainActor
     static func present(_ drawing: PageDrawing, name: String, from item: UIBarButtonItem, on presenter: Presenter?) {
-        guard let source = drawing.content else { return }
-        let pages = drawing.doc.pages, marked = pages.map { $0.annots.contains(where: PageDrawing.prints) }
-        var flat: CGPDFDocument?
-        if marked.contains(true), let canvas = PDFCanvas() {
-            for (page, mark) in zip(pages, marked) where mark {
-                canvas.page(CGRect(origin: .zero, size: page.displaySize)) { drawing.draw(page, printing: true, in: $0) }
-            }
-            flat = CGPDFDocument.open(canvas.finish())
-        }
-        var next = 0
-        let jobs = zip(pages, marked).compactMap { page, mark -> _Page? in
-            guard mark else {
-                return page.index.map {
-                    _Page(pdf: source, number: $0 + 1, size: page.displaySize, transform: page.transform, crop: page.cropBox)
-                }
-            }
-            next += 1
-            return flat.map { _Page(pdf: $0, number: next, size: page.displaySize, transform: .identity, crop: nil) }
-        }
+        guard drawing.content != nil else { return }
         let info = UIPrintInfo.printInfo()
         info.jobName = name
         info.outputType = .general
         let controller = UIPrintInteractionController.shared
         controller.printInfo = info
-        controller.printPageRenderer = PrintRenderer(jobs)
+        controller.printPageRenderer = PrintRenderer(drawing)
         controller.showsPaperSelectionForLoadedPapers = true
         if presenter?.traitCollection.horizontalSizeClass == .regular {
             _ = controller.present(from: item, animated: true)
@@ -69,22 +46,29 @@ final class PrintRenderer: UIPrintPageRenderer {
     }
 
     override var numberOfPages: Int {
-        pages.count
+        count
     }
 
     override func drawPage(at index: Int, in rect: CGRect) {
-        guard pages.indices.contains(index), let context = UIGraphicsGetCurrentContext() else { return }
-        let page = pages[index]
-        guard let source = page.pdf.page(at: page.number) else { return }
+        guard let context = UIGraphicsGetCurrentContext() else { return }
         let paper = paperRect, printable = printableRect
         let area = CGRect(x: printable.minX, y: paper.height - printable.maxY, width: printable.width, height: printable.height)
-        context.saveGState()
-        context.translateBy(x: 0, y: paper.height)
-        context.scaleBy(x: 1, y: -1)
-        PrintSettings.place(page.size, in: area, context: context) {
-            PageDrawing.paint(page.transform, crop: page.crop, in: context) { context.drawPDFPage(source) }
+        Self._onMain { [drawing] in
+            guard let page = drawing.doc.page(at: index) else { return }
+            context.saveGState()
+            context.translateBy(x: 0, y: paper.height)
+            context.scaleBy(x: 1, y: -1)
+            PrintSettings.place(page.displaySize, in: area, context: context) { drawing.draw(page, printing: true, in: context) }
+            context.restoreGState()
         }
-        context.restoreGState()
+    }
+
+    private static func _onMain(_ body: sending @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(body)
+        } else {
+            DispatchQueue.main.sync { MainActor.assumeIsolated(body) }
+        }
     }
 }
 #endif

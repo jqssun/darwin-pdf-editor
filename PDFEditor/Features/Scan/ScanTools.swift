@@ -145,8 +145,8 @@ final class EnhanceTool: PointerBacked {
         self.redraw = redraw
     }
 
-    func done(_ pages: [Page]) {
-        for page in pages {
+    func done(_ results: PageJob<ScanOutcome>.Results) {
+        for case let (page, .success(.scan)) in results {
             enhanced[page] = true
         }
     }
@@ -170,26 +170,31 @@ final class EnhanceTool: PointerBacked {
     }
 }
 
+enum PageText {
+    case empty, recognized, digital
+}
+
 @MainActor
 final class RecognizeTool: PointerBacked {
     weak var scan: ScanEngine?
     let pointer: PointerTool
-    private var texts = PageCache<Bool>()
+    private var texts = PageCache<PageText>()
 
     init(pointer: PointerTool) {
         self.pointer = pointer
     }
 
-    func hasText(_ page: Page) -> Bool {
+    func text(of page: Page) -> PageText {
         if let known = texts[page] { return known }
-        guard let editor = scan?.editor, let index = page.index else { return false }
-        let found = !(editor.textPage(at: index)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let editor = scan?.editor, let index = page.index else { return .empty }
+        let selectable = !(editor.textPage(at: index)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let found: PageText = !selectable ? .empty : (try? PageContent(page: page))?.textLayer.isEmpty == false ? .recognized : .digital
         texts[page] = found
         return found
     }
 
     func accessory(for page: Page, current: PlatformView?) -> PlatformView? {
-        guard let scan, scan.job == nil, !hasText(page) else { return nil }
+        guard let scan, scan.job == nil, text(of: page) == .empty else { return nil }
         if let current { return current }
         let panel = HostingView(rootView: RecognizePanel { [weak scan] in
             scan?.run(.recognize, pages: [page])

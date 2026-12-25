@@ -229,15 +229,9 @@ extension Doc {
     }
 
     func updateForm(_ change: (inout [String: PDFValue]) -> Void) {
-        if let ref = acroForm, ref.ref != nil {
-            store.update(ref, change)
-        } else if let root = store.root {
-            store.update(root) { catalog in
-                var form = store.dict(catalog["AcroForm"])
-                if form["Fields"] == nil { form["Fields"] = .array([]) }
-                change(&form)
-                catalog["AcroForm"] = .dict(form)
-            }
+        updateCatalog("AcroForm") { form in
+            if form["Fields"] == nil { form["Fields"] = .array([]) }
+            change(&form)
         }
     }
 

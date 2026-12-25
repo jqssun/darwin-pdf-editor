@@ -11,6 +11,8 @@ struct PDFLexer {
 
     struct Failure: Error {}
 
+    static let nesting = 64
+
     let bytes: Data
     var pos: Int
 
@@ -104,6 +106,10 @@ struct PDFLexer {
     }
 
     mutating func value(from token: Token) throws -> PDFValue {
+        try _value(from: token, depth: 0)
+    }
+
+    private mutating func _value(from token: Token, depth: Int) throws -> PDFValue {
         switch token {
         case let .number(number, isInt):
             guard isInt else { return .real(number) }
@@ -117,21 +123,23 @@ struct PDFLexer {
         case let .string(data): return .string(data)
         case let .name(name): return .name(name)
         case .arrayOpen:
+            guard depth < Self.nesting else { throw Failure() }
             var items: [PDFValue] = []
             while true {
                 guard let (inner, _) = try next() else { throw Failure() }
                 if inner == .arrayClose { break }
-                try items.append(value(from: inner))
+                try items.append(_value(from: inner, depth: depth + 1))
             }
             return .array(items)
         case .dictOpen:
+            guard depth < Self.nesting else { throw Failure() }
             var entries: [String: PDFValue] = [:]
             while true {
                 guard let (inner, _) = try next() else { throw Failure() }
                 if inner == .dictClose { break }
                 guard case let .name(key) = inner, let (next, _) = try next() else { throw Failure() }
                 if next == .dictClose { break }
-                entries[key] = try value(from: next)
+                entries[key] = try _value(from: next, depth: depth + 1)
             }
             return .dict(entries)
         case let .keyword(word):

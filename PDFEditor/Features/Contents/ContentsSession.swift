@@ -177,10 +177,7 @@ final class ContentsSession: ObservableObject, EditorSession {
     @discardableResult
     func commit(on page: Page, name: String, _ edit: (PageContent) throws -> Void) -> Bool {
         do {
-            try editor.perform(name) {
-                guard let content = content(of: page) else { throw PDFFileReader.Unsupported() }
-                try edit(content)
-            }
+            try self.edit(on: page, name: name, edit)
             return true
         } catch {
             Platform.beep()
@@ -188,15 +185,37 @@ final class ContentsSession: ObservableObject, EditorSession {
         }
     }
 
+    func edit(on page: Page, name: String, _ edit: (PageContent) throws -> Void) throws {
+        try editor.perform(name) {
+            guard let content = content(of: page) else { throw PDFFileReader.Unsupported() }
+            try edit(content)
+        }
+    }
+
     @discardableResult
     func redact(_ areas: [Int: [CGRect]], text: Bool, style: RedactStyle? = nil) async -> Int {
-        if editor.doc.isSigned, await !_confirmSigned() { return 0 }
         let doc = editor.doc
         let pages = Dictionary(areas.compactMap { index, rects in doc.page(at: index).map { ($0, rects) } }) { $0 + $1 }
-        var count = 0
-        editor.perform(String(localized: "Redact")) {
-            count = Redactor.redact(doc, areas: pages, style: style ?? redactStyle, text: text)
-        }
+        return await _redact(String(localized: "Redact")) { Redactor.redact(doc, areas: pages, style: style ?? redactStyle, text: text) }
+    }
+
+    var marks: [Annot] {
+        editor.doc.pages.flatMap(\.annots).filter { $0.subtype == "Redact" }
+    }
+
+    @discardableResult
+    func applyMarks() async -> Int {
+        let marks = marks
+        return await _redact(ContentsMenu.applyTitle) { try Redactor.apply(marks) }
+    }
+
+    private func _redact(_ name: String, _ body: () throws -> Int) async -> Int {
+        if editor.doc.isSigned, await !_confirmSigned() { return 0 }
+        let count = (try? editor.perform(name) {
+            let count = try body()
+            guard count > 0 else { throw CancellationError() }
+            return count
+        }) ?? 0
         if count == 0 { Platform.beep() }
         return count
     }

@@ -18,10 +18,6 @@ extension DocumentView {
         visibleRect
     }
 
-    var isOnScreen: Bool {
-        window?.occlusionState.contains(.visible) == true
-    }
-
     override var isFlipped: Bool {
         true
     }

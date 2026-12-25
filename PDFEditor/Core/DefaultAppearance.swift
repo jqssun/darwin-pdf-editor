@@ -57,11 +57,12 @@ struct DefaultAppearance {
 
     static func color(_ parts: [Double]) -> CGColor? {
         let c = parts.map { CGFloat(min(max($0, 0), 1)) }
-        return switch c.count {
-        case 1: CGColor(gray: c[0], alpha: 1)
-        case 3: CGColor(red: c[0], green: c[1], blue: c[2], alpha: 1)
-        case 4: CGColor(genericCMYKCyan: c[0], magenta: c[1], yellow: c[2], black: c[3], alpha: 1)
+        let space: CGColorSpace? = switch c.count {
+        case 1: CGColorSpaceCreateDeviceGray()
+        case 3: CGColorSpaceCreateDeviceRGB()
+        case 4: CGColorSpaceCreateDeviceCMYK()
         default: nil
         }
+        return space.flatMap { CGColor(colorSpace: $0, components: c + [1]) }
     }
 }

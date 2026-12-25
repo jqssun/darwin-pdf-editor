@@ -46,12 +46,6 @@ extension PageTool {
     }
 }
 
-extension DocumentEditor {
-    var pointing: Bool {
-        tool === pointer || tool is PointerBacked
-    }
-}
-
 @MainActor
 struct TouchRouter {
     let editor: DocumentEditor
@@ -60,8 +54,8 @@ struct TouchRouter {
     let later: @MainActor (Deferral, @escaping () -> Void) -> Void
 
     func tap(_ touch: TouchHit) {
-        let moving = TouchAnnotation.moves(editor.pointer.selection)
-        let route = editor.pointing || moving ? .common : editor.tool.route(touch, editor: editor)
+        let held = TouchAnnotation.moving(editor) && editor.pointer.holds(touch.hit)
+        let route = editor.pointing || held ? .common : editor.tool.route(touch, editor: editor)
         switch route {
         case .common:
             _common(touch, actions: editor.pointing)
@@ -178,7 +172,7 @@ extension MarkupTool: ActionTool {
         let hit = touch.hit
         guard touch.acts, hit.event.clickCount == 1, TouchAnnotation.annotation(at: hit, of: kind.markup.map { [$0] } ?? []) == nil,
               let word = editor.selectTool.word(at: hit, editor: editor) else { return .common }
-        return .tool { [self] in Markup.apply(kind, params: settings[kind], to: word, editor: editor, author: settings.author) }
+        return .tool { [self] in apply(word, editor: editor) }
     }
 }
 

@@ -120,7 +120,7 @@ extension ReaderController {
     }
 
     func _open(_ document: PDFFileDocument, on presenter: Presenter?) {
-        model.open(document.data ?? Data(), name: document.title, on: presenter, document: document, undoManager: document.undoManager)
+        model.open(document, on: presenter)
     }
 
     func _teardown() {
@@ -179,6 +179,8 @@ extension ReaderController {
             model.editor?.doc.canBookmark == true && !model.contactSheet
         case #selector(clearForm(_:)):
             model.editor?.session(FormsSession.self).canClear == true
+        case #selector(applyRedactions(_:)):
+            model.editor?.session(ContentsSession.self).marks.isEmpty == false
         case #selector(rotatePageLeft(_:)), #selector(rotatePageRight(_:)):
             model.pageTools?.canEdit == true
         default:

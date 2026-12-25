@@ -211,8 +211,7 @@ final class TouchState: NSObject, UIGestureRecognizerDelegate, UIContextMenuInte
             guard let editor = view.editor else { return }
             editor.pointer.hold(contact.hit, target: contact.target, editor: editor)
         case let .tool(contact):
-            guard let editor = view.editor else { return }
-            editor.tool.begin(contact.hit, editor: editor)
+            view.editor?.press(contact.hit)
         default:
             guard view.beginTool(event) else { return }
             _hover(event)

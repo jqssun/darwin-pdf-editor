@@ -34,19 +34,31 @@ struct ContentTextBlock {
         return (lines[0].baseline - lines[lines.count - 1].baseline) / CGFloat(lines.count - 1)
     }
 
+    var rightToLeft: Bool {
+        ContentTextLayout._rightToLeft(lines.map(\.text).joined())
+    }
+
     var alignment: NSTextAlignment {
-        guard lines.count > 1 else { return .left }
+        _alignment(rightToLeft: rightToLeft)
+    }
+
+    private func _alignment(rightToLeft: Bool) -> NSTextAlignment {
+        let start: NSTextAlignment = rightToLeft ? .natural : .left
+        guard lines.count > 1 else { return start }
         let slack = (lines.map(\.size).max() ?? 10) * 0.5
-        func aligned(_ values: [CGFloat]) -> Bool {
-            (values.max() ?? 0) - (values.min() ?? 0) < slack
+        func aligned(_ edge: (ContentTextLine) -> CGFloat, _ lines: some Collection<ContentTextLine>) -> Bool {
+            let values = lines.map(edge)
+            return (values.max() ?? 0) - (values.min() ?? 0) < slack
         }
+        let head: (ContentTextLine) -> CGFloat = rightToLeft ? { $0.frame.maxX } : { $0.frame.minX }
+        let tail: (ContentTextLine) -> CGFloat = rightToLeft ? { $0.frame.minX } : { $0.frame.maxX }
         let body = lines.dropLast()
-        if aligned(lines.map(\.frame.minX)) {
-            return body.count > 1 && aligned(body.map(\.frame.maxX)) && !aligned(lines.map(\.frame.maxX)) ? .justified : .left
+        if aligned(head, lines) {
+            return body.count > 1 && aligned(tail, body) && !aligned(tail, lines) ? .justified : start
         }
-        if aligned(lines.map(\.frame.maxX)) { return .right }
-        if aligned(lines.map(\.frame.midX)) { return .center }
-        return .left
+        if aligned(tail, lines) { return rightToLeft ? .left : .right }
+        if aligned({ $0.frame.midX }, lines) { return .center }
+        return start
     }
 
     func contains(_ point: CGPoint) -> Bool {
@@ -63,12 +75,16 @@ struct ContentTextBlock {
     func attributed() -> NSAttributedString {
         let out = NSMutableAttributedString()
         var fonts: [ObjectIdentifier: PlatformFont] = [:]
-        let breaks = alignment == .center || alignment == .right
+        let rightToLeft = rightToLeft
+        let alignment = _alignment(rightToLeft: rightToLeft)
+        let start: NSTextAlignment = rightToLeft ? .natural : .left
+        let breaks = alignment == .center || alignment == (rightToLeft ? .left : .right)
         let back = toPage.inverted()
         for (index, line) in lines.enumerated() {
             if index > 0, let last = out.string.last, last != " " {
                 let previous = lines[index - 1]
-                let hard = breaks || previous.frame.maxX < frame.maxX - max(previous.size * 2, frame.width * 0.15)
+                let slack = max(previous.size * 2, frame.width * 0.15)
+                let hard = breaks || (rightToLeft ? previous.frame.minX > frame.minX + slack : previous.frame.maxX < frame.maxX - slack)
                 if hard || !ContentTextLayout.wide(String(last)) && !ContentTextLayout.wide(line.text) {
                     out.append(NSAttributedString(
                         string: hard ? "\n" : " ",
@@ -76,6 +92,7 @@ struct ContentTextBlock {
                     ))
                 }
             }
+            var units: [NSAttributedString] = []
             for (offset, glyph) in line.glyphs.enumerated() where !glyph.text.isEmpty {
                 let key = ObjectIdentifier(glyph.font)
                 let size = (glyph.size * 10).rounded() / 10
@@ -90,20 +107,22 @@ struct ContentTextBlock {
                     let previous = line.glyphs[offset - 1]
                     let gap = glyph.frame(back).minX - previous.frame(back).maxX
                     if gap > glyph.size * 0.2, previous.text != " ", glyph.text != " " {
-                        out.append(NSAttributedString(string: " ", attributes: attributes))
+                        units.append(NSAttributedString(string: " ", attributes: attributes))
                     }
                 }
-                out.append(NSAttributedString(string: glyph.text, attributes: attributes))
+                units.append(NSAttributedString(string: ContentTextLayout._unshaped(glyph.text), attributes: attributes))
             }
+            ContentTextLayout._logical(units, rightToLeft: rightToLeft).forEach(out.append)
         }
         let style = NSMutableParagraphStyle()
         style.alignment = alignment
+        if rightToLeft { style.baseWritingDirection = .rightToLeft }
         if lines.count > 1 {
             style.minimumLineHeight = spacing
             style.maximumLineHeight = spacing
         }
-        if let first = lines.first, alignment == .left || alignment == .justified {
-            style.firstLineHeadIndent = max(0, first.frame.minX - frame.minX)
+        if let first = lines.first, alignment == start || alignment == .justified {
+            style.firstLineHeadIndent = max(0, rightToLeft ? frame.maxX - first.frame.maxX : first.frame.minX - frame.minX)
         }
         out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: out.length))
         return out
@@ -137,11 +156,45 @@ enum ContentTextLayout {
         if let found = FontResolver.font(named: font.name, size: size, rollback: false), FontResolver.canDisplay(text, with: found) {
             return found
         }
-        if let program = font.program, let descriptor = CTFontManagerCreateFontDescriptorFromData(program as CFData) {
-            let embedded = CTFontCreateWithFontDescriptor(descriptor, size, nil) as PlatformFont
-            if FontResolver.canDisplay(text, with: embedded) { return embedded }
+        if let embedded = font.embedded(size: size).map({ $0 as PlatformFont }), FontResolver.canDisplay(text, with: embedded) {
+            return embedded
         }
-        return FontResolver.font(named: font.name, size: size) ?? .systemFont(ofSize: size)
+        return font.fallback(size: size)
+    }
+
+    fileprivate static func _rightToLeft(_ text: String) -> Bool {
+        let letters = _runs(text, rightToLeft: nil).reduce(0) { count, run in
+            let part = (text as NSString).substring(with: NSRange(run.range)).unicodeScalars.filter(CharacterSet.letters.contains).count
+            return count + (run.rightToLeft ? part : -part)
+        }
+        return letters > 0
+    }
+
+    fileprivate static func _logical(_ units: [NSAttributedString], rightToLeft: Bool) -> [NSAttributedString] {
+        guard units.count > 1 else { return units }
+        let owners = units.indices.flatMap { Array(repeating: $0, count: units[$0].length) }
+        var seen = Set<Int>()
+        let order = _runs(units.map(\.string).joined(), rightToLeft: rightToLeft).flatMap { run in
+            let members = run.range.map { owners[$0] }
+            return run.rightToLeft ? members.reversed() : members
+        }
+        return order.filter { seen.insert($0).inserted }.map { units[$0] }
+    }
+
+    fileprivate static func _unshaped(_ text: String) -> String {
+        text.unicodeScalars.contains { (0xFB00 ... 0xFDFF).contains($0.value) || (0xFE70 ... 0xFEFE).contains($0.value) }
+            ? text.precomposedStringWithCompatibilityMapping
+            : text
+    }
+
+    private static func _runs(_ text: String, rightToLeft: Bool?) -> [(range: Range<Int>, rightToLeft: Bool)] {
+        let style = NSMutableParagraphStyle()
+        style.baseWritingDirection = rightToLeft.map { $0 ? .rightToLeft : .leftToRight } ?? .natural
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.paragraphStyle: style]))
+        return (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).map { run in
+            let range = CTRunGetStringRange(run)
+            return (range.location ..< range.location + range.length, CTRunGetStatus(run).contains(.rightToLeft))
+        }
     }
 
     static func wide(_ text: String) -> Bool {
@@ -199,14 +252,17 @@ enum ContentTextLayout {
             let skew = glyph.vertical ? 0 : glyph.skew
             let frame = glyph.frame(back.concatenating(CGAffineTransform(a: 1, b: 0, c: -skew, d: 1, tx: skew * origin, ty: 0)))
             let baseline = glyph.vertical ? frame.midY : origin
-            let match = lines.lastIndex { line in
-                abs(line.baseline - baseline) < min(line.size, glyph.size) * 0.3
+            let matches = lines.indices.filter { index in
+                let line = lines[index]
+                return abs(line.baseline - baseline) < min(line.size, glyph.size) * 0.3
                     && frame.minX < line.frame.maxX + glyph.size * 1.5 && frame.maxX > line.frame.minX - glyph.size * 1.5
             }
-            if let match {
-                lines[match].glyphs.append(glyph)
-                lines[match].frame = lines[match].frame.union(frame)
-                lines[match].size = max(lines[match].size, glyph.size)
+            if let match = matches.first {
+                for other in matches.dropFirst().reversed() {
+                    let line = lines.remove(at: other)
+                    lines[match]._join(line.glyphs, frame: line.frame, size: line.size)
+                }
+                lines[match]._join([glyph], frame: frame, size: glyph.size)
             } else {
                 lines.append(ContentTextLine(glyphs: [glyph], frame: frame, baseline: baseline, size: glyph.size))
             }
@@ -251,5 +307,11 @@ enum ContentTextLayout {
 extension ContentTextLine {
     var text: String {
         glyphs.map(\.text).joined()
+    }
+
+    fileprivate mutating func _join(_ glyphs: [ContentGlyph], frame: CGRect, size: CGFloat) {
+        self.glyphs += glyphs
+        self.frame = self.frame.union(frame)
+        self.size = max(self.size, size)
     }
 }

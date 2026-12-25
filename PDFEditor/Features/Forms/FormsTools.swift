@@ -139,14 +139,16 @@ final class FormsSession: ObservableObject, EditorSession {
 
     func permits(then retry: (@MainActor () -> Void)? = nil, otherwise cancel: (@MainActor () -> Void)? = nil) -> Bool {
         let doc = editor.doc
-        guard !doc.hasXFA else {
+        switch FieldAuthoring.lock(of: doc) {
+        case .xfa?:
             Platform.beep()
             cancel?()
             return false
+        case .signed? where !confirmed: break
+        default: return true
         }
-        guard !confirmed, doc.isSigned else { return true }
         Task {
-            guard await DigitalSigning.confirmBreaking(doc, on: editor.presenter) else {
+            guard await DigitalSigning.confirmChange(doc, on: editor.presenter) else {
                 cancel?()
                 return
             }

@@ -175,6 +175,10 @@ enum PDFDate {
         return date
     }
 
+    static func iso(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+
     static let formatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -205,7 +209,7 @@ extension PDFValue {
         case .null: out.append(contentsOf: "null".utf8)
         case let .bool(value): out.append(contentsOf: (value ? "true" : "false").utf8)
         case let .int(value): out.append(contentsOf: String(value).utf8)
-        case let .real(value): out.append(Self._formatted(value.isFinite ? value : 0))
+        case let .real(value): out.append(Self._formatted(value))
         case let .string(value): Self._writeString(value, to: &out)
         case let .name(value): Self._writeName(value, to: &out)
         case let .array(items):
@@ -233,6 +237,7 @@ extension PDFValue {
     }
 
     private static func _formatted(_ value: Double) -> Data {
+        guard value.isFinite else { return Data("0".utf8) }
         if value == value.rounded(), abs(value) < 1e9 { return Data(String(Int(value)).utf8) }
         let places = min(10, max(4, 5 - Int(floor(log10(abs(value))))))
         var text = Data(format: _fixed[places], value)

@@ -8,10 +8,13 @@ final class SignatureStore: ObservableObject {
 
     @Published private(set) var mine: [any Signature]
     private let defaults: UserDefaults
+    private let readable: Bool
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        mine = Self.decode(defaults.data(forKey: Self.key))
+        let decoded = Self.decode(defaults.data(forKey: Self.key))
+        mine = decoded ?? []
+        readable = decoded != nil
     }
 
     func add(_ signature: any Signature) {
@@ -34,14 +37,15 @@ final class SignatureStore: ObservableObject {
         try? NSKeyedArchiver.archivedData(withRootObject: signatures as NSArray, requiringSecureCoding: true)
     }
 
-    static func decode(_ data: Data?) -> [any Signature] {
+    static func decode(_ data: Data?) -> [any Signature]? {
         guard let data else { return [] }
         let classes: [AnyClass] = [NSArray.self, InkSignature.self, TextSignature.self, ImageSignature.self]
         let list = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: classes, from: data) as? [Any]
-        return list?.compactMap { $0 as? any Signature } ?? []
+        return list?.compactMap { $0 as? any Signature }
     }
 
     private func _save() {
-        defaults.set(Self.encode(mine), forKey: Self.key)
+        guard readable, let data = Self.encode(mine) else { return }
+        defaults.set(data, forKey: Self.key)
     }
 }

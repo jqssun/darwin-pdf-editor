@@ -26,11 +26,6 @@ extension DocumentView {
         return convert(scroll.bounds, from: scroll).intersection(bounds)
     }
 
-    var isOnScreen: Bool {
-        guard let state = window?.windowScene?.activationState else { return false }
-        return state == .foregroundActive || state == .foregroundInactive
-    }
-
     override var canBecomeFirstResponder: Bool {
         true
     }

@@ -40,6 +40,11 @@ extension UIView {
         window?.screen.scale ?? traitCollection.displayScale
     }
 
+    var isOnScreen: Bool {
+        guard let state = window?.windowScene?.activationState else { return false }
+        return state == .foregroundActive || state == .foregroundInactive
+    }
+
     var needsDisplay: Bool {
         get { layer.needsDisplay() }
         set { if newValue { setNeedsDisplay() } }

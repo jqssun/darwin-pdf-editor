@@ -13,7 +13,7 @@ struct EnhanceOptions: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         Toggle("Remove Distortion", isOn: $scan.enhance.flatten)
-            .help("Distortion - visual artifacts in scanned image like shadows or bends")
+            .help("Distortion includes visual artifacts in scanned image like shadows or bends. Also removes recognized text, which would no longer line up.")
         HStack {
             Toggle("Set Page Size", isOn: $scan.sizing)
             MenuPicker("Page Size", selection: $scan.paper, hidesLabel: true) {

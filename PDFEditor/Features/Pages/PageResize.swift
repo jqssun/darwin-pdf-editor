@@ -95,6 +95,10 @@ private struct PageResizeSheet: View {
     }
 
     private func _apply() {
+        DigitalSigning.confirmChange(editor, then: _resize)
+    }
+
+    private func _resize() {
         let size = paper.points ?? custom, pages = _pages.compactMap(editor.doc.page(at:)), editor = editor
         working = true
         DispatchQueue.main.async {

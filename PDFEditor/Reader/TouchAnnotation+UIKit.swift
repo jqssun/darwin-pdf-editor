@@ -77,9 +77,12 @@ enum TouchAnnotation {
         !selection.isEmpty && selection.allSatisfy(movable)
     }
 
+    static func moving(_ editor: DocumentEditor) -> Bool {
+        !(editor.tool is InkTool) && moves(editor.pointer.selection)
+    }
+
     static func grabs(_ touch: TouchHit, editor: DocumentEditor) -> Bool {
-        let pointer = editor.pointer
-        if moves(pointer.selection) { return pointer.holds(touch.hit) }
+        if moving(editor) { return editor.pointer.holds(touch.hit) }
         guard !(editor.tool is ActionTool), let target = touch.target else { return false }
         return ["Text", "FileAttachment"].contains(target.subtype) && movable(target)
     }

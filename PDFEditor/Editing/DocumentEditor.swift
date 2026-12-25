@@ -49,7 +49,10 @@ final class DocumentEditor: ObservableObject {
     let links = TextLinks()
     weak var host: PageHosting?
     weak var model: ReaderModel?
-    var pending: [String: @MainActor () -> Void] = [:]
+    let pendingChanged = PassthroughSubject<Bool, Never>()
+    var pending: [String: @MainActor () -> Void] = [:] {
+        didSet { if pending.isEmpty != oldValue.isEmpty { pendingChanged.send(!pending.isEmpty) } }
+    }
     @Published private(set) var tool: PageTool
     @Published private(set) var mode = EditorMode.annotations
     @Published private(set) var showsTools = true
@@ -111,9 +114,31 @@ final class DocumentEditor: ObservableObject {
         tool = next
     }
 
+    var pointing: Bool {
+        tool === pointer || tool is PointerBacked
+    }
+
     func select(_ annots: [Annot]) {
         use(pointer)
+        pick(annots)
+    }
+
+    func pick(_ annots: [Annot]) {
         if let index = annots.first?.page?.index { pointer.select(annots, on: index, editor: self) }
+    }
+
+    var picked: Bool {
+        !pointing && !pointer.selection.isEmpty
+    }
+
+    func press(_ hit: PageHit) {
+        if picked { pointer.deselect(editor: self) }
+        tool.begin(hit, editor: self)
+    }
+
+    func runner(_ command: PageCommand) -> PageTool? {
+        let tools: [PageTool] = picked ? [pointer, tool] : [tool]
+        return tools.first { $0.can(command, editor: self) }
     }
 
     var text: PDFDocument {
@@ -192,19 +217,19 @@ final class DocumentEditor: ObservableObject {
         }
     }
 
-    func perform(_ name: String, _ body: () throws -> Void) rethrows {
-        guard !store.isRecording else {
-            try body()
-            return
-        }
+    @discardableResult
+    func perform<T>(_ name: String, _ body: () throws -> T) rethrows -> T {
+        guard !store.isRecording else { return try body() }
         store.begin()
+        let result: T
         do {
-            try body()
+            result = try body()
         } catch {
             store.apply(store.end())
             throw error
         }
         _finish(name)
+        return result
     }
 
     func begin() {
@@ -265,6 +290,10 @@ final class DocumentEditor: ObservableObject {
         perform(name) { doc.bookmarks = pages }
     }
 
+    func commitPending() {
+        pending.values.forEach { $0() }
+    }
+
     func close() {
         _dropText()
         renderer.reset()
@@ -316,7 +345,7 @@ final class DocumentEditor: ObservableObject {
             guard let new = store.object(num)?.dict, new["Subtype"] != nil, new["Rect"] != nil,
                   store.resolve(new["Subtype"]).name != "Widget" else { continue }
             let old = store.original(num)?.dict ?? [:]
-            guard new["AP"] == nil || new.contains(where: { !ignored.contains($0.key) && old[$0.key] != $0.value })
+            guard new["AP"] == nil && new != old || new.contains(where: { !ignored.contains($0.key) && old[$0.key] != $0.value })
                 || old.contains(where: { !ignored.contains($0.key) && new[$0.key] == nil })
                 || AKExtras.stale(old, new, touched: touched) else { continue }
             let annot = Annot(num: num, doc: doc)
@@ -350,6 +379,9 @@ final class DocumentEditor: ObservableObject {
             contentChanged.send()
         }
         pages.forEach(pageChanged.send)
+        if touched.contains(where: { FormActions.affects(previous.previous($0, in: store)) || FormActions.affects(store.object($0)) }) {
+            formFiller.reloadScripts()
+        }
         pointer.prune(editor: self)
         objectWillChange.send()
     }

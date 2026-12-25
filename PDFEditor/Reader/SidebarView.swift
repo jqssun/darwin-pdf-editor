@@ -148,7 +148,7 @@ final class ThumbnailFeed: ObservableObject {
     private var scheduler: ViewportScheduler?
     private var scale: CGFloat?
     private weak var model: ReaderModel?
-    private var changes: AnyCancellable?
+    private var changes: Set<AnyCancellable> = []
     #if os(iOS)
     private var annotating: [Int: Offload] = [:]
     #endif
@@ -173,7 +173,9 @@ final class ThumbnailFeed: ObservableObject {
         #endif
         scheduler?.cancelAll()
         scheduler = ViewportScheduler(renderer: file.lanes(Self.lanes), cache: model.sheet)
-        changes = model.editor?.pageChanged.sink { [weak self] in self?._changed($0) }
+        changes = []
+        model.editor?.pageChanged.sink { [weak self] in self?._changed($0) }.store(in: &changes)
+        model.relieved.sink { [weak self] in self?.annotated.removeAll { _ in true } }.store(in: &changes)
         _request()
         shown.forEach(_deliver)
     }

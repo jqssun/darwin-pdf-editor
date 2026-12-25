@@ -43,6 +43,10 @@ extension FieldKind {
     }
 }
 
+enum FieldLock {
+    case xfa, signed
+}
+
 enum FieldBorder: String, CaseIterable {
     case solid = "S", dashed = "D", beveled = "B", inset = "I", underline = "U"
 
@@ -59,12 +63,29 @@ enum FieldBorder: String, CaseIterable {
 
 @MainActor
 enum FieldAuthoring {
-    static var addName: String {
+    nonisolated static var addName: String {
         String(localized: "Add Field")
     }
 
-    static var changeName: String {
+    nonisolated static var changeName: String {
         String(localized: "Change Field")
+    }
+
+    static func lock(of doc: Doc) -> FieldLock? {
+        doc.hasXFA ? .xfa : doc.isSigned ? .signed : nil
+    }
+
+    @discardableResult
+    static func joinable(_ group: Field) -> Bool {
+        group.kind == .radio && group.num != group.widgets.first?.num && group.doc.fields.contains(group)
+    }
+
+    static func add(_ kind: FieldKind, rect: CGRect, on page: Page, joining group: Field? = nil, editor: DocumentEditor) -> Annot {
+        editor.perform(addName) {
+            let widget = make(kind, rect: rect, on: page, joining: group)
+            editor.add([widget], to: page, name: addName)
+            return widget
+        }
     }
 
     static func make(_ kind: FieldKind, rect: CGRect, on page: Page, joining group: Field? = nil) -> Annot {
@@ -83,7 +104,7 @@ enum FieldAuthoring {
         default: break
         }
         widget["MK"] = .dict(mk)
-        if let group, group.kind == .radio, group.num != group.widgets.first?.num, doc.fields.contains(group) {
+        if let group, joinable(group) {
             _join(widget, to: group)
             return widget
         }
@@ -124,6 +145,56 @@ enum FieldAuthoring {
         node.set("T", .text(name))
         field.doc.renameReferences(from: old, to: node.name)
         return nil
+    }
+
+    static func move(_ field: Field, under name: String?) -> String? {
+        let doc = field.doc, store = doc.store
+        let node = field.named
+        var parent: Field?
+        if let name {
+            if let found = _groups(in: doc).first(where: { $0.name == name }) {
+                parent = found
+            } else {
+                guard !name.contains("."), !doc.names(under: nil).contains(name), let made = store.add(.dict(["T": .text(name), "Kids": .array([])])).ref else {
+                    return String(localized: "\(name) is not a field group.")
+                }
+                doc.updateForm { $0["Fields"] = .array(store.array($0["Fields"]) + [store.ref(made)]) }
+                parent = Field(num: made, doc: doc)
+            }
+        }
+        var ancestor = parent
+        while let current = ancestor {
+            if current.num == node.num { return String(localized: "A field can't go inside itself.") }
+            ancestor = current.parent
+        }
+        guard node.parent?.num != parent?.num else { return nil }
+        guard let part = node.partialName, !doc.names(under: parent).contains(part) else { return String(localized: "Another field already has this name.") }
+        let old = node.name
+        if let current = node.parent {
+            store.update(current.ref) { $0["Kids"] = .array(store.array($0["Kids"]).filter { $0.ref != node.num }) }
+        } else {
+            doc.updateForm { $0["Fields"] = .array(store.array($0["Fields"]).filter { $0.ref != node.num }) }
+        }
+        if let parent {
+            store.update(parent.ref) { $0["Kids"] = .array(store.array($0["Kids"]) + [node.ref]) }
+        } else {
+            doc.updateForm { $0["Fields"] = .array(store.array($0["Fields"]) + [node.ref]) }
+        }
+        node.set("Parent", parent?.ref)
+        doc.renameReferences(from: old, to: node.name)
+        return nil
+    }
+
+    private static func _groups(in doc: Doc) -> [Field] {
+        let terminal = Set(doc.fields)
+        var out: [Field] = []
+        var queue = doc.store.array(doc.store.dict(doc.acroForm)["Fields"]).compactMap(\.ref).map { Field(num: $0, doc: doc) }
+        while let next = queue.popLast(), out.count < 4096 {
+            guard next.partialName != nil, !terminal.contains(next) else { continue }
+            out.append(next)
+            queue += next.kids
+        }
+        return out
     }
 
     static func export(of widget: Annot) -> String {

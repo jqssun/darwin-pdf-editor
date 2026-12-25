@@ -168,16 +168,10 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
         let empty = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let existing else {
             guard !empty else { return nil }
-            let params = settings[kind]
-            let annot = Annot.make("FreeText", rect: rect.clamped(in: page.cropBox), in: editor.doc, author: settings.author)
-            annot.intent = kind.intent
-            annot.attributedText = text
-            annot.stroke = params.color
-            annot.fill = params.fill
-            annot.blend = params.blend
-            annot.setBorder(width: 0)
+            let annot = Self.make(text, rect: rect, kind: kind, params: settings[kind], on: page, in: editor.doc, author: settings.author)
             AnnotationArt.refresh(annot)
             editor.add([annot], to: page, name: _dated ? String(localized: "Insert Date") : kind.name)
+            editor.pick([annot])
             return annot
         }
         if empty {
@@ -188,7 +182,19 @@ final class TextBoxTool: InlineTool, AnnotatingTool {
             $0.attributedText = text
             $0.inner = rect.turned($0.rotation).clamped(in: page.cropBox)
         }
+        editor.pick([existing])
         return existing
+    }
+
+    static func make(_ text: NSAttributedString, rect: CGRect, kind: ToolKind, params: ToolParams, on page: Page, in doc: Doc, author: String) -> Annot {
+        let annot = Annot.make("FreeText", rect: rect.clamped(in: page.cropBox), in: doc, author: author)
+        annot.intent = kind.intent
+        annot.attributedText = text
+        annot.stroke = params.color
+        annot.fill = params.fill
+        annot.blend = params.blend
+        annot.setBorder(width: 0)
+        return annot
     }
 }
 
@@ -233,22 +239,29 @@ final class NoteTool: InlineTool, AnnotatingTool {
         let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let existing {
             guard !empty || existing.subtype != "Text" else { return editor.remove([existing], name: String(localized: "Delete")) }
-            return Properties.change(existing, editor: editor, name: String(localized: "Edit Note")) { $0.contents = empty ? nil : text }
+            Properties.change(existing, editor: editor, name: String(localized: "Edit Note")) { $0.contents = empty ? nil : text }
+            return editor.pick([existing])
         }
         guard !empty else { return }
-        let rect = Self.noteRect(at: point)
-        let note = Annot.make("Text", rect: rect, in: editor.doc, author: settings.author)
+        let note = Self.make(text, at: point, params: settings[.note], on: page, in: editor.doc, author: settings.author)
+        AnnotationArt.refresh(note)
+        editor.add([note], to: page, name: ToolKind.note.name)
+        editor.pick([note])
+    }
+
+    static func make(_ text: String, at point: CGPoint, params: ToolParams, on page: Page, in doc: Doc, author: String) -> Annot {
+        let rect = noteRect(at: point)
+        let note = Annot.make("Text", rect: rect, in: doc, author: author)
         note.contents = text
-        note.icon = settings[.note].icon
-        note.stroke = settings[.note].color
-        note.blend = settings[.note].blend
-        note.flags = Self.flags
-        let popup = Annot.make("Popup", rect: Self.popupRect(beside: rect, in: page.cropBox), in: editor.doc)
+        note.icon = params.icon
+        note.stroke = params.color
+        note.blend = params.blend
+        note.flags = flags
+        let popup = Annot.make("Popup", rect: popupRect(beside: rect, in: page.cropBox), in: doc)
         popup["Parent"] = note.ref
         popup.isOpen = false
         note["Popup"] = popup.ref
-        AnnotationArt.refresh(note)
-        editor.add([note], to: page, name: ToolKind.note.name)
+        return note
     }
 
     static func noteRect(at point: CGPoint) -> CGRect {

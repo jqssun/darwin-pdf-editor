@@ -109,6 +109,7 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var editor: DocumentEditor?
     weak var presenter: Presenter?
     let findRequested = PassthroughSubject<Void, Never>()
+    let relieved = PassthroughSubject<Void, Never>()
     var viewportSize: CGSize = .zero {
         didSet {
             guard viewportSize != oldValue else { return }
@@ -137,19 +138,9 @@ final class ReaderModel: ObservableObject {
     private var openTask: Task<Void, Never>?
     private var searches: AnyCancellable?
     private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-    private let documentLoader: @Sendable (Data, String) async -> PDFFile?
     private var password = ""
 
-    convenience init() {
-        self.init { data, password in
-            await Task.detached(priority: .userInitiated) {
-                PDFFile(data: data, password: password)
-            }.value
-        }
-    }
-
-    init(documentLoader: @escaping @Sendable (Data, String) async -> PDFFile?) {
-        self.documentLoader = documentLoader
+    init() {
         zoom = 1
         display = UserDefaults.standard.string(forKey: Self.displayKey).flatMap(PageDisplay.init(rawValue:)) ?? .continuous
         searchMode = UserDefaults.standard.string(forKey: SearchMode.key).flatMap(SearchMode.init(rawValue:)) ?? .any
@@ -183,37 +174,41 @@ final class ReaderModel: ObservableObject {
     }
 
     @discardableResult
-    func open(
-        _ data: Data,
-        name: String,
-        on presenter: Presenter?,
-        document: PDFFileDocument? = nil,
-        undoManager: UndoManager? = nil
-    ) -> Task<Void, Never> {
-        let loader = documentLoader
+    func open(_ document: PDFFileDocument, on presenter: Presenter?) -> Task<Void, Never> {
+        let data = document.data ?? Data()
+        let parses = document.doc == nil
         openTask?.cancel()
         let task = Task { @MainActor in
-            var opened = await loader(data, "")
-            var password = ""
-            while let locked = opened, locked.isLocked {
-                guard let entered = await PasswordPrompt.ask(name, on: presenter) else {
+            var password = document.password
+            var loaded = await Self._load(data, password: password, parses: parses)
+            while let locked = loaded.file, locked.isLocked {
+                guard let entered = await PasswordPrompt.ask(document.title, on: presenter) else {
                     self.lastError = String(localized: "This PDF is password protected.")
                     return
                 }
                 password = entered
-                opened = await loader(data, entered)
+                loaded = await Self._load(data, password: entered, parses: parses)
             }
             guard !Task.isCancelled else { return }
-            guard let opened, let doc = document?.doc ?? (try? Doc(data: data, password: password)) else {
-                self.lastError = String(localized: "This file could not be opened as a PDF.")
-                return
+            do {
+                guard let file = loaded.file, let doc = try document.doc ?? loaded.doc?.get() else { throw PDFFileReader.Unsupported() }
+                document.doc = doc
+                self.password = password
+                self.adopt(file, name: document.title, editor: DocumentEditor(doc: doc, undoManager: document.undoManager ?? UndoManager()))
+            } catch {
+                self.lastError = PDFFileDocument.reason(for: error)
             }
-            document?.doc = doc
-            self.password = password
-            self.adopt(opened, name: name, editor: DocumentEditor(doc: doc, undoManager: undoManager ?? UndoManager()))
         }
         openTask = task
         return task
+    }
+
+    private nonisolated static func _load(_ data: Data, password: String, parses: Bool) async -> _Loaded {
+        await Task.detached(priority: .userInitiated) {
+            let file = PDFFile(data: data, password: password)
+            guard parses, file?.isLocked == false else { return _Loaded(file: file, doc: nil) }
+            return _Loaded(file: file, doc: Result { try Doc(data: data, password: password) })
+        }.value
     }
 
     func noteVisiblePage(_ page: Int) {
@@ -276,6 +271,10 @@ final class ReaderModel: ObservableObject {
 
     func relieveMemory() {
         cache.details.removeAll { _ in true }
+        cache.thumbnails.removeAll { _ in true }
+        sheet.thumbnails.removeAll { _ in true }
+        editor?.renderer.reset()
+        relieved.send()
         file?.reopen()
     }
 
@@ -578,4 +577,9 @@ extension ReaderModel {
         history.append(spot)
         place += 1
     }
+}
+
+private struct _Loaded: @unchecked Sendable {
+    let file: PDFFile?
+    let doc: Result<Doc, any Error>?
 }

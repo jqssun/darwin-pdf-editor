@@ -57,6 +57,24 @@ private struct TextControls: View {
             RotateControls { session.text.rotate(left: $0) }
             Toggle("Vertical Text", isOn: Binding(get: { session.text.isVertical }, set: { session.text.orient(vertical: $0) }))
         }
+        FontNotes(tool: session.text)
+    }
+}
+
+private struct FontNotes: View {
+    @ObservedObject var tool: ContentTextTool
+
+    var body: some View {
+        ForEach(tool.substitutions, id: \.self) { item in
+            Label {
+                VStack(alignment: .leading) {
+                    Text("\(item.font) shown in \(item.substitute)")
+                    Text(item.reason.title).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "textformat.alt")
+            }
+        }
     }
 }
 

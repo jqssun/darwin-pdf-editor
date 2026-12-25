@@ -120,11 +120,14 @@ final class PDFStore: PDFObjects {
     }
 
     func end() -> Diff {
-        let log = logs.removeLast()
+        var log = logs.removeLast()
         if let last = logs.indices.last {
             logs[last].values.merge(log.values) { outer, _ in outer }
             if logs[last].trailer == nil { logs[last].trailer = log.trailer }
             if logs[last].rewrite == nil { logs[last].rewrite = log.rewrite }
+        } else {
+            log.values = log.values.filter { num, saved in (saved ?? reader?.object(num)) != object(num) }
+            if log.trailer == trailer { log.trailer = nil }
         }
         return log
     }
@@ -198,42 +201,36 @@ final class PDFStore: PDFObjects {
         skip: Set<String> = [],
         stop: Set<Int> = []
     ) -> PDFValue {
-        switch value {
-        case let .ref(num, _):
-            if let mapped = map[num] { return .ref(mapped, 0) }
-            guard !stop.contains(num) else { return .null }
-            let ref = add(.null)
-            let mapped = ref.ref ?? 0
-            map[num] = mapped
-            set(mapped, copy(source.object(num) ?? .null, from: source, map: &map, skip: skip, stop: stop))
-            return ref
-        case let .array(items):
-            return .array(items.map { copy($0, from: source, map: &map, skip: skip, stop: stop) })
-        case let .dict(entries):
-            return .dict(_copy(entries, from: source, map: &map, skip: skip, stop: stop))
-        case let .stream(entries, data):
-            return .stream(_copy(entries, from: source, map: &map, skip: skip, stop: stop), data)
-        default:
-            return value
+        var pending: [(from: Int, to: Int)] = []
+        func walk(_ value: PDFValue) -> PDFValue {
+            switch value {
+            case let .ref(num, _):
+                if let mapped = map[num] { return .ref(mapped, 0) }
+                guard !stop.contains(num) else { return .null }
+                let ref = add(.null)
+                let mapped = ref.ref ?? 0
+                map[num] = mapped
+                pending.append((num, mapped))
+                return ref
+            case let .array(items):
+                return .array(items.map(walk))
+            case let .dict(entries):
+                return .dict(entries.filter { !skip.contains($0.key) }.mapValues(walk))
+            case let .stream(entries, data):
+                return .stream(entries.filter { !skip.contains($0.key) }.mapValues(walk), data)
+            default:
+                return value
+            }
         }
+        let out = walk(value)
+        while let (from, to) = pending.popLast() {
+            set(to, walk(source.object(from) ?? .null))
+        }
+        return out
     }
 
     func copy(_ value: PDFValue, from source: PDFObjects, skip: Set<String> = []) -> PDFValue {
         var map: [Int: Int] = [:]
         return copy(value, from: source, map: &map, skip: skip)
-    }
-
-    private func _copy(
-        _ entries: [String: PDFValue],
-        from source: PDFObjects,
-        map: inout [Int: Int],
-        skip: Set<String>,
-        stop: Set<Int>
-    ) -> [String: PDFValue] {
-        var out: [String: PDFValue] = [:]
-        for (key, item) in entries where !skip.contains(key) {
-            out[key] = copy(item, from: source, map: &map, skip: skip, stop: stop)
-        }
-        return out
     }
 }

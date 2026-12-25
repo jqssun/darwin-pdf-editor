@@ -27,12 +27,29 @@ final class EditCanvas: NSView {
     }
 }
 
-extension ContentTextBox {
-    static let verticalLayout = true
+extension ContentTextFlow {
+    typealias View = NSTextView
 
     static func _makeView(_ container: NSTextContainer) -> NSTextView {
-        NSTextView(frame: .zero, textContainer: container)
+        let view = NSTextView(frame: .zero, textContainer: container)
+        view.isRichText = true
+        view.allowsUndo = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.wantsLayer = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        return view
     }
+
+    func _orient(_ vertical: Bool) {
+        let orientation: NSLayoutManager.TextLayoutOrientation = vertical ? .vertical : .horizontal
+        if view.layoutOrientation != orientation { view.setLayoutOrientation(orientation) }
+    }
+}
+
+extension ContentTextBox {
+    static let verticalLayout = true
 
     var string: String {
         view.string
@@ -43,23 +60,8 @@ extension ContentTextBox {
         set { view.setSelectedRange(newValue) }
     }
 
-    func _setUp() {
-        view.isRichText = true
-        view.allowsUndo = true
-        view.drawsBackground = false
-        view.textContainerInset = .zero
-        view.wantsLayer = true
-        view.isVerticallyResizable = false
-        view.isHorizontallyResizable = false
-    }
-
     func _adopt(_ typing: TextAttributes) {
         view.typingAttributes = typing
-    }
-
-    func _orient() {
-        let orientation: NSLayoutManager.TextLayoutOrientation = place.vertical ? .vertical : .horizontal
-        if view.layoutOrientation != orientation { view.setLayoutOrientation(orientation) }
     }
 
     func _index(at point: CGPoint) -> Int {

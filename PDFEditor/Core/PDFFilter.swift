@@ -4,16 +4,20 @@ import Foundation
 enum PDFFilter {
     struct Unsupported: Error {}
 
+    private static let _floor = 100 << 20
+    private static let _ratio = 200
+
     static func decode(_ data: Data, filters: [String], parms: [[String: PDFValue]]) throws -> Data {
+        let limit = max(_floor, data.count * _ratio)
         var out = data
         for (index, filter) in filters.enumerated() {
             let parm = index < parms.count ? parms[index] : [:]
             switch filter {
-            case "FlateDecode", "Fl": out = try _predict(inflate(out), parm)
-            case "LZWDecode", "LZW": out = try _predict(_lzw(out, early: parm["EarlyChange"]?.int ?? 1), parm)
+            case "FlateDecode", "Fl": out = try _predict(_inflate(out, limit: limit), parm)
+            case "LZWDecode", "LZW": out = try _predict(_lzw(out, early: parm["EarlyChange"]?.int ?? 1, limit: limit), parm)
             case "ASCIIHexDecode", "AHx": out = _hex(out)
-            case "ASCII85Decode", "A85": out = _ascii85(out)
-            case "RunLengthDecode", "RL": out = _runLength(out)
+            case "ASCII85Decode", "A85": out = try _ascii85(out, limit: limit)
+            case "RunLengthDecode", "RL": out = try _runLength(out, limit: limit)
             case "Crypt": break
             default: throw Unsupported()
             }
@@ -21,7 +25,7 @@ enum PDFFilter {
         return out
     }
 
-    static func inflate(_ data: Data) throws -> Data {
+    private static func _inflate(_ data: Data, limit: Int) throws -> Data {
         var body = data
         if body.count > 2, body[body.startIndex] & 0x0F == 8, (Int(body[body.startIndex]) << 8 | Int(body[body.startIndex + 1])) % 31 == 0 {
             body = body.dropFirst(2)
@@ -37,7 +41,7 @@ enum PDFFilter {
         guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK
         else { throw Unsupported() }
         defer { compression_stream_destroy(stream) }
-        let status = source.withUnsafeBufferPointer { input -> compression_status in
+        let status = try source.withUnsafeBufferPointer { input -> compression_status in
             stream.pointee.src_ptr = input.baseAddress!
             stream.pointee.src_size = input.count
             while true {
@@ -45,6 +49,7 @@ enum PDFFilter {
                 stream.pointee.dst_size = chunk
                 let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                 out.append(target, count: chunk - stream.pointee.dst_size)
+                guard out.count <= limit else { throw Unsupported() }
                 if status != COMPRESSION_STATUS_OK || (stream.pointee.src_size == 0 && stream.pointee.dst_size > 0) { return status }
             }
         }
@@ -84,7 +89,7 @@ enum PDFFilter {
             guard bits == 8 else { throw Unsupported() }
             var out = input
             for start in stride(from: 0, to: out.count, by: row) {
-                for index in start + pixel ..< min(start + row, out.count) {
+                for index in stride(from: start + pixel, to: min(start + row, out.count), by: 1) {
                     out[index] = out[index] &+ out[index - pixel]
                 }
             }
@@ -92,15 +97,13 @@ enum PDFFilter {
         }
         var out: [UInt8] = []
         out.reserveCapacity(input.count)
-        var previous = [UInt8](repeating: 0, count: row)
+        var previous = [UInt8](repeating: 0, count: min(row, input.count))
         var pos = 0
         while pos < input.count {
             let kind = input[pos]
-            pos += 1
-            var line = Array(input[pos ..< min(pos + row, input.count)])
-            if line.count < row { line += [UInt8](repeating: 0, count: row - line.count) }
-            pos += row
-            for index in 0 ..< row {
+            var line = Array(input[pos + 1 ..< min(pos + 1 + row, input.count)])
+            pos += row + 1
+            for index in line.indices {
                 let left = index >= pixel ? line[index - pixel] : 0
                 let up = previous[index]
                 let corner = index >= pixel ? previous[index - pixel] : 0
@@ -124,7 +127,7 @@ enum PDFFilter {
         return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
     }
 
-    private static func _lzw(_ data: Data, early: Int) throws -> Data {
+    private static func _lzw(_ data: Data, early: Int, limit: Int) throws -> Data {
         var table: [[UInt8]] = (0 ..< 256).map { [UInt8($0)] } + [[], []]
         var out: [UInt8] = []
         var width = 9
@@ -154,6 +157,7 @@ enum PDFFilter {
                         return Data(out)
                     }
                     out += entry
+                    guard out.count <= limit else { throw Unsupported() }
                     if let last { table.append(last + [entry[0]]) }
                     last = entry
                     if table.count + early >= 1 << width, width < 12 { width += 1 }
@@ -189,7 +193,7 @@ enum PDFFilter {
         }
     }
 
-    private static func _ascii85(_ data: Data) -> Data {
+    private static func _ascii85(_ data: Data, limit: Int) throws -> Data {
         var out = Data()
         var group: [UInt32] = []
         func flush(_ count: Int) {
@@ -203,6 +207,7 @@ enum PDFFilter {
             if byte == UInt8(ascii: "~") { break }
             if byte == UInt8(ascii: "z"), group.isEmpty {
                 out.append(contentsOf: [0, 0, 0, 0])
+                guard out.count <= limit else { throw Unsupported() }
                 continue
             }
             guard (0x21 ... 0x75).contains(byte) else { continue }
@@ -216,7 +221,7 @@ enum PDFFilter {
         return out
     }
 
-    private static func _runLength(_ data: Data) -> Data {
+    private static func _runLength(_ data: Data, limit: Int) throws -> Data {
         let input = [UInt8](data)
         var out: [UInt8] = []
         var pos = 0
@@ -231,6 +236,7 @@ enum PDFFilter {
                 out += [UInt8](repeating: input[pos], count: 257 - length)
                 pos += 1
             }
+            guard out.count <= limit else { throw Unsupported() }
         }
         return Data(out)
     }

@@ -34,7 +34,16 @@ enum Exporter {
     }
 
     @MainActor
-    static func image(of page: Page, with drawing: PageDrawing, as format: ExportFormat) throws -> Data {
+    static func copy(of editor: DocumentEditor) throws -> Doc {
+        let doc = editor.doc
+        guard !editor.formFiller.signing.isPending else { throw ExportError.pendingSignature }
+        guard let copy = try? Doc(data: doc.store.saved(), password: doc.password) else { throw CocoaError(.fileReadCorruptFile) }
+        doc.preparers.forEach { $0(copy) }
+        return copy
+    }
+
+    @MainActor
+    static func image(of page: Page, with drawing: PageDrawing, as format: ExportFormat, dpi: CGFloat = dpi) throws -> Data {
         guard let data = drawing.image(page, scale: dpi / 72)?.data(as: format.type, quality: format == .jpg ? jpegQuality : nil) else {
             throw CocoaError(.fileWriteUnknown)
         }

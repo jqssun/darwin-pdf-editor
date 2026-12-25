@@ -377,24 +377,29 @@ final class StampTool: AnnotatingTool {
         }
     }
 
-    @discardableResult
-    static func place(_ stamp: StampStyle, at point: CGPoint, on page: Page, editor: DocumentEditor, author: String) -> Annot {
-        let annot = Annot.make("Stamp", rect: CGRect(origin: .zero, size: stamp.size(at: Date())), in: editor.doc, author: author)
-        stamp.write(to: annot)
-        return place(annot, at: point, on: page, editor: editor)
+    static func place(_ stamp: StampStyle, at point: CGPoint, on page: Page, editor: DocumentEditor, author: String) {
+        place(make(stamp, in: editor.doc, author: author), at: point, on: page, editor: editor)
     }
 
-    @discardableResult
-    static func place(_ annot: Annot, at point: CGPoint, on page: Page, editor: DocumentEditor) -> Annot {
+    static func make(_ stamp: StampStyle, in doc: Doc, author: String) -> Annot {
+        let annot = Annot.make("Stamp", rect: CGRect(origin: .zero, size: stamp.size(at: Date())), in: doc, author: author)
+        stamp.write(to: annot)
+        return annot
+    }
+
+    static func place(_ annot: Annot, at point: CGPoint, on page: Page, editor: DocumentEditor) {
+        center(annot, at: point, on: page)
+        AnnotationArt.refresh(annot)
+        editor.add([annot], to: page, name: String(localized: "Stamp"))
+    }
+
+    static func center(_ annot: Annot, at point: CGPoint, on page: Page) {
         let size = annot.rect.size
         var rect = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
         while page.annots.contains(where: { $0.subtype == "Stamp" && $0.rect.equalTo(rect) }) {
             rect = rect.offsetBy(dx: overlapStep, dy: -overlapStep)
         }
         annot.rect = rect.clamped(in: page.cropBox)
-        AnnotationArt.refresh(annot)
-        editor.add([annot], to: page, name: String(localized: "Stamp"))
-        return annot
     }
 }
 

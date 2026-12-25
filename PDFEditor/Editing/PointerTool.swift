@@ -8,7 +8,7 @@ final class PointerTool: PageTool {
         case end(Annot, atStart: Bool)
         case handle(Annot, AKShapeHandle)
         case text
-        case link(LinkTarget, inside: Bool)
+        case link(LinkTarget, from: PageHit)
         case button
         case note(Annot, start: CGPoint, origin: CGRect)
     }
@@ -18,6 +18,8 @@ final class PointerTool: PageTool {
         case end(atStart: Bool)
         case handle(AKShapeHandle)
     }
+
+    private static let slop: CGFloat = 3
 
     let text: TextSelectTool
     private lazy var notes = NoteTool(settings: .shared)
@@ -40,6 +42,10 @@ final class PointerTool: PageTool {
 
     var selected: Annot? {
         selection.count == 1 ? selection.first : nil
+    }
+
+    var typing: TextBoxTool? {
+        texts.field == nil ? nil : texts
     }
 
     var cursor: Cursor {
@@ -135,11 +141,12 @@ final class PointerTool: PageTool {
             _live(editor)
             annotation.drag(handle, to: annotation.akLocal(editor.host?.point(of: hit.event, on: selectedIndex) ?? hit.point))
             editor.redraw(page: selectedIndex)
-        case let .link(target, inside):
-            let now = target.contains(hit)
-            guard now != inside else { return }
-            self.gesture = .link(target, inside: now)
-            hit.page.index.map { editor.preview(page: $0) }
+        case let .link(target, start):
+            guard hit.index != start.index || start.point.distance(to: hit.point) * hit.zoom > Self.slop else { return }
+            self.gesture = .text
+            target.page.index.map { editor.preview(page: $0) }
+            text.begin(start, editor: editor)
+            text.drag(hit, editor: editor)
         case .button:
             editor.formFiller.track(hit)
         case let .note(annotation, start, origin):
@@ -181,9 +188,9 @@ final class PointerTool: PageTool {
             if _settle(annotation.rect != original.first?.bounds, drag.name, editor: editor) { ImageStamps.shared.remember(annotation) }
         case let .end(annotation, _), let .handle(annotation, _):
             _settle(annotation.isEdited, String(localized: "Resize"), editor: editor)
-        case let .link(target, inside):
+        case let .link(target, _):
             target.page.index.map { editor.preview(page: $0) }
-            if inside { target.follow(editor: editor) }
+            target.follow(editor: editor)
         case .button:
             editor.formFiller.release(editor: editor)
         case let .note(annotation, _, origin):
@@ -371,7 +378,7 @@ final class PointerTool: PageTool {
 
     private func _pressPage(_ hit: PageHit, top: Annot?, editor: DocumentEditor) {
         if let link = _link(at: hit, top: top, editor: editor) {
-            gesture = .link(link, inside: true)
+            gesture = .link(link, from: hit)
             editor.preview(page: hit.index)
             return
         }
@@ -526,14 +533,14 @@ extension PointerTool {
 
     func drawMarks(on page: Page, zoom: CGFloat, active: Bool, in context: CGContext) {
         text.drawMarks(on: page, zoom: zoom, active: active, in: context)
-        guard case let .link(link, inside: true) = gesture, link.page == page, ["I", nil].contains(link.mode) else { return }
+        guard case let .link(link, _) = gesture, link.page == page, ["I", nil].contains(link.mode) else { return }
         context.setFillColor(PlatformColor.selectedTextBackground.light)
         context.addPath(link.highlight)
         context.fillPath()
     }
 
     func draws(_ layer: ToolLayer, on page: Page) -> Bool {
-        let link: LinkTarget? = if case let .link(link, inside: true) = gesture, link.page == page { link } else { nil }
+        let link: LinkTarget? = if case let .link(link, _) = gesture, link.page == page { link } else { nil }
         switch layer {
         case .under: return false
         case .marks: return text.draws(.marks, on: page) || link.map { ["I", nil].contains($0.mode) } == true
@@ -542,7 +549,7 @@ extension PointerTool {
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {
-        if case let .link(link, inside: true) = gesture, link.page == page, link.mode == "O" {
+        if case let .link(link, _) = gesture, link.page == page, link.mode == "O" {
             context.setStrokeColor(PlatformColor.white.cgColor)
             context.setBlendMode(.copy)
             context.addPath(link.outline)

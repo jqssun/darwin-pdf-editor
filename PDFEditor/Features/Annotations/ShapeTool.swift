@@ -46,7 +46,7 @@ final class ShapeTool: AnnotatingTool {
             ? box.centered(CGSize(width: Self.defaultSize, height: kind.isLine ? 0 : Self.defaultSize))
             : kind.isLine ? nil : box.bounds
         let (a, b) = frame.map { (CGPoint(x: $0.minX, y: $0.minY), CGPoint(x: $0.maxX, y: $0.maxY)) } ?? (box.start, box.current)
-        let annot = make(from: a, to: b, params: settings[kind.params], in: editor.doc, author: settings.author)
+        let annot = Self.make(kind, from: a, to: b, params: settings[kind.params], in: editor.doc, author: settings.author)
         AnnotationArt.refresh(annot)
         editor.add([annot], to: box.page, name: kind.params.name)
         editor.select([annot])
@@ -70,7 +70,7 @@ final class ShapeTool: AnnotatingTool {
         context.paint(path, fill: params.fill.platform, hatch: params.hatch, stroke: params.color.platform)
     }
 
-    func make(from a: CGPoint, to b: CGPoint, params: ToolParams, in doc: Doc, author: String) -> Annot {
+    static func make(_ kind: ShapeKind, from a: CGPoint, to b: CGPoint, params: ToolParams, in doc: Doc, author: String) -> Annot {
         let tool = kind.params
         guard kind.isLine else {
             let margin = Cloud.margin(width: params.width, intensity: params.cloud, ellipse: kind == .ellipse)

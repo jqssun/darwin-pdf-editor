@@ -130,9 +130,9 @@ final class ReaderController: UIViewController {
         }
     }
 
-    private func _endEditing() {
+    func _endEditing() {
         view.window?.endEditing(true)
-        model.editor?.pending.values.forEach { $0() }
+        model.editor?.commitPending()
     }
 
     private func _dismiss(then done: (@MainActor () -> Void)?) {

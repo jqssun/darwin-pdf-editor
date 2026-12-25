@@ -97,18 +97,22 @@ struct OutlineTree {
     }
 
     @discardableResult
-    mutating func add(_ title: String, target: PDFValue, into parent: Int, after sibling: Int?) -> Int? {
+    mutating func add(_ title: String, target: [String: PDFValue?], into parent: Int, after sibling: Int?) -> Int? {
         guard parent == Self.top || parents[parent] != nil,
-              let num = store.add(.dict(["Title": .text(title), "Dest": target])).ref else { return nil }
+              let num = store.add(.dict(target.compactMapValues { $0 }.merging(["Title": .text(title)]) { $1 })).ref else { return nil }
         _attach([num], into: parent, after: sibling)
         return num
     }
 
+    func canMove(_ picked: [Int], into parent: Int, after sibling: Int?) -> Bool {
+        let blocked = Set(roots(Set(picked)))
+        return !blocked.isEmpty && (parent == Self.top || parents[parent] != nil)
+            && !([parent] + _chain(parent)).contains(where: blocked.contains) && sibling.map(blocked.contains) != true
+    }
+
     mutating func move(_ picked: [Int], into parent: Int, after sibling: Int?) {
+        guard canMove(picked, into: parent, after: sibling) else { return }
         let moving = roots(Set(picked))
-        let blocked = Set(moving)
-        guard !moving.isEmpty, parent == Self.top || parents[parent] != nil,
-              !([parent] + _chain(parent)).contains(where: blocked.contains), sibling.map(blocked.contains) != true else { return }
         moving.forEach { _detach($0) }
         _attach(moving, into: parent, after: sibling)
     }
@@ -154,8 +158,12 @@ struct OutlineTree {
         _known([num]).forEach { _put($0, ["Title": .text(title)]) }
     }
 
-    func point(_ picked: [Int], to target: PDFValue) {
-        _known(picked).forEach { _put($0, ["Dest": target, "A": nil]) }
+    func point(_ picked: [Int], to target: [String: PDFValue?]) {
+        _known(picked).forEach { _put($0, target) }
+    }
+
+    static func dest(_ target: PDFValue) -> [String: PDFValue?] {
+        ["Dest": target, "A": nil]
     }
 
     func color(_ picked: [Int], _ color: RGBA?) {

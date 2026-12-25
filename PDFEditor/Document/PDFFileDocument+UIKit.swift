@@ -4,6 +4,7 @@ import UIKit
 final class PDFFileDocument: UIDocument, @unchecked Sendable {
     var data: Data?
     var doc: Doc?
+    var password = ""
     private(set) var failure: Error?
     private(set) var edits = 0
     private var _saved = Data()

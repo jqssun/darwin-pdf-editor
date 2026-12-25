@@ -32,7 +32,10 @@ enum AnnotationArt {
         case "Line": return _line(annot)
         case "Ink": return _ink(annot)
         case "Text": return _note(annot)
+        case "FileAttachment": return _attachment(annot)
+        case "Caret": return _caret(annot)
         case "Stamp": return _ak(annot) ?? _stamp(annot) ?? _picture(annot)
+        case "Redact": return _redact(annot)
         default: return nil
         }
     }
@@ -43,6 +46,10 @@ enum AnnotationArt {
 
     static func refresh(_ annot: Annot) {
         if AKCompat.isOn { AKExtras.sync(annot) }
+        paint(annot)
+    }
+
+    static func paint(_ annot: Annot) {
         guard let draw = drawer(for: annot) else { return }
         let rect = annot.rect
         let form = annot.akRotatable == nil ? Appearance.form(rect, in: annot.store, draw: draw) : Appearance.form(
@@ -104,6 +111,21 @@ enum AnnotationArt {
                 context.strokePath()
                 context.restoreGState()
             }
+        }
+    }
+
+    private static func _redact(_ annot: Annot) -> (CGContext) -> Void {
+        let color = (annot.stroke ?? .red).cg
+        let quads = annot.quads
+        let areas = quads.isEmpty ? [annot.rect.insetBy(dx: 0.5, dy: 0.5).corners] : quads.map(\.points)
+        return { context in
+            context.setStrokeColor(color)
+            context.setLineWidth(1)
+            for area in areas {
+                context.addLines(between: area)
+                context.closePath()
+            }
+            context.strokePath()
         }
     }
 
@@ -216,31 +238,20 @@ enum AnnotationArt {
         let fill = annot.fill?.cg
         let dash = annot.dash
         let endings = annot.endings
-        let leaders = Leaders(annot)
-        let caption = annot.value("Cap") == .bool(true) ? stroke.flatMap { MeasureCaption(annot.contents, color: $0.platform) } : nil
-        let top = annot.value("CP").name == "Top"
-        let shift = annot.value("CO").numbers ?? []
-        let rotation = annot.page?.rotation ?? 0
+        let layout = _LineLayout(annot, start: start, end: end)
         return { context in
             guard let stroke, width > 0 else { return }
-            let length = start.distance(to: end)
-            let angle = atan2(end.y - start.y, end.x - start.x)
-            let level = leaders.level
+            let (length, level, center) = (layout.length, layout.leaders.level, layout.center)
             context.saveGState()
             defer { context.restoreGState() }
-            context.translateBy(x: start.x, y: start.y)
-            context.rotate(by: angle)
+            context.concatenate(layout.place)
             context.setStrokeColor(stroke.cg)
             context.setLineWidth(width)
             context.setLineCap(.round)
             context.setLineJoin(.round)
-            leaders.add(to: context, length: length)
+            layout.leaders.add(to: context, length: length)
             context.strokePath()
-            let flip = MeasureCaption.flip(angle, rotation: rotation)
-            let sign: CGFloat = flip == 0 ? 1 : -1
-            let lift = top ? (caption?.height ?? 0) / 2 + width : 0
-            let center = CGPoint(x: length / 2 + sign * (shift.first ?? 0), y: level + sign * (lift + (shift.dropFirst().first ?? 0)))
-            let gap = top ? 0 : caption.map { $0.width / 2 + width } ?? 0
+            let gap = layout.top ? 0 : layout.caption.map { $0.width / 2 + width } ?? 0
             let spans: [(CGFloat, CGFloat)] = gap > 0 ? [(0, center.x - gap), (center.x + gap, length)] : [(0, length)]
             context.setLineDash(phase: 0, lengths: dash)
             for (a, b) in spans where b > a {
@@ -252,8 +263,23 @@ enum AnnotationArt {
             let (head, tail) = (CGPoint(x: 0, y: level), CGPoint(x: length, y: level))
             _ending(endings.end, along: (head, tail), width: width, fill: fill, in: context)
             _ending(endings.start, along: (tail, head), width: width, fill: fill, in: context)
-            caption?.draw(at: center, angle: flip, pill: false, in: context)
+            layout.caption?.draw(at: center, angle: layout.flip, pill: false, in: context)
         }
+    }
+
+    private static func _endingSize(_ width: CGFloat) -> CGFloat {
+        max(width * 3, 6)
+    }
+
+    static func lineFrame(_ annot: Annot) -> CGRect? {
+        guard annot.akCurve == nil, let (start, end) = annot.line else { return nil }
+        let layout = _LineLayout(annot, start: start, end: end)
+        let leaders = layout.leaders
+        let pad = _endingSize(annot.borderWidth) + annot.borderWidth
+        let ys = [0, leaders.base, leaders.level, leaders.reach]
+        var local = CGRect(x: 0, y: ys.min() ?? 0, width: layout.length, height: (ys.max() ?? 0) - (ys.min() ?? 0)).insetBy(dx: -pad, dy: -pad)
+        if let caption = layout.caption { local = local.union(caption.frame(at: layout.center, angle: layout.flip, pill: false)) }
+        return local.applying(layout.place)
     }
 
     private static func _ending(
@@ -263,7 +289,7 @@ enum AnnotationArt {
         fill: CGColor?,
         in context: CGContext
     ) {
-        let size = max(width * 3, 6)
+        let size = _endingSize(width)
         let spread = CGFloat.pi / 6
         let back = CGPoint(x: -size * cos(spread), y: size * sin(spread))
         context.saveGState()
@@ -322,8 +348,57 @@ enum AnnotationArt {
     }
 
     private static func _note(_ annot: Annot) -> (CGContext) -> Void {
-        NoteIcon.drawer(annot.icon, in: annot.rect, color: (annot.stroke ?? ToolKind.note.defaults.color).platform)
+        NoteIcon.drawer(annot.icon, in: annot.rect, color: _tint(annot).platform)
     }
+
+    private static func _attachment(_ annot: Annot) -> (CGContext) -> Void {
+        AttachmentIcon.drawer(annot.icon, in: annot.rect, color: _tint(annot))
+    }
+
+    private static func _tint(_ annot: Annot) -> RGBA {
+        annot.stroke ?? ToolKind.note.defaults.color
+    }
+
+    private static func _caret(_ annot: Annot) -> (CGContext) -> Void {
+        let color = (annot.stroke ?? .red).cg
+        var box = annot.inner
+        let path = CGMutablePath()
+        if annot.value("Sy").name == "P" {
+            let rect = annot.rect
+            let (left, right) = (box.minX - rect.minX, rect.maxX - box.maxX)
+            let mark: CGRect
+            if max(left, right) > 0 {
+                let row = CGRect(x: rect.minX, y: box.minY, width: rect.width, height: box.height)
+                mark = row.divided(atDistance: max(left, right), from: right >= left ? .maxXEdge : .minXEdge).slice
+            } else {
+                (mark, box) = box.divided(atDistance: box.width / 2, from: .maxXEdge)
+            }
+            path.addPath(_pilcrow, transform: CGAffineTransform(fitting: _pilcrow.boundingBoxOfPath, into: mark))
+        }
+        let thick = min(box.width, box.height) * 0.15
+        let arm = hypot(box.width / 2, box.height)
+        let (dx, dy) = (thick * arm / box.height, thick * arm / (box.width / 2))
+        path.addLines(between: [
+            CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.midX, y: box.maxY), CGPoint(x: box.maxX, y: box.minY),
+            CGPoint(x: box.maxX - dx, y: box.minY), CGPoint(x: box.midX, y: box.maxY - dy), CGPoint(x: box.minX + dx, y: box.minY)
+        ])
+        path.closeSubpath()
+        return { context in
+            context.setFillColor(color)
+            context.addPath(path)
+            context.fillPath()
+        }
+    }
+
+    private static let _pilcrow: CGPath = {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 3.9, y: 10))
+        path.addArc(center: CGPoint(x: 2.75, y: 7.25), radius: 2.75, startAngle: .pi / 2, endAngle: .pi * 3 / 2, clockwise: false)
+        path.addLine(to: CGPoint(x: 3.9, y: 4.5))
+        path.closeSubpath()
+        path.addRects([CGRect(x: 3, y: 0, width: 0.9, height: 10), CGRect(x: 4.8, y: 0, width: 0.9, height: 10), CGRect(x: 3, y: 9.1, width: 2.7, height: 0.9)])
+        return path
+    }()
 
     private static func _picture(_ annot: Annot) -> ((CGContext) -> Void)? {
         guard annot.akTilt != 0, case let .data(png)? = annot.akRotatable?["imageAsData"],
@@ -375,6 +450,30 @@ enum AnnotationArt {
         context.rotate(by: CGFloat(turn) * .pi / 180)
         context.translateBy(x: -rect.midX, y: -rect.midY)
         return rect.turned(turn)
+    }
+}
+
+private struct _LineLayout {
+    let leaders: Leaders
+    let caption: MeasureCaption?
+    let top: Bool
+    let length: CGFloat
+    let flip: CGFloat
+    let center: CGPoint
+    let place: CGAffineTransform
+
+    init(_ annot: Annot, start: CGPoint, end: CGPoint) {
+        leaders = Leaders(annot)
+        caption = annot.value("Cap") == .bool(true) ? annot.stroke.flatMap { MeasureCaption(annot.contents, color: $0.platform) } : nil
+        top = annot.value("CP").name == "Top"
+        length = start.distance(to: end)
+        let angle = atan2(end.y - start.y, end.x - start.x)
+        flip = MeasureCaption.flip(angle, rotation: annot.page?.rotation ?? 0)
+        let shift = annot.value("CO").numbers ?? []
+        let sign: CGFloat = flip == 0 ? 1 : -1
+        let lift = top ? (caption?.height ?? 0) / 2 + annot.borderWidth : 0
+        center = CGPoint(x: length / 2 + sign * (shift.first ?? 0), y: leaders.level + sign * (lift + (shift.dropFirst().first ?? 0)))
+        place = CGAffineTransform(translationX: start.x, y: start.y).rotated(by: angle)
     }
 }
 

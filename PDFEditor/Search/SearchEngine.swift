@@ -114,7 +114,7 @@ private final class _Job: Sendable {
             loaded = page(index)
             return loaded?.string
         } as NSString
-        let ranges = terms.flatMap(text.ranges(of:)).sorted { $0.location < $1.location }
+        let ranges = terms.flatMap { text.ranges(of: $0) }.sorted { $0.location < $1.location }
         guard !ranges.isEmpty, let found = loaded ?? page(index) else { return [] }
         return ranges.compactMap { range in
             found.selection(for: range).map { SearchHit(page: index, rects: $0.lineRects(at: index), snippet: text.snippet(range)) }
@@ -152,12 +152,30 @@ private final class _Locked<Value>: @unchecked Sendable {
     }
 }
 
-private extension NSString {
-    func ranges(of term: String) -> [NSRange] {
+extension PDFDocument {
+    func find(_ query: String) -> [PDFSelection] {
+        query.isBlank ? [] : findString(query, withOptions: [.caseInsensitive])
+    }
+}
+
+extension PDFPage {
+    func find(_ query: String) -> [PDFSelection] {
+        query.isBlank ? [] : ((string ?? "") as NSString).ranges(of: query, options: [.caseInsensitive]).compactMap(selection(for:))
+    }
+}
+
+private extension String {
+    var isBlank: Bool {
+        trimmingCharacters(in: .whitespaces).isEmpty
+    }
+}
+
+extension NSString {
+    func ranges(of term: String, options: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]) -> [NSRange] {
         var out: [NSRange] = []
         var from = 0
         while from < length {
-            let found = range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(from ..< length))
+            let found = range(of: term, options: options, range: NSRange(from ..< length))
             guard found.location != NSNotFound else { break }
             out.append(found)
             from = max(NSMaxRange(found), found.location + 1)

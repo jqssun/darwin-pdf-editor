@@ -81,7 +81,7 @@ final class DocumentView: PlatformView {
     @discardableResult
     func beginTool(_ event: PointerEvent) -> Bool {
         guard let editor = model?.editor, let hit = hit(event) else { return false }
-        editor.tool.begin(hit, editor: editor)
+        editor.press(hit)
         return true
     }
 
@@ -112,8 +112,8 @@ final class DocumentView: PlatformView {
     }
 
     func handle(_ key: KeyCommand) -> Bool {
-        let editor = model?.editor
-        return editor.map { $0.tool.command(key, editor: $0) } == true || navigate(key)
+        guard let editor = model?.editor else { return navigate(key) }
+        return editor.picked && editor.pointer.command(key, editor: editor) || editor.tool.command(key, editor: editor) || navigate(key)
     }
 
     func startAutoscroll() {
@@ -804,14 +804,14 @@ extension DocumentView {
 
 extension DocumentView {
     func canRun(_ command: PageCommand) -> Bool {
-        if let editor = model?.editor, editor.tool.can(command, editor: editor) { return true }
+        if let editor = model?.editor, editor.runner(command) != nil { return true }
         return command == .copy && model?.editor?.selectTool.selection != nil
     }
 
     @discardableResult
     func run(_ command: PageCommand) -> Bool {
-        guard let editor = model?.editor, editor.tool.can(command, editor: editor) else { return false }
-        editor.tool.perform(command, editor: editor)
+        guard let editor = model?.editor, let runner = editor.runner(command) else { return false }
+        runner.perform(command, editor: editor)
         return true
     }
 

@@ -80,8 +80,7 @@ extension ToolParams {
             AKExtras.place(model, on: annot)
         }
         if kind.hasCloud {
-            annot.cloud = cloud.map { annot.cloud ?? $0 }
-            if kind == .polygon { annot.intent = annot.cloud == nil ? nil : "PolygonCloud" }
+            annot.clouded(cloud.map { annot.cloud ?? $0 })
         }
         if kind.hasHatch {
             annot.hatch = hatch
@@ -89,16 +88,28 @@ extension ToolParams {
         if kind.hasIcon {
             annot.icon = icon
         }
-        if kind.isVertex {
-            annot.rect = Cloud.frame(annot.points, width: width, intensity: kind.hasCloud ? annot.cloud : nil)
-        } else if kind.hasCloud {
-            let inner = annot.rect.insetBy(dx: annot.margin, dy: annot.margin)
-            let margin = Cloud.margin(width: width, intensity: annot.cloud, ellipse: kind == .ellipse)
-            annot.margin = margin
-            annot.rect = inner.insetBy(dx: -margin, dy: -margin)
-        }
+        annot.refit(kind, width: width)
         if MeasureArt.isMeasurement(annot) {
             MeasureArt.remeasure(annot)
+        }
+    }
+}
+
+extension Annot {
+    func clouded(_ intensity: Double?) {
+        cloud = intensity
+        if subtype == "Polygon" { intent = intensity == nil ? nil : "PolygonCloud" }
+    }
+
+    @MainActor
+    func refit(_ kind: ToolKind, width: CGFloat) {
+        if kind.isVertex {
+            rect = Cloud.frame(points, width: width, intensity: kind.hasCloud ? cloud : nil)
+        } else if kind.hasCloud {
+            let inner = rect.insetBy(dx: margin, dy: margin)
+            let next = Cloud.margin(width: width, intensity: cloud, ellipse: kind == .ellipse)
+            margin = next
+            rect = inner.insetBy(dx: -next, dy: -next)
         }
     }
 }

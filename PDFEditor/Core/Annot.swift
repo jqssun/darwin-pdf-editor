@@ -54,8 +54,7 @@ struct Quad: Hashable {
 
     init?(stored values: ArraySlice<Double>) {
         guard values.count == 8 else { return nil }
-        let v = Array(values)
-        let p = stride(from: 0, to: 8, by: 2).map { CGPoint(x: v[$0], y: v[$0 + 1]) }
+        let p = [CGPoint](pdf: Array(values))
         let along = CGPoint(x: p[1].x - p[0].x, y: p[1].y - p[0].y)
         let side = (p[2].x - p[0].x) * -along.y + (p[2].y - p[0].y) * along.x + (p[3].x - p[0].x) * -along.y + (p[3].y - p[0].y) * along.x
         points = side >= 0 ? p : [p[2], p[3], p[1], p[0]]
@@ -67,6 +66,18 @@ struct Quad: Hashable {
 
     var stored: [Double] {
         points.flatMap { [Double($0.x), Double($0.y)] }
+    }
+}
+
+extension [Quad] {
+    init(pdf numbers: [Double]) {
+        self = stride(from: 0, to: numbers.count - 7, by: 8).compactMap { Quad(stored: numbers[$0 ..< $0 + 8]) }
+    }
+}
+
+extension [CGPoint] {
+    init(pdf numbers: [Double]) {
+        self = stride(from: 0, to: numbers.count - 1, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
     }
 }
 
@@ -105,6 +116,8 @@ struct Annot: Hashable, Identifiable, PrivateData {
         "Redact",
         "Projection"
     ]
+
+    static let subtypes = markups.union(["Link", "Popup", "Movie", "Screen", "Widget", "PrinterMark", "TrapNet", "Watermark", "3D", "RichMedia"])
 
     let num: Int
     let doc: Doc
@@ -287,19 +300,13 @@ struct Annot: Hashable, Identifiable, PrivateData {
     }
 
     var quads: [Quad] {
-        get {
-            let values = value("QuadPoints").numbers ?? []
-            return stride(from: 0, to: values.count - 7, by: 8).compactMap { Quad(stored: values[$0 ..< $0 + 8]) }
-        }
+        get { [Quad](pdf: value("QuadPoints").numbers ?? []) }
         nonmutating set { self["QuadPoints"] = .array(newValue.flatMap(\.stored).map { .real($0) }) }
     }
 
     var ink: [[CGPoint]] {
         get {
-            store.array(dict["InkList"]).map { path in
-                let values = store.resolve(path).numbers ?? []
-                return stride(from: 0, to: values.count - 1, by: 2).map { CGPoint(x: values[$0], y: values[$0 + 1]) }
-            }
+            store.array(dict["InkList"]).map { [CGPoint](pdf: store.resolve($0).numbers ?? []) }
         }
         nonmutating set { self["InkList"] = .array(newValue.map { .numbers($0.flatMap { [$0.x, $0.y] }) }) }
     }
@@ -323,10 +330,7 @@ struct Annot: Hashable, Identifiable, PrivateData {
     }
 
     var vertices: [CGPoint] {
-        get {
-            let values = value("Vertices").numbers ?? []
-            return stride(from: 0, to: values.count - 1, by: 2).map { CGPoint(x: values[$0], y: values[$0 + 1]) }
-        }
+        get { [CGPoint](pdf: value("Vertices").numbers ?? []) }
         nonmutating set { self["Vertices"] = .numbers(newValue.flatMap { [$0.x, $0.y] }) }
     }
 

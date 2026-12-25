@@ -41,6 +41,10 @@ enum TextAlign: String, Codable, CaseIterable {
 }
 
 extension NSParagraphStyle {
+    var resolvedAlignment: NSTextAlignment {
+        alignment == .natural ? (baseWritingDirection == .rightToLeft ? .right : .left) : alignment
+    }
+
     func aligned(_ alignment: NSTextAlignment) -> NSParagraphStyle {
         let style = mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
         style.alignment = alignment

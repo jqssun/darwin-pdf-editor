@@ -57,13 +57,13 @@ struct ProtectionDraft {
         return user.isEmpty && owner.isEmpty ? .none : .password(user: user, owner: owner, permissions: permissions)
     }
 
-    var problem: LocalizedStringKey? {
-        if locks, user.isEmpty { return "Password is empty" }
-        if locks, user != userCheck { return "Passwords do not match" }
-        if owner != ownerCheck { return "Owner passwords do not match" }
+    var problem: String? {
+        if locks, user.isEmpty { return String(localized: "Password is empty") }
+        if locks, user != userCheck { return String(localized: "Passwords do not match") }
+        if owner != ownerCheck { return String(localized: "Owner passwords do not match") }
         guard permissions != .all else { return nil }
-        if owner.isEmpty { return "Owner password is needed to restrict permissions" }
-        if locks, owner == user { return "Owner password must differ from open password" }
+        if owner.isEmpty { return String(localized: "Owner password is needed to restrict permissions") }
+        if locks, owner == user { return String(localized: "Owner password must differ from open password") }
         return nil
     }
 }

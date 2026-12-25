@@ -81,19 +81,25 @@ final class PenTool: AnnotatingTool {
             annot = last.annot
             editor.perform(ToolKind.pen.name) { annot.strokes += [stroke] }
         } else {
-            annot = Annot.make("Ink", rect: .zero, in: editor.doc, author: settings.author)
-            annot.stroke = params.color
-            annot.setBorder(width: params.width)
-            annot.blend = params.blend
-            annot.strokes = [stroke]
+            annot = Self.make([stroke], params: params, in: editor.doc, author: settings.author)
             AnnotationArt.refresh(annot)
             editor.add([annot], to: page, name: ToolKind.pen.name)
         }
         last = Last(annot: annot, end: hit.event.timestamp, params: params)
+        editor.pick([annot])
     }
 
     func draws(_ layer: ToolLayer, on page: Page) -> Bool {
         layer == .decor && page == self.page && !points.isEmpty
+    }
+
+    static func make(_ strokes: [[InkPoint]], params: ToolParams, in doc: Doc, author: String) -> Annot {
+        let annot = Annot.make("Ink", rect: .zero, in: doc, author: author)
+        annot.stroke = params.color
+        annot.setBorder(width: params.width)
+        annot.blend = params.blend
+        annot.strokes = strokes
+        return annot
     }
 
     func draw(on page: Page, zoom: CGFloat, in context: CGContext) {

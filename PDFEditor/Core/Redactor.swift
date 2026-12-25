@@ -31,13 +31,15 @@ enum Redactor {
         })
         var hit: Set<Page> = []
         var removed: Set<Int> = []
+        var phrases: Set<String> = []
         func run(_ page: Page, _ rects: [CGRect], _ kind: RedactStyle, _ text: Bool) -> [CGRect]? {
             let exclusive = (drawn[page] ?? []).filter { users[$0] == 1 && !held.contains($0) }
             let (gone, fields) = _annotations(on: page, areas: rects)
             removed.formUnion(gone)
             guard let content = try? PageContent(page: page),
-                  let regions = try? _redact(content, areas: rects, style: kind, text: text, exclusive: exclusive, fields: fields)
+                  let done = try? _redact(content, areas: rects, style: kind, text: text, exclusive: exclusive, fields: fields)
             else { return gone.isEmpty && fields.isEmpty ? nil : [] }
+            phrases.formUnion(done.phrases)
             let now = _drawn(page)
             for num in drawn[page] ?? [] {
                 users[num, default: 1] -= 1
@@ -46,7 +48,7 @@ enum Redactor {
                 users[num, default: 0] += 1
             }
             drawn[page] = now
-            return regions
+            return done.regions
         }
         var spread: [Page: [CGRect]] = [:]
         for (page, rects) in areas.sorted(by: { ($0.key.index ?? 0) < ($1.key.index ?? 0) }) {
@@ -62,8 +64,34 @@ enum Redactor {
             if run(page, rects, .erase, false) != nil { hit.insert(page) }
         }
         doc.prune(removed)
-        if !hit.isEmpty { doc.store.rewrite = true }
+        if !hit.isEmpty {
+            doc.store.rewrite = true
+            _sanitize(doc, _Scrub(phrases))
+        }
         return hit.count(where: { areas[$0] != nil })
+    }
+
+    static func apply(_ marks: [Annot]) throws -> Int {
+        guard let doc = marks.first?.doc else { return 0 }
+        let areas = marks.compactMap { mark in
+            mark.page.map { (page: $0, style: mark.value("IC").array?.isEmpty == false ? RedactStyle.blackout : .erase, text: !mark.quads.isEmpty, rects: mark.quads.isEmpty ? [mark.rect] : mark.quads.map(\.bounds)) }
+        }
+        let overlays = marks.compactMap(RedactOverlay.init)
+        for (page, left) in Dictionary(grouping: marks, by: \.page) {
+            page?.delete(left)
+        }
+        var count = 0
+        for style in [RedactStyle.blackout, .erase] {
+            for text in [true, false] {
+                let part = areas.filter { $0.style == style && $0.text == text }
+                guard !part.isEmpty else { continue }
+                count += redact(doc, areas: Dictionary(part.map { ($0.page, $0.rects) }, uniquingKeysWith: +), style: style, text: text)
+            }
+        }
+        for (page, list) in Dictionary(grouping: overlays, by: \.page) {
+            try RedactOverlay.draw(list, on: page)
+        }
+        return count
     }
 
     @discardableResult
@@ -78,7 +106,7 @@ enum Redactor {
         text: Bool,
         exclusive: Set<Int>,
         fields: [CGRect] = []
-    ) throws -> [CGRect]? {
+    ) throws -> (regions: [CGRect], phrases: [String])? {
         var builder = PageBuilder(content)
         builder.exclusive = exclusive
         builder.clean = true
@@ -99,7 +127,7 @@ enum Redactor {
             let open = above ? areas.filter { _overlaps($0, image.frame) } : []
             let under = text ? hidden.filter { _overlaps(CGRect(bounding: $0), image.frame) } : []
             guard !open.isEmpty || !under.isEmpty else { continue }
-            if let burned = _burn(image, regions: open.map(\.corners) + under, style: style, content: content, builder: &builder) {
+            if let burned = _burn(image, regions: open.map(\.corners) + under, style: style, builder: &builder) {
                 builder.images[image.key] = burned
             } else {
                 builder.dropped.insert(image.key)
@@ -112,7 +140,7 @@ enum Redactor {
         if style == .blackout { builder.appended = blackout(boxes) }
         try builder.build()
         builder.store.rewrite = true
-        return text ? boxes.map { CGRect(bounding: $0) } : areas
+        return (text ? boxes.map { CGRect(bounding: $0) } : areas, _groups(hits).map { $0.map(\.text).joined() })
     }
 
     static func blackout(_ boxes: [[CGPoint]]) -> Data {
@@ -125,24 +153,22 @@ enum Redactor {
     }
 
     static func runs(_ glyphs: [ContentGlyph]) -> [[CGPoint]] {
-        var out: [[CGPoint]] = []
-        var run: [ContentGlyph] = []
-        func flush() {
-            guard let first = run.first else { return }
-            let turn = CGAffineTransform(rotationAngle: -first.angle)
+        _groups(glyphs).map { run in
+            let turn = CGAffineTransform(rotationAngle: -run[0].angle)
             let box = CGRect(bounding: run.flatMap(\.quad).map { $0.applying(turn) })
-            out.append(box.corners.map { $0.applying(turn.inverted()) })
-            run = []
+            return box.corners.map { $0.applying(turn.inverted()) }
         }
+    }
+
+    private static func _groups(_ glyphs: [ContentGlyph]) -> [[ContentGlyph]] {
+        var out: [[ContentGlyph]] = []
         for glyph in glyphs {
-            if let last = run.last,
-               abs(last.flow - glyph.flow) > 0.01 || last.end.distance(to: glyph.origin) > last.size * 0.6
-            {
-                flush()
+            if let last = out.last?.last, abs(last.flow - glyph.flow) <= 0.01, last.end.distance(to: glyph.origin) <= last.size * 0.6 {
+                out[out.count - 1].append(glyph)
+            } else {
+                out.append([glyph])
             }
-            run.append(glyph)
         }
-        flush()
         return out
     }
 
@@ -191,26 +217,14 @@ enum Redactor {
         return steps.joined(separator: " ") + " h "
     }
 
-    private static func _burn(
-        _ image: ContentImage,
-        regions: [[CGPoint]],
-        style: RedactStyle,
-        content: PageContent,
-        builder: inout PageBuilder
-    ) -> PDFValue? {
-        guard let canvas = ImageCodec.render(image.ref, store: content.store, mask: image.isMask) else { return nil }
-        let toPixels = image.ctm.inverted().concatenating(CGAffineTransform(scaleX: CGFloat(canvas.width), y: CGFloat(canvas.height)))
-        canvas.setFillColor(CGColor(gray: image.isMask || style == .erase ? 1 : 0, alpha: 1))
-        for region in regions {
-            canvas.beginPath()
-            canvas.addLines(between: region.map { $0.applying(toPixels) })
-            canvas.closePath()
-            canvas.fillPath()
-        }
-        guard let burned = image.isMask ? ImageCodec.mask(canvas, into: &builder) : ImageCodec.xobject(canvas, into: &builder)
-        else { return nil }
-        ImageCodec.keep(image.ref, in: burned, store: builder.store)
-        return burned
+    private static func _burn(_ image: ContentImage, regions: [[CGPoint]], style: RedactStyle, builder: inout PageBuilder) -> PDFValue? {
+        let toUnit = image.ctm.inverted()
+        return ImageCodec.burned(
+            image.ref,
+            regions: regions.map { $0.map { $0.applying(toUnit) } },
+            light: image.isMask || style == .erase,
+            into: &builder
+        )
     }
 
     private static func _streams(_ page: Page) -> Set<Int> {
@@ -368,6 +382,65 @@ enum Redactor {
         return (page.delete(doomed), fields)
     }
 
+    private static func _sanitize(_ doc: Doc, _ scrub: _Scrub) {
+        guard !scrub.isEmpty else { return }
+        let store = doc.store
+        for (key, value) in store.dict(store.trailer["Info"]) {
+            guard let text = store.resolve(value).text, let clean = scrub(text) else { continue }
+            doc.setInfo(key, clean.isEmpty ? nil : .text(clean))
+        }
+        if let data = doc.metadata, let clean = _xml(data, scrub) { doc.setMetadata(clean) }
+        let outlines = OutlineTree(store)
+        for item in outlines.items.flatMap(\.flattened) {
+            if let clean = scrub(item.title) { outlines.rename(item.id, to: clean) }
+        }
+        let files = doc.names("EmbeddedFiles").all
+        let renamed = files.map { key, spec in
+            (key: PDFValue.string(key).text.flatMap { scrub($0) }.map(Doc.key) ?? key, value: _spec(spec, scrub, store: store))
+        }
+        if !renamed.elementsEqual(files, by: { $0.key == $1.key && $0.value == $1.value }) {
+            doc.updateCatalog("Names") { $0["EmbeddedFiles"] = store.add(PDFTree<Data>.node(renamed)) }
+        }
+        for annot in doc.pages.flatMap(\.annots) {
+            if let text = annot.contents, let clean = scrub(text) { annot.contents = clean }
+            if let rich = annot.richText, let clean = _xml(Data(rich.utf8), scrub) { annot.richText = String(decoding: clean, as: UTF8.self) }
+            if let spec = annot.dict["FS"] {
+                let clean = _spec(spec, scrub, store: store)
+                if clean != spec { annot["FS"] = clean }
+            }
+        }
+    }
+
+    private static func _spec(_ spec: PDFValue, _ scrub: _Scrub, store: PDFStore) -> PDFValue {
+        let old = store.dict(spec)
+        var entries = old
+        for key in ["F", "UF", "Desc"] {
+            if let text = store.resolve(old[key]).text, let clean = scrub(text) { entries[key] = .text(clean) }
+        }
+        guard entries != old else { return spec }
+        guard spec.ref != nil else { return .dict(entries) }
+        store.update(spec) { $0 = entries }
+        return spec
+    }
+
+    private static func _xml(_ data: Data, _ scrub: _Scrub) -> Data? {
+        guard let xml = try? XMLDocument(data: data, options: .nodePreserveAll) else {
+            return scrub(String(decoding: data, as: UTF8.self)).map { Data($0.utf8) }
+        }
+        var changed = false
+        func walk(_ node: XMLNode) {
+            for item in [node] + ((node as? XMLElement)?.attributes ?? []) where item.kind == .text || item.kind == .attribute {
+                guard let text = item.stringValue, let clean = scrub(text) else { continue }
+                item.stringValue = clean
+                changed = true
+            }
+            node.children?.forEach(walk)
+        }
+        walk(xml)
+        guard changed else { return nil }
+        return XMP.data(xml)
+    }
+
     private static func _clear(_ field: Field) {
         field.value = nil
         field.named.set("RV", nil)
@@ -379,6 +452,28 @@ enum Redactor {
                 widget["AP"] = nil
             }
         }
+    }
+}
+
+private struct _Scrub {
+    private let patterns: [NSRegularExpression]
+
+    init(_ phrases: Set<String>) {
+        patterns = phrases.sorted { $0.count > $1.count }.compactMap { phrase in
+            let letters = phrase.filter { !$0.isWhitespace }
+            guard letters.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+            let body = letters.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "\\s*")
+            return try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])\(body)(?![\\p{L}\\p{N}])", options: .caseInsensitive)
+        }
+    }
+
+    var isEmpty: Bool {
+        patterns.isEmpty
+    }
+
+    func callAsFunction(_ text: String) -> String? {
+        let clean = patterns.reduce(text) { $1.stringByReplacingMatches(in: $0, range: NSRange($0.startIndex..., in: $0), withTemplate: "") }
+        return clean == text ? nil : clean
     }
 }
 

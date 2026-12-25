@@ -44,13 +44,11 @@ struct PageTools {
     }
 
     func insert() {
-        guard let source = doc.page(at: after - 1) else { return }
-        var dict: [String: PDFValue] = ["Type": .name("Page"), "MediaBox": .rect(source.mediaBox), "Resources": .dict([:])]
-        if source.attribute("CropBox") != nil { dict["CropBox"] = .rect(source.cropBox) }
-        if source.rotation != 0 { dict["Rotate"] = .int(source.rotation) }
         let index = after
-        editor.perform(String(localized: "Insert Page")) { doc.insert([editor.store.add(.dict(dict))], at: index) }
-        model.noteInserted(index ..< index + 1)
+        DigitalSigning.confirmChange(editor) {
+            editor.perform(String(localized: "Insert Page")) { doc.insertBlank(at: index) }
+            model.noteInserted(index ..< index + 1)
+        }
     }
 
     func append() {
@@ -67,9 +65,11 @@ struct PageTools {
 
     static func rotate(_ pages: [Page], by degrees: Int, name: String, editor: DocumentEditor) {
         guard !pages.isEmpty else { return }
-        editor.perform(name) {
-            for page in pages {
-                page.setRotation(page.rotation + degrees)
+        DigitalSigning.confirmChange(editor) {
+            editor.perform(name) {
+                for page in pages {
+                    page.setRotation(page.rotation + degrees)
+                }
             }
         }
     }
@@ -83,8 +83,10 @@ struct PageTools {
 
     func cut() {
         guard canDelete else { return }
-        copy()
-        delete(name: String(localized: "Cut"))
+        DigitalSigning.confirmChange(editor) {
+            copy()
+            _delete(String(localized: "Cut"))
+        }
     }
 
     func paste() {
@@ -95,24 +97,29 @@ struct PageTools {
     func extract() {
         let pages = pages
         guard !pages.isEmpty else { return }
-        ExportActions(editor).extract(Doc.extracted(pages), name: _extractName)
+        ExportActions(editor).extract(Doc.extracted(pages), name: Self.extractName(model.fileName, pages: targets))
     }
 
-    func delete(name: String = String(localized: "Delete")) {
-        let pages = pages, removed = targets
+    func delete() {
         guard canDelete else { return }
+        DigitalSigning.confirmChange(editor) { _delete(String(localized: "Delete")) }
+    }
+
+    private func _delete(_ name: String) {
+        let pages = pages, removed = targets
         editor.perform(name) { doc.remove(pages) }
         model.noteRemoved(removed, count: doc.pageCount)
     }
 
     private func _import(_ source: Doc, at index: Int, name: String) {
-        let count = doc.pageCount
-        editor.perform(name) { doc.adopt(source, at: index) }
-        model.noteInserted(index ..< index + doc.pageCount - count)
+        DigitalSigning.confirmChange(editor) {
+            let count = doc.pageCount
+            editor.perform(name) { doc.adopt(source, at: index) }
+            model.noteInserted(index ..< index + doc.pageCount - count)
+        }
     }
 
-    private var _extractName: String {
-        let name = model.fileName, selection = targets
+    static func extractName(_ name: String, pages selection: IndexSet) -> String {
         if selection.count == 1, let page = selection.first {
             return String(localized: "\(name) page \(page + 1).\("pdf")")
         }
