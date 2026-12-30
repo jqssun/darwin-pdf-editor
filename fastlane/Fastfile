@@ -46,6 +46,40 @@ platform :mac do
       export_options: { provisioningProfiles: { APP_ID => profile } }
     )
   end
+
+  desc "Build release for GitHub"
+  lane :dmg do
+    app_store_connect_api_key
+    match(type: "developer_id", platform: "macos", skip_provisioning_profiles: true, git_branch: TEAM, readonly: true)
+    identity = "Developer ID Application"
+    app = build_mac_app(
+      project: PROJECT,
+      scheme: SCHEME,
+      sdk: "macosx",
+      destination: "generic/platform=macOS",
+      output_directory: "build",
+      skip_package_pkg: true,
+      xcargs: {
+        CODE_SIGN_STYLE: "Manual",
+        CODE_SIGN_IDENTITY: identity,
+        DEVELOPMENT_TEAM: TEAM,
+        PROVISIONING_PROFILE_SPECIFIER: "",
+        ENABLE_HARDENED_RUNTIME: "YES",
+        OTHER_CODE_SIGN_FLAGS: "--timestamp"
+      }
+    )
+    dmg = app.sub(/app$/, "dmg")
+    Dir.mktmpdir do |dir|
+      sh("ditto", app, File.join(dir, File.basename(app)))
+      sh("ditto", "dmg/DS_Store", File.join(dir, ".DS_Store"))
+      Dir.mkdir(File.join(dir, ".background"))
+      sh("xcrun", "swift", "dmg/arrow.swift", File.join(dir, ".background/arrow.tiff"))
+      File.symlink("/Applications", File.join(dir, "Applications"))
+      sh("hdiutil", "create", "-volname", File.basename(app, ".app"), "-srcfolder", dir, "-format", "UDZO", "-ov", dmg)
+    end
+    sh("codesign", "--timestamp", "--sign", identity, "--identifier", "#{APP_ID}.DiskImage", dmg)
+    notarize(package: dmg, print_log: true)
+  end
 end
 
 private_lane :configure_signing do

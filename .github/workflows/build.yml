@@ -28,6 +28,16 @@ jobs:
           MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
         run: fastlane ${{ matrix.platform }} release
 
+      - name: Build (GitHub)
+        if: matrix.platform == 'mac'
+        env:
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+        run: fastlane mac dmg
+
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
@@ -35,6 +45,7 @@ jobs:
           path: |
             build/*.ipa
             build/*.pkg
+            build/*.dmg
           if-no-files-found: ignore
 
   publish:
@@ -58,7 +69,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "v${{ env.version }}" \
-            artifacts/ios/*.ipa \
-            artifacts/mac/*.pkg \
-            --title "v${{ env.version }}"
+          tag="v${{ env.version }}"
+          gh release view "$tag" || gh release create "$tag" --title "$tag"
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          for file in artifacts/ios/*.ipa artifacts/mac/*.pkg artifacts/mac/*.dmg; do
+            grep -qxF "$(basename "$file")" <<< "$assets" || gh release upload "$tag" "$file"
+          done

@@ -1,0 +1,10 @@
+Quartzsmith is an open-source, platform-native PDF document editor for iOS, iPadOS, and macOS.
+
+It has full support for all revisions of the PDF specification. It includes features such as:
+- Editing existing text and images in the page content
+- Redacting the underlying text and image pixels
+- Completing interactive form fields with validation
+- Digital signatures with certificates and signature verification
+- Password encryption and setting document permissions
+
+Quartzsmith is under the AGPL-3.0 license and available at https://github.com/jqssun/darwin-pdf-editor.

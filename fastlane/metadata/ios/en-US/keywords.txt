@@ -1,0 +1,1 @@
+annotate,highlight,text,image,draw,shape,sign,fill,form,redact,scan,page,reader,document,markup
